@@ -1,0 +1,233 @@
+// Package config resolves runtime configuration from flags, environment, and an
+// optional file, in that order of precedence.
+package config
+
+import (
+	"flag"
+	"fmt"
+	"os"
+	"path/filepath"
+	"runtime"
+	"strconv"
+	"strings"
+	"time"
+)
+
+// AppName is the product name. It is referenced here rather than hardcoded across
+// the tree because the name is still provisional (see SCOPE.md 8).
+const AppName = "Dormer"
+
+type Config struct {
+	// Addr is the listen address, e.g. ":8080".
+	Addr string
+	// Data is the root directory holding spaces/ and the SQLite database.
+	Data string
+	// BaseURL is the externally reachable origin, used to build share links and
+	// invite links. Empty means derive from the request, which is correct behind
+	// a single reverse proxy but wrong behind two.
+	BaseURL string
+
+	DBDriver string
+	DBDSN    string
+
+	LogLevel string
+
+	// TrustProxy enables reading X-Forwarded-For for rate limiting and audit
+	// logs. Off by default: when unset, a client can spoof its own address.
+	TrustProxy bool
+
+	// SecureCookies forces the Secure attribute on session cookies. Defaults to
+	// true; disable only for plain-HTTP LAN testing.
+	SecureCookies bool
+
+	// ThumbWorkers bounds the thumbnail pool. Peak allocation is 48-78 MB per
+	// PNG decode (SCOPE.md 3a), so an unbounded pool will OOM a small box.
+	ThumbWorkers int
+	// ThumbMaxPixels rejects images above this pixel count before decoding.
+	// A 30000x30000 PNG is a ~3.6 GB allocation and a trivial DoS.
+	ThumbMaxPixels int
+
+	// TrashRetention is how long soft-deleted files survive before purge.
+	TrashRetention time.Duration
+
+	// MaxUploadBytes caps a single uploaded file. 0 means unlimited.
+	MaxUploadBytes int64
+
+	// ScanOnStart runs a full reconcile at boot. The scan is the correctness
+	// guarantee; the fsnotify watcher is only an optimization.
+	ScanOnStart bool
+	// Watch enables the fsnotify watcher, which degrades to periodic scans when
+	// inotify watch registration fails on large trees.
+	Watch bool
+
+	// Bootstrap admin, applied only when the user table is empty.
+	AdminEmail    string
+	AdminPassword string
+
+	// SMTP is optional. When unset, invites are copy-paste links.
+	SMTPHost string
+	SMTPPort int
+	SMTPUser string
+	SMTPPass string
+	SMTPFrom string
+}
+
+func Default() Config {
+	return Config{
+		Addr:           ":8080",
+		Data:           "./data",
+		DBDriver:       "sqlite",
+		LogLevel:       "info",
+		SecureCookies:  true,
+		ThumbWorkers:   min(runtime.GOMAXPROCS(0), 4),
+		ThumbMaxPixels: 100 << 20, // 100 megapixels
+		TrashRetention: 30 * 24 * time.Hour,
+		ScanOnStart:    true,
+		Watch:          true,
+		SMTPPort:       587,
+	}
+}
+
+// Load resolves configuration. Flags win over environment, environment wins over
+// defaults. Every flag has a DORMER_-prefixed environment equivalent.
+func Load(args []string) (Config, error) {
+	c := Default()
+
+	// Environment first so flags can override it.
+	envStr("DORMER_ADDR", &c.Addr)
+	envStr("DORMER_DATA", &c.Data)
+	envStr("DORMER_BASE_URL", &c.BaseURL)
+	envStr("DORMER_DB_DRIVER", &c.DBDriver)
+	envStr("DORMER_DB_DSN", &c.DBDSN)
+	envStr("DORMER_LOG_LEVEL", &c.LogLevel)
+	envStr("DORMER_ADMIN_EMAIL", &c.AdminEmail)
+	envStr("DORMER_ADMIN_PASSWORD", &c.AdminPassword)
+	envStr("DORMER_SMTP_HOST", &c.SMTPHost)
+	envStr("DORMER_SMTP_USER", &c.SMTPUser)
+	envStr("DORMER_SMTP_PASS", &c.SMTPPass)
+	envStr("DORMER_SMTP_FROM", &c.SMTPFrom)
+	envBool("DORMER_TRUST_PROXY", &c.TrustProxy)
+	envBool("DORMER_SECURE_COOKIES", &c.SecureCookies)
+	envBool("DORMER_SCAN_ON_START", &c.ScanOnStart)
+	envBool("DORMER_WATCH", &c.Watch)
+	envInt("DORMER_THUMB_WORKERS", &c.ThumbWorkers)
+	envInt("DORMER_THUMB_MAX_PIXELS", &c.ThumbMaxPixels)
+	envInt("DORMER_SMTP_PORT", &c.SMTPPort)
+	envInt64("DORMER_MAX_UPLOAD_BYTES", &c.MaxUploadBytes)
+	envDur("DORMER_TRASH_RETENTION", &c.TrashRetention)
+
+	fs := flag.NewFlagSet(strings.ToLower(AppName), flag.ContinueOnError)
+	fs.StringVar(&c.Addr, "addr", c.Addr, "listen address")
+	fs.StringVar(&c.Data, "data", c.Data, "data directory holding spaces/ and the database")
+	fs.StringVar(&c.BaseURL, "base-url", c.BaseURL, "external origin for share and invite links")
+	fs.StringVar(&c.DBDriver, "db-driver", c.DBDriver, "database driver: sqlite or postgres")
+	fs.StringVar(&c.DBDSN, "db-dsn", c.DBDSN, "database DSN (required for postgres)")
+	fs.StringVar(&c.LogLevel, "log-level", c.LogLevel, "debug, info, warn, or error")
+	fs.BoolVar(&c.TrustProxy, "trust-proxy", c.TrustProxy, "trust X-Forwarded-For (only behind a proxy you control)")
+	fs.BoolVar(&c.SecureCookies, "secure-cookies", c.SecureCookies, "set Secure on session cookies")
+	fs.BoolVar(&c.ScanOnStart, "scan-on-start", c.ScanOnStart, "reconcile the index with disk at boot")
+	fs.BoolVar(&c.Watch, "watch", c.Watch, "watch the filesystem for out-of-band changes")
+	fs.IntVar(&c.ThumbWorkers, "thumb-workers", c.ThumbWorkers, "concurrent thumbnail workers")
+	fs.IntVar(&c.ThumbMaxPixels, "thumb-max-pixels", c.ThumbMaxPixels, "reject images above this pixel count")
+	fs.DurationVar(&c.TrashRetention, "trash-retention", c.TrashRetention, "how long trashed files survive")
+	fs.Int64Var(&c.MaxUploadBytes, "max-upload-bytes", c.MaxUploadBytes, "per-file upload cap, 0 for unlimited")
+
+	if err := fs.Parse(args); err != nil {
+		return c, err
+	}
+
+	if err := c.validate(); err != nil {
+		return c, err
+	}
+	return c, nil
+}
+
+func (c *Config) validate() error {
+	if c.Data == "" {
+		return fmt.Errorf("data directory must not be empty")
+	}
+	abs, err := filepath.Abs(c.Data)
+	if err != nil {
+		return fmt.Errorf("resolve data dir %q: %w", c.Data, err)
+	}
+	c.Data = abs
+
+	switch c.DBDriver {
+	case "sqlite":
+		if c.DBDSN == "" {
+			c.DBDSN = filepath.Join(c.Data, "dormer.db")
+		}
+	case "postgres":
+		if c.DBDSN == "" {
+			return fmt.Errorf("db-dsn is required when db-driver is postgres")
+		}
+	default:
+		return fmt.Errorf("unknown db-driver %q: want sqlite or postgres", c.DBDriver)
+	}
+
+	switch c.LogLevel {
+	case "debug", "info", "warn", "error":
+	default:
+		return fmt.Errorf("unknown log-level %q", c.LogLevel)
+	}
+
+	if c.ThumbWorkers < 1 {
+		return fmt.Errorf("thumb-workers must be at least 1, got %d", c.ThumbWorkers)
+	}
+	if c.ThumbMaxPixels < 1 {
+		return fmt.Errorf("thumb-max-pixels must be positive, got %d", c.ThumbMaxPixels)
+	}
+	if c.TrashRetention < 0 {
+		return fmt.Errorf("trash-retention must not be negative")
+	}
+	if c.MaxUploadBytes < 0 {
+		return fmt.Errorf("max-upload-bytes must not be negative")
+	}
+	if (c.AdminEmail == "") != (c.AdminPassword == "") {
+		return fmt.Errorf("admin email and password must be set together")
+	}
+	c.BaseURL = strings.TrimSuffix(c.BaseURL, "/")
+
+	return nil
+}
+
+// SpacesDir is the root under which every space directory lives.
+func (c Config) SpacesDir() string { return filepath.Join(c.Data, "spaces") }
+
+func envStr(key string, dst *string) {
+	if v, ok := os.LookupEnv(key); ok && v != "" {
+		*dst = v
+	}
+}
+
+func envBool(key string, dst *bool) {
+	if v, ok := os.LookupEnv(key); ok && v != "" {
+		if b, err := strconv.ParseBool(v); err == nil {
+			*dst = b
+		}
+	}
+}
+
+func envInt(key string, dst *int) {
+	if v, ok := os.LookupEnv(key); ok && v != "" {
+		if n, err := strconv.Atoi(v); err == nil {
+			*dst = n
+		}
+	}
+}
+
+func envInt64(key string, dst *int64) {
+	if v, ok := os.LookupEnv(key); ok && v != "" {
+		if n, err := strconv.ParseInt(v, 10, 64); err == nil {
+			*dst = n
+		}
+	}
+}
+
+func envDur(key string, dst *time.Duration) {
+	if v, ok := os.LookupEnv(key); ok && v != "" {
+		if d, err := time.ParseDuration(v); err == nil {
+			*dst = d
+		}
+	}
+}
