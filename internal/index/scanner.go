@@ -1,0 +1,303 @@
+// Package index maintains the searchable file index and reconciles it with disk.
+//
+// The index is a cache, not the record of truth: users drop files in over rsync,
+// SMB, and mv, and the app must notice. A full scan is the correctness
+// guarantee; the fsnotify watcher is only an optimization (CLAUDE.md).
+package index
+
+import (
+	"context"
+	"database/sql"
+	"fmt"
+	"log/slog"
+	"path"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/greenlogles/dormer/internal/auth"
+	"github.com/greenlogles/dormer/internal/db"
+	"github.com/greenlogles/dormer/internal/space"
+	"github.com/greenlogles/dormer/internal/storage"
+)
+
+// Entry is one indexed file or directory.
+type Entry struct {
+	ID      string
+	SpaceID string
+	Path    string
+	Parent  string
+	Name    string
+	Ext     string
+	Size    int64
+	ModTime time.Time
+	IsDir   bool
+	ETag    string
+}
+
+type Scanner struct {
+	db     *db.DB
+	spaces *space.Service
+	log    *slog.Logger
+
+	// running guards against two concurrent scans of one space, which would
+	// each delete rows the other just wrote.
+	mu      sync.Mutex
+	running map[string]bool
+}
+
+func NewScanner(database *db.DB, spaces *space.Service, log *slog.Logger) *Scanner {
+	return &Scanner{
+		db:      database,
+		spaces:  spaces,
+		log:     log,
+		running: map[string]bool{},
+	}
+}
+
+// ScanResult summarizes what a pass changed, for the admin panel and logs.
+type ScanResult struct {
+	SpaceID  string
+	Added    int
+	Updated  int
+	Removed  int
+	Duration time.Duration
+}
+
+// ScanAll reconciles every space.
+func (s *Scanner) ScanAll(ctx context.Context) ([]ScanResult, error) {
+	spaces, err := s.spaces.ListAll(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("list spaces: %w", err)
+	}
+	var out []ScanResult
+	for _, sp := range spaces {
+		if ctx.Err() != nil {
+			return out, ctx.Err()
+		}
+		res, err := s.ScanSpace(ctx, sp.ID)
+		if err != nil {
+			// One broken space must not stop the others: a single unreadable
+			// mount would otherwise leave the whole install unindexed.
+			s.log.Error("scan space failed", "space", sp.ID, "slug", sp.Slug, "error", err)
+			continue
+		}
+		out = append(out, *res)
+	}
+	return out, nil
+}
+
+// ScanSpace walks a space and brings the index in line with what is on disk.
+//
+// The comparison is by size and mtime, not by content hash: hashing every file
+// on every scan would make a large tree unscannable. That means a file modified
+// in place within the same second and to the same length can be missed, which is
+// an acceptable trade for a scan that finishes.
+func (s *Scanner) ScanSpace(ctx context.Context, spaceID string) (*ScanResult, error) {
+	s.mu.Lock()
+	if s.running[spaceID] {
+		s.mu.Unlock()
+		return nil, fmt.Errorf("a scan of space %s is already running", spaceID)
+	}
+	s.running[spaceID] = true
+	s.mu.Unlock()
+	defer func() {
+		s.mu.Lock()
+		delete(s.running, spaceID)
+		s.mu.Unlock()
+	}()
+
+	start := time.Now()
+	backend, err := s.spaces.Backend(ctx, spaceID)
+	if err != nil {
+		return nil, err
+	}
+
+	// Load the existing index into memory keyed by path. A homelab tree is
+	// large enough to matter but small enough that this beats a query per file
+	// by orders of magnitude.
+	existing, err := s.loadIndex(ctx, spaceID)
+	if err != nil {
+		return nil, err
+	}
+
+	res := &ScanResult{SpaceID: spaceID}
+	seen := make(map[string]bool, len(existing))
+	var toInsert, toUpdate []Entry
+
+	err = backend.Walk(ctx, "", func(fi storage.FileInfo) error {
+		// Sockets, FIFOs, and devices are not files anyone can download, and
+		// indexing them would offer the UI something it cannot serve.
+		if !fi.IsDir && !fi.IsRegular() {
+			return nil
+		}
+		seen[fi.Path] = true
+
+		e := Entry{
+			SpaceID: spaceID,
+			Path:    fi.Path,
+			Parent:  path.Dir(fi.Path),
+			Name:    fi.Name,
+			Size:    fi.Size,
+			ModTime: fi.ModTime,
+			IsDir:   fi.IsDir,
+		}
+		if e.Parent == "." {
+			e.Parent = ""
+		}
+		if !fi.IsDir {
+			e.Ext = strings.ToLower(strings.TrimPrefix(path.Ext(fi.Name), "."))
+		}
+		e.ETag = makeETag(fi.Size, fi.ModTime)
+
+		prev, ok := existing[fi.Path]
+		switch {
+		case !ok:
+			e.ID = auth.NewID()
+			toInsert = append(toInsert, e)
+		case prev.ETag != e.ETag:
+			e.ID = prev.ID
+			toUpdate = append(toUpdate, e)
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, fmt.Errorf("walk space %s: %w", spaceID, err)
+	}
+
+	var toDelete []string
+	for p, e := range existing {
+		if !seen[p] {
+			toDelete = append(toDelete, e.ID)
+		}
+	}
+
+	// One transaction for the whole reconcile: a partial apply would leave the
+	// index describing a tree that never existed.
+	err = s.db.Tx(ctx, func(tx *sql.Tx) error {
+		if err := insertEntries(ctx, tx, toInsert); err != nil {
+			return err
+		}
+		if err := updateEntries(ctx, tx, toUpdate); err != nil {
+			return err
+		}
+		return deleteEntries(ctx, tx, toDelete)
+	})
+	if err != nil {
+		return nil, fmt.Errorf("apply scan for space %s: %w", spaceID, err)
+	}
+
+	if err := s.spaces.MarkScanned(ctx, spaceID); err != nil {
+		s.log.Warn("could not record scan time", "space", spaceID, "error", err)
+	}
+
+	res.Added, res.Updated, res.Removed = len(toInsert), len(toUpdate), len(toDelete)
+	res.Duration = time.Since(start)
+	s.log.Info("scanned space",
+		"space", spaceID, "added", res.Added, "updated", res.Updated,
+		"removed", res.Removed, "took", res.Duration.Round(time.Millisecond))
+	return res, nil
+}
+
+func (s *Scanner) loadIndex(ctx context.Context, spaceID string) (map[string]Entry, error) {
+	rows, err := s.db.QueryContext(ctx,
+		`SELECT id, path, etag FROM files WHERE space_id = ?`, spaceID)
+	if err != nil {
+		return nil, fmt.Errorf("load index: %w", err)
+	}
+	defer rows.Close()
+
+	out := map[string]Entry{}
+	for rows.Next() {
+		var e Entry
+		if err := rows.Scan(&e.ID, &e.Path, &e.ETag); err != nil {
+			return nil, fmt.Errorf("scan index row: %w", err)
+		}
+		out[e.Path] = e
+	}
+	return out, rows.Err()
+}
+
+func insertEntries(ctx context.Context, tx *sql.Tx, entries []Entry) error {
+	if len(entries) == 0 {
+		return nil
+	}
+	stmt, err := tx.PrepareContext(ctx, `
+		INSERT INTO files (id, space_id, path, parent, name, name_lower, ext, size, mtime, is_dir, etag, indexed_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+		ON CONFLICT (space_id, path) DO UPDATE SET
+			size = excluded.size, mtime = excluded.mtime, etag = excluded.etag,
+			indexed_at = excluded.indexed_at`)
+	if err != nil {
+		return fmt.Errorf("prepare insert: %w", err)
+	}
+	defer stmt.Close()
+
+	now := db.Now()
+	for _, e := range entries {
+		if _, err := stmt.ExecContext(ctx, e.ID, e.SpaceID, e.Path, e.Parent, e.Name,
+			strings.ToLower(e.Name), e.Ext, e.Size, e.ModTime.UnixMilli(),
+			boolInt(e.IsDir), e.ETag, now); err != nil {
+			return fmt.Errorf("insert %q: %w", e.Path, err)
+		}
+	}
+	return nil
+}
+
+func updateEntries(ctx context.Context, tx *sql.Tx, entries []Entry) error {
+	if len(entries) == 0 {
+		return nil
+	}
+	stmt, err := tx.PrepareContext(ctx, `
+		UPDATE files SET size = ?, mtime = ?, etag = ?, indexed_at = ? WHERE id = ?`)
+	if err != nil {
+		return fmt.Errorf("prepare update: %w", err)
+	}
+	defer stmt.Close()
+
+	now := db.Now()
+	for _, e := range entries {
+		if _, err := stmt.ExecContext(ctx, e.Size, e.ModTime.UnixMilli(), e.ETag, now, e.ID); err != nil {
+			return fmt.Errorf("update %q: %w", e.Path, err)
+		}
+	}
+	return nil
+}
+
+func deleteEntries(ctx context.Context, tx *sql.Tx, ids []string) error {
+	if len(ids) == 0 {
+		return nil
+	}
+	// Chunked to stay under SQLite's variable limit (999 by default) on a large
+	// deletion, which a removed subtree easily exceeds.
+	const chunk = 500
+	for start := 0; start < len(ids); start += chunk {
+		end := min(start+chunk, len(ids))
+		batch := ids[start:end]
+
+		placeholders := strings.TrimSuffix(strings.Repeat("?,", len(batch)), ",")
+		args := make([]any, len(batch))
+		for i, id := range batch {
+			args[i] = id
+		}
+		if _, err := tx.ExecContext(ctx, `DELETE FROM files WHERE id IN (`+placeholders+`)`, args...); err != nil {
+			return fmt.Errorf("delete indexed entries: %w", err)
+		}
+	}
+	return nil
+}
+
+// makeETag derives a cache validator from size and mtime rather than content.
+// Hashing every file on every scan is not affordable; this is good enough for
+// HTTP cache validation and for a future sync client's change detection.
+func makeETag(size int64, mod time.Time) string {
+	return strconv.FormatInt(mod.UnixMilli(), 36) + "-" + strconv.FormatInt(size, 36)
+}
+
+func boolInt(b bool) int {
+	if b {
+		return 1
+	}
+	return 0
+}
