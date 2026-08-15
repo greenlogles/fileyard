@@ -481,6 +481,44 @@ func (s *Service) AddGrant(ctx context.Context, spaceID, filePath, userID string
 	return g, nil
 }
 
+// GetGrant loads one grant so a caller can authorize against the space and path
+// it refers to before acting on it.
+func (s *Service) GetGrant(ctx context.Context, grantID string) (*Grant, error) {
+	var (
+		g         Grant
+		role      string
+		createdAt int64
+	)
+	err := s.db.QueryRowContext(ctx, `
+		SELECT g.id, g.space_id, sp.name, g.path, g.user_id, g.role, g.created_by, g.created_at
+		FROM grants g JOIN spaces sp ON sp.id = g.space_id
+		WHERE g.id = ?`, grantID).
+		Scan(&g.ID, &g.SpaceID, &g.SpaceName, &g.Path, &g.UserID, &role, &g.CreatedBy, &createdAt)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, ErrNotFound
+	}
+	if err != nil {
+		return nil, fmt.Errorf("look up grant: %w", err)
+	}
+	g.Role = Role(role)
+	g.CreatedAt = db.ToTime(createdAt)
+	return &g, nil
+}
+
+// ListGrantsCreatedBy returns every folder share a user has handed out, across
+// all spaces, for a single "things I've shared" view.
+func (s *Service) ListGrantsCreatedBy(ctx context.Context, userID string) ([]Grant, error) {
+	rows, err := s.db.QueryContext(ctx, `
+		SELECT g.id, g.space_id, sp.name, g.path, g.user_id, g.role, g.created_by, g.created_at
+		FROM grants g JOIN spaces sp ON sp.id = g.space_id
+		WHERE g.created_by = ? ORDER BY sp.name, g.path`, userID)
+	if err != nil {
+		return nil, fmt.Errorf("list grants created by user: %w", err)
+	}
+	defer rows.Close()
+	return scanGrants(rows)
+}
+
 func (s *Service) RemoveGrant(ctx context.Context, grantID string) error {
 	res, err := s.db.ExecContext(ctx, `DELETE FROM grants WHERE id = ?`, grantID)
 	if err != nil {

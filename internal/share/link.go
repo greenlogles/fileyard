@@ -227,6 +227,28 @@ func (s *Service) RecordDownload(ctx context.Context, linkID string) error {
 	return nil
 }
 
+// Get loads one link so a caller can authorize against the space and path it
+// points at before acting on it.
+func (s *Service) Get(ctx context.Context, linkID string) (*Link, error) {
+	rows, err := s.db.QueryContext(ctx, `
+		SELECT id, space_id, path, mode, password_hash, expires_at, max_downloads,
+		       download_count, created_by, created_at, revoked_at
+		FROM public_links WHERE id = ?`, linkID)
+	if err != nil {
+		return nil, fmt.Errorf("look up link: %w", err)
+	}
+	defer rows.Close()
+
+	links, err := scanLinks(rows)
+	if err != nil {
+		return nil, err
+	}
+	if len(links) == 0 {
+		return nil, ErrNotFound
+	}
+	return &links[0], nil
+}
+
 func (s *Service) Revoke(ctx context.Context, linkID string) error {
 	res, err := s.db.ExecContext(ctx,
 		`UPDATE public_links SET revoked_at = ? WHERE id = ? AND revoked_at IS NULL`,

@@ -231,7 +231,28 @@ func (s *Server) handleAddGrant(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleRemoveGrant(w http.ResponseWriter, r *http.Request) {
-	if err := s.spaces.RemoveGrant(r.Context(), r.PathValue("grantId")); err != nil {
+	u := userFrom(r.Context())
+
+	// Load the grant first and authorize against what it actually points at.
+	// Acting on a caller-supplied ID without this check lets any signed-in user
+	// revoke anyone's share -- and grant IDs are handed to grantees by
+	// GET /api/shared, so they are not secret.
+	g, err := s.spaces.GetGrant(r.Context(), r.PathValue("grantId"))
+	if err != nil {
+		s.writeServiceErr(w, r, err)
+		return
+	}
+
+	// Managing the folder allows revoking. A grantee may also drop their own
+	// access -- "leave this share" is their decision to make.
+	if g.UserID != u.ID {
+		if _, err := s.spaces.Require(r.Context(), u.ID, g.SpaceID, g.Path, space.RoleManager); err != nil {
+			s.writeServiceErr(w, r, err)
+			return
+		}
+	}
+
+	if err := s.spaces.RemoveGrant(r.Context(), g.ID); err != nil {
 		s.writeServiceErr(w, r, err)
 		return
 	}
@@ -297,7 +318,23 @@ func (s *Server) handleCreateLink(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleDeleteLink(w http.ResponseWriter, r *http.Request) {
-	if err := s.links.Delete(r.Context(), r.PathValue("linkId")); err != nil {
+	u := userFrom(r.Context())
+
+	// Same reasoning as handleRemoveGrant: authorize against the link's own
+	// space and path rather than trusting the ID in the URL.
+	l, err := s.links.Get(r.Context(), r.PathValue("linkId"))
+	if err != nil {
+		s.writeServiceErr(w, r, err)
+		return
+	}
+	if l.CreatedBy != u.ID {
+		if _, err := s.spaces.Require(r.Context(), u.ID, l.SpaceID, l.Path, space.RoleManager); err != nil {
+			s.writeServiceErr(w, r, err)
+			return
+		}
+	}
+
+	if err := s.links.Delete(r.Context(), l.ID); err != nil {
 		s.writeServiceErr(w, r, err)
 		return
 	}
