@@ -192,6 +192,7 @@ export const api = {
     request<{
       needsSetup: boolean; appName: string;
       originHint?: string; configuredOrigin?: string;
+      sso?: { enabled: boolean; name?: string };
     }>("GET", "/api/auth/setup"),
   setup: (email: string, password: string, displayName: string) =>
     request<{ user: User; csrfToken: string }>("POST", "/api/auth/setup", { email, password, displayName }),

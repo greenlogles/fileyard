@@ -3,7 +3,12 @@ import { api, type User } from "../api";
 
 type Challenge = { challenge: string; method: "totp" | "email"; sentTo?: string };
 
-export function Login({ onSignedIn }: { onSignedIn: (u: User, csrf: string) => void }) {
+export function Login({
+  onSignedIn, sso,
+}: {
+  onSignedIn: (u: User, csrf: string) => void;
+  sso?: { enabled: boolean; name?: string };
+}) {
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [error, setError] = useState("");
@@ -13,6 +18,9 @@ export function Login({ onSignedIn }: { onSignedIn: (u: User, csrf: string) => v
   // verified -- this state is a prompt, not a partial session.
   const [challenge, setChallenge] = useState<Challenge | null>(null);
   const [code, setCode] = useState("");
+  // A failed single sign-on round trip comes back as a query parameter,
+  // because the user is mid-navigation and there is no JSON response to read.
+  const [ssoError] = useState(() => new URLSearchParams(location.search).get("ssoError") || "");
 
   async function submit(e: FormEvent) {
     e.preventDefault();
@@ -106,7 +114,21 @@ export function Login({ onSignedIn }: { onSignedIn: (u: User, csrf: string) => v
         <h1>Dormer</h1>
         <p className="sub">Sign in to your files.</p>
 
-        {error && <div className="banner error" style={{ margin: "0 0 14px" }}>{error}</div>}
+        {(error || ssoError) && (
+          <div className="banner error" style={{ margin: "0 0 14px" }}>{error || ssoError}</div>
+        )}
+
+        {sso?.enabled && (
+          <>
+            <a className="btn primary" href="/api/auth/oidc/start"
+              style={{ width: "100%", justifyContent: "center", marginBottom: 14 }}>
+              Sign in with {sso.name || "single sign-on"}
+            </a>
+            <div className="hint" style={{ textAlign: "center", marginBottom: 14 }}>
+              or use your {"Dormer"} password
+            </div>
+          </>
+        )}
 
         <div className="field">
           <label htmlFor="email">Email</label>

@@ -146,6 +146,26 @@ type Config struct {
 	// field at all.
 	pinned map[string]string
 
+	// OIDC is optional single sign-on. Empty issuer disables it entirely, and
+	// password sign-in always remains available so a provider outage cannot
+	// lock everyone out of their own files.
+	OIDCIssuer       string
+	OIDCClientID     string
+	OIDCClientSecret string
+	// OIDCRedirectURL defaults to <base-url>/api/auth/oidc/callback.
+	OIDCRedirectURL string
+	OIDCName        string
+	OIDCScopes      string
+	// OIDCAllowSignup creates local accounts for unknown identities. Off by
+	// default: an identity provider is usually shared with other applications,
+	// and everyone who can log in there should not automatically get storage
+	// here.
+	OIDCAllowSignup bool
+	// OIDCAdminGroups grant admin rights, comma-separated. Empty keeps admin
+	// entirely local.
+	OIDCAdminGroups string
+	OIDCGroupsClaim string
+
 	// SMTP is optional. When unset, invites are copy-paste links.
 	SMTPHost string
 	SMTPPort int
@@ -198,6 +218,15 @@ func LoadWith(args []string, register func(*flag.FlagSet)) (Config, error) {
 	envStr("DORMER_ADMIN_EMAIL", &c.AdminEmail)
 	envStr("DORMER_ADMIN_PASSWORD", &c.AdminPassword)
 	envStr("DORMER_SECRET_KEY", &c.SecretKey)
+	envStr("DORMER_OIDC_ISSUER", &c.OIDCIssuer)
+	envStr("DORMER_OIDC_CLIENT_ID", &c.OIDCClientID)
+	envStr("DORMER_OIDC_CLIENT_SECRET", &c.OIDCClientSecret)
+	envStr("DORMER_OIDC_REDIRECT_URL", &c.OIDCRedirectURL)
+	envStr("DORMER_OIDC_NAME", &c.OIDCName)
+	envStr("DORMER_OIDC_SCOPES", &c.OIDCScopes)
+	envStr("DORMER_OIDC_ADMIN_GROUPS", &c.OIDCAdminGroups)
+	envStr("DORMER_OIDC_GROUPS_CLAIM", &c.OIDCGroupsClaim)
+	envBool("DORMER_OIDC_ALLOW_SIGNUP", &c.OIDCAllowSignup)
 	envStr("DORMER_SMTP_HOST", &c.SMTPHost)
 	envStr("DORMER_SMTP_USER", &c.SMTPUser)
 	envStr("DORMER_SMTP_PASS", &c.SMTPPass)
@@ -232,6 +261,15 @@ func LoadWith(args []string, register func(*flag.FlagSet)) (Config, error) {
 	fs.DurationVar(&c.TrashRetention, "trash-retention", c.TrashRetention, "how long trashed files survive")
 	fs.DurationVar(&c.AuditRetention, "audit-retention", c.AuditRetention, "how long audit entries stay queryable in the database")
 	fs.BoolVar(&c.AuditArchive, "audit-archive", c.AuditArchive, "append expiring audit entries to <data>/audit/*.jsonl before removing them")
+	fs.StringVar(&c.OIDCIssuer, "oidc-issuer", c.OIDCIssuer, "OpenID Connect issuer URL, e.g. https://auth.example.com")
+	fs.StringVar(&c.OIDCClientID, "oidc-client-id", c.OIDCClientID, "OpenID Connect client id")
+	fs.StringVar(&c.OIDCClientSecret, "oidc-client-secret", c.OIDCClientSecret, "OpenID Connect client secret")
+	fs.StringVar(&c.OIDCRedirectURL, "oidc-redirect-url", c.OIDCRedirectURL, "callback URL; defaults to <base-url>/api/auth/oidc/callback")
+	fs.StringVar(&c.OIDCName, "oidc-name", c.OIDCName, "name shown on the sign-in button")
+	fs.StringVar(&c.OIDCScopes, "oidc-scopes", c.OIDCScopes, "space-separated scopes to request")
+	fs.StringVar(&c.OIDCAdminGroups, "oidc-admin-groups", c.OIDCAdminGroups, "comma-separated groups granting admin")
+	fs.StringVar(&c.OIDCGroupsClaim, "oidc-groups-claim", c.OIDCGroupsClaim, "claim holding group membership")
+	fs.BoolVar(&c.OIDCAllowSignup, "oidc-allow-signup", c.OIDCAllowSignup, "create accounts for unknown single sign-on identities")
 	fs.Int64Var(&c.MaxUploadBytes, "max-upload-bytes", c.MaxUploadBytes, "per-file upload cap, 0 for unlimited")
 
 	if register != nil {
@@ -325,6 +363,22 @@ func (c *Config) validate() error {
 		return fmt.Errorf("unknown watch %q: want auto, true, or false", c.Watch)
 	}
 	c.Watch = watch
+
+	if c.OIDCIssuer != "" {
+		if !strings.HasPrefix(c.OIDCIssuer, "https://") && !strings.HasPrefix(c.OIDCIssuer, "http://") {
+			return fmt.Errorf("oidc-issuer must be a URL, got %q", c.OIDCIssuer)
+		}
+		if c.OIDCClientID == "" {
+			return fmt.Errorf("oidc-client-id is required when oidc-issuer is set")
+		}
+		if c.OIDCRedirectURL == "" && c.BaseURL == "" {
+			// Guessing this from the request Host would mean the redirect URL
+			// changes with however the browser reached us, and every provider
+			// requires an exact registered match.
+			return fmt.Errorf("single sign-on needs base-url or oidc-redirect-url set, " +
+				"so the callback address matches what the provider has registered")
+		}
+	}
 
 	// The periodic scan is the correctness guarantee, so it cannot be turned
 	// off by setting it to zero -- that would leave the index permanently stale

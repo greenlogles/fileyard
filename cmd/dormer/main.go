@@ -11,6 +11,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"strings"
 	"syscall"
 	"time"
 
@@ -24,6 +25,7 @@ import (
 	"github.com/greenlogles/dormer/internal/index"
 	"github.com/greenlogles/dormer/internal/mail"
 	"github.com/greenlogles/dormer/internal/notify"
+	"github.com/greenlogles/dormer/internal/oidc"
 	"github.com/greenlogles/dormer/internal/secret"
 	"github.com/greenlogles/dormer/internal/settings"
 	"github.com/greenlogles/dormer/internal/share"
@@ -125,6 +127,29 @@ func run(args []string) error {
 		// never visible to a user browsing files.
 		auditLog.SetArchiveDir(filepath.Join(cfg.Data, audit.ArchiveDirName))
 	}
+	var (
+		oidcProvider *oidc.Provider
+		oidcLinker   *oidc.Linker
+	)
+	if cfg.OIDCIssuer != "" {
+		redirect := httpapi.OIDCRedirectURL(cfg.BaseURL, cfg.OIDCRedirectURL)
+		oidcProvider = oidc.New(oidc.Config{
+			Issuer:       cfg.OIDCIssuer,
+			ClientID:     cfg.OIDCClientID,
+			ClientSecret: cfg.OIDCClientSecret,
+			RedirectURL:  redirect,
+			Scopes:       strings.Fields(cfg.OIDCScopes),
+			Name:         cfg.OIDCName,
+			AllowSignup:  cfg.OIDCAllowSignup,
+			AdminGroups:  splitAndTrim(cfg.OIDCAdminGroups),
+			GroupsClaim:  cfg.OIDCGroupsClaim,
+		})
+		oidcLinker = oidc.NewLinker(database, authSvc)
+		log.Info("single sign-on enabled",
+			"issuer", cfg.OIDCIssuer, "redirect", redirect,
+			"allow_signup", cfg.OIDCAllowSignup)
+	}
+
 	davHandler := dav.NewHandler(authSvc, spaceSvc, log)
 
 	if err := bootstrapAdmin(ctx, cfg, authSvc, spaceSvc, log); err != nil {
@@ -154,6 +179,8 @@ func run(args []string) error {
 		Notify: notifier, TwoFA: twoFA, Audit: auditLog,
 		Watcher:  watcher,
 		Settings: settingsStore,
+		OIDC:     oidcProvider,
+		OIDCLink: oidcLinker,
 		DAV:      davHandler, UI: webui.Handler(),
 	})
 
@@ -391,4 +418,15 @@ func runRescan(ctx context.Context, cfg config.Config, idx *index.Scanner,
 			}
 		}
 	}
+}
+
+// splitAndTrim parses a comma-separated option into a clean list.
+func splitAndTrim(v string) []string {
+	var out []string
+	for _, part := range strings.Split(v, ",") {
+		if p := strings.TrimSpace(part); p != "" {
+			out = append(out, p)
+		}
+	}
+	return out
 }

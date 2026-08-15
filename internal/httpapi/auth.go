@@ -163,11 +163,17 @@ func (s *Server) handleSetupStatus(w http.ResponseWriter, r *http.Request) {
 		s.writeServiceErr(w, r, err)
 		return
 	}
+	sso := map[string]any{"enabled": false}
+	if s.oidc.Enabled() {
+		sso = map[string]any{"enabled": true, "name": s.oidc.Name()}
+	}
+
 	writeJSON(w, http.StatusOK, map[string]any{
 		"needsSetup":       n == 0,
 		"appName":          config.AppName,
 		"originHint":       s.originHint(r),
 		"configuredOrigin": s.cfg.BaseURL,
+		"sso":              sso,
 	})
 }
 

@@ -53,6 +53,7 @@ export function App() {
   const [user, setUser] = useState<User | null>(null);
   const [needsSetup, setNeedsSetup] = useState(false);
   const [originHint, setOriginHint] = useState("");
+  const [sso, setSso] = useState<{ enabled: boolean; name?: string } | undefined>(undefined);
   const [loading, setLoading] = useState(true);
 
   useEffect(() => {
@@ -72,7 +73,7 @@ export function App() {
     // address mismatch it reports matters most to an admin creating invite
     // links -- which is a signed-in action.
     api.setupStatus()
-      .then((st) => setOriginHint(st.originHint || ""))
+      .then((st) => { setOriginHint(st.originHint || ""); setSso(st.sso); })
       .catch(() => setOriginHint(""));
 
     try {
@@ -135,7 +136,7 @@ export function App() {
     return (
       <>
         <OriginBanner hint={originHint} />
-        {needsSetup ? <Setup onReady={onAuthenticated} /> : <Login onSignedIn={onAuthenticated} />}
+        {needsSetup ? <Setup onReady={onAuthenticated} /> : <Login onSignedIn={onAuthenticated} sso={sso} />}
       </>
     );
   }

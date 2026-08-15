@@ -200,6 +200,23 @@ setting read once at startup must not be added to it.
 An environment variable set to the empty string counts as **unset** for pinning,
 because compose files habitually write `FOO: ${FOO:-}`.
 
+## OIDC has no JWT dependency, on purpose
+
+`internal/oidc` implements the confidential-client authorization code flow and
+nothing else. The ID token is fetched by the server directly from the token
+endpoint over TLS, so OIDC Core 3.1.3.7 permits skipping signature validation —
+which is what keeps this stdlib-only and the binary static. The claim checks
+(issuer, audience, expiry, nonce) are load-bearing precisely because the
+signature is not checked; do not weaken them.
+
+If implicit or hybrid flow is ever added, tokens would arrive via the browser
+where the channel proves nothing, and signature verification becomes mandatory.
+
+Admin sync is gated on `Provider.ManagesAdmin()`. Without that gate an install
+with no configured admin groups reads "in no admin group" as "should not be an
+admin" and demotes its own local admins on first SSO sign-in — caught only
+because `guardLastAdmin` happened to refuse.
+
 ## Known gaps
 
 These are real and currently unfinished. Do not describe them as working.
@@ -209,7 +226,7 @@ These are real and currently unfinished. Do not describe them as working.
 - **HEIC / camera RAW**: no thumbnails; needs libvips or ffmpeg, which breaks
   the static binary.
 - **Video transcoding**: none. Direct play only.
-- **Versioning, quotas, OIDC, S3 backend, sync clients**: not built.
+- **Versioning, quotas, S3 backend, sync clients**: not built.
 - **WebDAV folder grants**: WebDAV exposes spaces you are a member of. A grant
   covers a subtree of someone else's space and has no mount point; grantees use
   the web UI.

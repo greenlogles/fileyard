@@ -1,0 +1,200 @@
+package httpapi
+
+import (
+	"errors"
+	"net/http"
+	"net/url"
+	"strings"
+	"time"
+
+	"github.com/greenlogles/dormer/internal/audit"
+	"github.com/greenlogles/dormer/internal/oidc"
+)
+
+// The sign-in round trip leaves this server entirely, so the three values that
+// tie the return leg to the outbound one live in short-lived cookies:
+//
+//	state     proves the callback belongs to a flow this browser started
+//	nonce     proves the ID token was minted for that same flow
+//	verifier  the PKCE secret, proving whoever redeems the code also started it
+//
+// SameSite=Lax rather than Strict on purpose: the callback is a cross-site
+// navigation from the provider, and Strict would withhold the cookies exactly
+// when they are needed, making every sign-in fail.
+const (
+	oidcStateCookie    = "dormer_oidc_state"
+	oidcNonceCookie    = "dormer_oidc_nonce"
+	oidcVerifierCookie = "dormer_oidc_verifier"
+	// oidcFlowTTL bounds an abandoned sign-in.
+	oidcFlowTTL = 10 * time.Minute
+)
+
+func (s *Server) handleOIDCStart(w http.ResponseWriter, r *http.Request) {
+	if !s.oidc.Enabled() {
+		writeErr(w, http.StatusNotFound, "single sign-on is not configured")
+		return
+	}
+
+	state, err1 := oidc.RandomString()
+	nonce, err2 := oidc.RandomString()
+	verifier, err3 := oidc.RandomString()
+	if err := errors.Join(err1, err2, err3); err != nil {
+		s.writeServiceErr(w, r, err)
+		return
+	}
+
+	authURL, err := s.oidc.AuthCodeURL(r.Context(), state, nonce, verifier)
+	if err != nil {
+		// Nearly always a misconfigured issuer or an unreachable provider, and
+		// the operator is the one who can fix it, so it is logged in full.
+		s.log.Error("could not start single sign-on", "error", err)
+		s.oidcFail(w, r, "Single sign-on is not working. Check the server log.")
+		return
+	}
+
+	s.setFlowCookie(w, r, oidcStateCookie, state)
+	s.setFlowCookie(w, r, oidcNonceCookie, nonce)
+	s.setFlowCookie(w, r, oidcVerifierCookie, verifier)
+	http.Redirect(w, r, authURL, http.StatusFound)
+}
+
+func (s *Server) handleOIDCCallback(w http.ResponseWriter, r *http.Request) {
+	if !s.oidc.Enabled() {
+		writeErr(w, http.StatusNotFound, "single sign-on is not configured")
+		return
+	}
+
+	// Consume the flow cookies whatever happens next, so a failed attempt
+	// cannot be retried with the same state.
+	state := s.takeFlowCookie(w, r, oidcStateCookie)
+	nonce := s.takeFlowCookie(w, r, oidcNonceCookie)
+	verifier := s.takeFlowCookie(w, r, oidcVerifierCookie)
+
+	if e := r.URL.Query().Get("error"); e != "" {
+		desc := r.URL.Query().Get("error_description")
+		s.log.Warn("identity provider refused the sign-in", "error", e, "description", desc)
+		s.oidcFail(w, r, "Your identity provider refused the sign-in.")
+		return
+	}
+
+	// A callback without matching state is either a stale tab or a forged
+	// request; neither should proceed.
+	if state == "" || r.URL.Query().Get("state") != state {
+		s.oidcFail(w, r, "That sign-in link has expired. Please try again.")
+		return
+	}
+	code := r.URL.Query().Get("code")
+	if code == "" {
+		s.oidcFail(w, r, "The identity provider returned no authorization code.")
+		return
+	}
+
+	identity, err := s.oidc.Exchange(r.Context(), code, verifier, nonce)
+	if err != nil {
+		s.log.Warn("single sign-on exchange failed", "error", err)
+		s.audit.Record(r.Context(), audit.Entry{
+			Action: audit.ActionLoginFailed, IP: s.clientIP(r),
+			Detail: "sso: " + err.Error(),
+		})
+		s.oidcFail(w, r, "Could not complete the sign-in.")
+		return
+	}
+
+	user, created, err := s.oidcLink.Resolve(r.Context(), identity, s.oidc.AllowsSignup())
+	if err != nil {
+		s.audit.Record(r.Context(), audit.Entry{
+			Action: audit.ActionLoginFailed, IP: s.clientIP(r),
+			Detail: "sso: " + identity.Email + ": " + err.Error(),
+		})
+		switch {
+		case errors.Is(err, oidc.ErrNoAccount),
+			errors.Is(err, oidc.ErrEmailUnverified),
+			errors.Is(err, oidc.ErrAccountDisabled):
+			s.oidcFail(w, r, err.Error())
+		default:
+			s.log.Error("could not resolve the single sign-on identity", "error", err)
+			s.oidcFail(w, r, "Could not complete the sign-in.")
+		}
+		return
+	}
+
+	if created {
+		// Every account needs somewhere to put files, as with an invite.
+		if _, err := s.spaces.Create(r.Context(), displayNameFor(user), user.ID, true); err != nil {
+			s.writeServiceErr(w, r, err)
+			return
+		}
+		s.audit.Record(r.Context(), audit.Entry{
+			UserID: user.ID, Action: audit.ActionUserCreated,
+			Detail: "created by single sign-on: " + user.Email, IP: s.clientIP(r),
+		})
+	}
+	// Only when the provider actually manages admin rights. Without this guard,
+	// an install that configures no admin groups would demote its own local
+	// admins the first time they signed in through SSO -- "in no admin group"
+	// is not the same statement as "should not be an admin".
+	if s.oidc.ManagesAdmin() {
+		if err := s.oidcLink.SyncAdmin(r.Context(), user, s.oidc.IsAdmin(identity)); err != nil {
+			s.log.Warn("could not apply admin rights from the identity provider",
+				"user", user.ID, "error", err)
+		}
+	}
+
+	// Deliberately no second factor here: the identity provider is responsible
+	// for how strongly it authenticated this person, and asking again would
+	// duplicate a policy that already lives there.
+	token, sess, err := s.auth.CreateSession(r.Context(), user.ID, r.UserAgent(), s.clientIP(r))
+	if err != nil {
+		s.writeServiceErr(w, r, err)
+		return
+	}
+	s.setSessionCookie(w, r, token, sess.ExpiresAt)
+	s.audit.Record(r.Context(), audit.Entry{
+		UserID: user.ID, Action: audit.ActionLoginSuccess, IP: s.clientIP(r),
+		Detail: "single sign-on",
+	})
+	http.Redirect(w, r, "/", http.StatusFound)
+}
+
+// oidcFail returns the browser to the login page carrying a message, since the
+// user is mid-navigation and a JSON error body would just be printed raw.
+func (s *Server) oidcFail(w http.ResponseWriter, r *http.Request, msg string) {
+	http.Redirect(w, r, "/?ssoError="+url.QueryEscape(msg), http.StatusFound)
+}
+
+func (s *Server) setFlowCookie(w http.ResponseWriter, r *http.Request, name, value string) {
+	http.SetCookie(w, &http.Cookie{
+		Name:     name,
+		Value:    value,
+		Path:     "/",
+		Expires:  time.Now().Add(oidcFlowTTL),
+		HttpOnly: true,
+		Secure:   s.secureCookie(r),
+		SameSite: http.SameSiteLaxMode,
+	})
+}
+
+// takeFlowCookie reads a flow cookie and expires it in the same response.
+func (s *Server) takeFlowCookie(w http.ResponseWriter, r *http.Request, name string) string {
+	var value string
+	if c, err := r.Cookie(name); err == nil {
+		value = c.Value
+	}
+	http.SetCookie(w, &http.Cookie{
+		Name: name, Value: "", Path: "/", MaxAge: -1,
+		HttpOnly: true, Secure: s.secureCookie(r), SameSite: http.SameSiteLaxMode,
+	})
+	return value
+}
+
+// OIDCRedirectURL is where the provider sends the browser back. Exported so the
+// wiring in main can log the exact value an operator must register.
+func OIDCRedirectURL(baseURL, configured string) string {
+	if configured != "" {
+		return configured
+	}
+	if baseURL == "" {
+		return ""
+	}
+	return strings.TrimRight(baseURL, "/") + "/api/auth/oidc/callback"
+}

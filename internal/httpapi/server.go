@@ -19,6 +19,7 @@ import (
 	"github.com/greenlogles/dormer/internal/files"
 	"github.com/greenlogles/dormer/internal/index"
 	"github.com/greenlogles/dormer/internal/notify"
+	"github.com/greenlogles/dormer/internal/oidc"
 	"github.com/greenlogles/dormer/internal/settings"
 	"github.com/greenlogles/dormer/internal/share"
 	"github.com/greenlogles/dormer/internal/space"
@@ -48,6 +49,8 @@ type Server struct {
 	audit    *audit.Logger
 	watcher  *index.Watcher
 	settings *settings.Store
+	oidc     *oidc.Provider
+	oidcLink *oidc.Linker
 	dav      http.Handler
 	ui       http.Handler
 }
@@ -68,6 +71,8 @@ type Deps struct {
 	Audit    *audit.Logger
 	Watcher  *index.Watcher
 	Settings *settings.Store
+	OIDC     *oidc.Provider
+	OIDCLink *oidc.Linker
 	DAV      http.Handler
 	UI       http.Handler
 }
@@ -78,6 +83,7 @@ func New(d Deps) *Server {
 		files: d.Files, trash: d.Trash, uploads: d.Uploads,
 		idx: d.Index, links: d.Links, thumbs: d.Thumbs,
 		notify: d.Notify, twofa: d.TwoFA, audit: d.Audit, watcher: d.Watcher, settings: d.Settings,
+		oidc: d.OIDC, oidcLink: d.OIDCLink,
 		dav: d.DAV, ui: d.UI,
 	}
 }
@@ -95,6 +101,8 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /api/auth/login", s.handleLogin)
 	mux.HandleFunc("POST /api/auth/login/2fa", s.handleLoginTwoFactor)
 	mux.HandleFunc("POST /api/auth/logout", s.handleLogout)
+	mux.HandleFunc("GET /api/auth/oidc/start", s.handleOIDCStart)
+	mux.HandleFunc("GET /api/auth/oidc/callback", s.handleOIDCCallback)
 	mux.HandleFunc("GET /api/auth/invite/{token}", s.handleLookupInvite)
 	mux.HandleFunc("POST /api/auth/invite/{token}", s.handleAcceptInvite)
 	mux.HandleFunc("GET /api/auth/setup", s.handleSetupStatus)

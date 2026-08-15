@@ -52,6 +52,11 @@ contributors nothing about the folder's contents.
 personal spaces, space membership with viewer/editor/manager roles, and an admin
 panel for users, invites, storage usage, runtime settings, and the audit log.
 
+**Single sign-on** — OpenID Connect against Authelia, Authentik, Keycloak,
+Pocket ID, or a hosted provider. Password sign-in always stays available, so a
+provider outage never locks you out of your own files. Admin rights can follow a
+group claim, or stay entirely local.
+
 **Two-factor authentication** — an authenticator app (TOTP, scanned from a QR
 code) or emailed codes, your choice, plus ten single-use recovery codes. Nothing
 is enabled until you prove a code works, so a mistyped secret cannot lock you
@@ -108,6 +113,10 @@ Every flag has a `DORMER_`-prefixed environment variable.
 | `--thumb-workers` | `DORMER_THUMB_WORKERS` | `min(NumCPU,4)` | Bounded: a PNG decode peaks at 48–78 MB |
 | `--thumb-max-pixels` | `DORMER_THUMB_MAX_PIXELS` | `104857600` | Rejects decompression bombs before decoding |
 | `--secure-cookies` | `DORMER_SECURE_COOKIES` | `auto` | `auto` sets `Secure` only when the request arrived over TLS, so a plain-HTTP LAN install still logs in. `true` forces it, `false` never sets it |
+| `--oidc-issuer` | `DORMER_OIDC_ISSUER` | — | OpenID Connect provider URL. Empty disables SSO |
+| `--oidc-client-id` / `--oidc-client-secret` | `DORMER_OIDC_CLIENT_ID` / `_SECRET` | — | Credentials registered with the provider |
+| `--oidc-allow-signup` | `DORMER_OIDC_ALLOW_SIGNUP` | `false` | Create accounts for unknown identities. Off by default: an SSO provider is usually shared with other apps |
+| `--oidc-admin-groups` | `DORMER_OIDC_ADMIN_GROUPS` | — | Comma-separated groups granting admin. Empty keeps admin entirely local |
 | `--trust-proxy` | `DORMER_TRUST_PROXY` | `false` | Trust `X-Forwarded-For`. **Only enable behind a proxy you control** — otherwise clients spoof their address and bypass login throttling |
 | — | `DORMER_ADMIN_EMAIL` / `_PASSWORD` | — | Creates the first admin, applied only while no users exist |
 | — | `DORMER_SMTP_HOST` / `_PORT` / `_USER` / `_PASS` / `_FROM` | — | Optional. Sends notification emails. Nothing breaks when unset |
@@ -115,6 +124,29 @@ Every flag has a `DORMER_`-prefixed environment variable.
 Behind a reverse proxy, set `--base-url` so share links are correct, and do not
 impose a request timeout on `/api/spaces/*/zip` or file downloads — they are
 legitimately long-lived.
+
+## Single sign-on
+
+```bash
+DORMER_BASE_URL=https://files.example.com DORMER_OIDC_ISSUER=https://auth.example.com DORMER_OIDC_CLIENT_ID=dormer DORMER_OIDC_CLIENT_SECRET=... DORMER_OIDC_NAME=Authelia   dormer --data /srv/files
+```
+
+Register the callback as `<base-url>/api/auth/oidc/callback` with your provider;
+the exact value is printed at startup. `--base-url` (or `--oidc-redirect-url`)
+is required, because providers match the callback exactly and deriving it from
+the request would make it change with however the browser reached the server.
+
+By default SSO signs in **existing** accounts only. An identity is matched to an
+account by the provider's stable subject, or on first use by email address —
+and only when the provider says that address is verified, since otherwise
+anyone able to set their own email at the provider could claim someone else's
+account here. Set `--oidc-allow-signup` to create accounts automatically, which
+is right when the provider is dedicated to this server and wrong when it is
+shared with other applications.
+
+Two-factor authentication is not asked for on top of SSO: how strongly the
+person was authenticated is the provider's decision, and it already has that
+policy.
 
 ## Choosing a database
 

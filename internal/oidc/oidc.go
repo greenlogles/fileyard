@@ -1,0 +1,442 @@
+// Package oidc signs users in through an external identity provider:
+// Authelia, Authentik, Keycloak, Pocket ID, or a hosted one.
+//
+// # Why there is no JWT library here
+//
+// This implements the confidential-client authorization code flow, and only
+// that flow. The ID token is therefore fetched by this server directly from the
+// provider's token endpoint over TLS, using a client secret -- not handed to us
+// by the browser. OpenID Connect Core 3.1.3.7 says signature validation MAY be
+// skipped when the token arrives that way, because TLS server authentication
+// already establishes who sent it.
+//
+// That is what lets this be stdlib-only: no JWKS fetching, no key rotation, no
+// JWT dependency, and the static single binary stays intact. The claims are
+// still checked -- issuer, audience, expiry, and the nonce this server
+// generated -- because those guard against a token that is genuine but meant
+// for someone or something else.
+//
+// This reasoning holds *only* for the code flow. If implicit or hybrid flow is
+// ever added, tokens would arrive through the browser, where the channel proves
+// nothing, and signature verification would become mandatory. Do not add those
+// flows without adding verification first.
+package oidc
+
+import (
+	"context"
+	"crypto/rand"
+	"crypto/sha256"
+	"encoding/base64"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"net/url"
+	"strings"
+	"sync"
+	"time"
+)
+
+var (
+	ErrNotConfigured   = errors.New("single sign-on is not configured")
+	ErrNoEmail         = errors.New("the identity provider returned no email address")
+	ErrEmailUnverified = errors.New("the identity provider has not verified that email address")
+)
+
+type Config struct {
+	// Issuer is the provider's base URL, e.g. https://auth.example.com.
+	Issuer       string
+	ClientID     string
+	ClientSecret string
+	// RedirectURL must match what is registered with the provider.
+	RedirectURL string
+	// Scopes requested. openid is always included.
+	Scopes []string
+	// Name is what the sign-in button says, e.g. "Authelia".
+	Name string
+	// AllowSignup creates an account for an unrecognised identity. When false,
+	// only people who already have an account can use SSO -- which is the safer
+	// default for a provider shared with other applications.
+	AllowSignup bool
+	// AdminGroups grant admin rights when present in the groups claim. Empty
+	// means the provider never confers admin.
+	AdminGroups []string
+	// GroupsClaim names the claim holding group membership.
+	GroupsClaim string
+}
+
+// discovery is the subset of the provider metadata this package uses.
+type discovery struct {
+	Issuer      string   `json:"issuer"`
+	AuthURL     string   `json:"authorization_endpoint"`
+	TokenURL    string   `json:"token_endpoint"`
+	UserInfoURL string   `json:"userinfo_endpoint"`
+	PKCEMethods []string `json:"code_challenge_methods_supported"`
+}
+
+type Provider struct {
+	cfg  Config
+	http *http.Client
+
+	mu    sync.Mutex
+	disco *discovery
+	// discoveredAt bounds how long metadata is cached. Providers rotate
+	// endpoints rarely, but an hour keeps a reconfigured provider from needing
+	// a restart here.
+	discoveredAt time.Time
+}
+
+func New(cfg Config) *Provider {
+	if len(cfg.Scopes) == 0 {
+		cfg.Scopes = []string{"openid", "profile", "email"}
+	}
+	if cfg.GroupsClaim == "" {
+		cfg.GroupsClaim = "groups"
+	}
+	if cfg.Name == "" {
+		cfg.Name = "single sign-on"
+	}
+	return &Provider{
+		cfg: cfg,
+		// A bounded timeout: a hung identity provider must not hold a request
+		// goroutine open indefinitely.
+		http: &http.Client{Timeout: 15 * time.Second},
+	}
+}
+
+func (p *Provider) Enabled() bool {
+	return p != nil && p.cfg.Issuer != "" && p.cfg.ClientID != ""
+}
+
+func (p *Provider) Name() string       { return p.cfg.Name }
+func (p *Provider) AllowsSignup() bool { return p.cfg.AllowSignup }
+
+// ManagesAdmin reports whether admin rights come from the provider's groups.
+//
+// When no admin groups are configured, the provider has no opinion about admin
+// at all and must not be allowed to express one: syncing regardless would read
+// "not in any admin group" as "should not be admin" and demote every locally
+// granted admin the first time they signed in through SSO.
+func (p *Provider) ManagesAdmin() bool { return len(p.cfg.AdminGroups) > 0 }
+
+// metadata fetches and caches the provider's discovery document.
+func (p *Provider) metadata(ctx context.Context) (*discovery, error) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.disco != nil && time.Since(p.discoveredAt) < time.Hour {
+		return p.disco, nil
+	}
+
+	u := strings.TrimRight(p.cfg.Issuer, "/") + "/.well-known/openid-configuration"
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
+	if err != nil {
+		return nil, fmt.Errorf("build discovery request: %w", err)
+	}
+	resp, err := p.http.Do(req)
+	if err != nil {
+		return nil, fmt.Errorf("fetch %s: %w", u, err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return nil, fmt.Errorf("discovery %s returned %s", u, resp.Status)
+	}
+
+	var d discovery
+	if err := json.NewDecoder(io.LimitReader(resp.Body, 1<<20)).Decode(&d); err != nil {
+		return nil, fmt.Errorf("parse discovery document: %w", err)
+	}
+	if d.AuthURL == "" || d.TokenURL == "" {
+		return nil, fmt.Errorf("discovery document from %s is missing endpoints", u)
+	}
+	// The issuer in the document is what tokens will claim, and it is what we
+	// compare against later; a mismatch with the configured issuer is a
+	// misconfiguration worth refusing rather than papering over.
+	if d.Issuer != "" && strings.TrimRight(d.Issuer, "/") != strings.TrimRight(p.cfg.Issuer, "/") {
+		return nil, fmt.Errorf("provider says its issuer is %q, but it is configured as %q",
+			d.Issuer, p.cfg.Issuer)
+	}
+
+	p.disco = &d
+	p.discoveredAt = time.Now()
+	return &d, nil
+}
+
+// AuthCodeURL builds the URL to send the browser to.
+//
+// PKCE is always used, even though this is a confidential client with a secret.
+// It costs nothing and closes the authorization-code interception window if the
+// secret ever leaks or the provider is misconfigured to treat us as public.
+func (p *Provider) AuthCodeURL(ctx context.Context, state, nonce, verifier string) (string, error) {
+	if !p.Enabled() {
+		return "", ErrNotConfigured
+	}
+	d, err := p.metadata(ctx)
+	if err != nil {
+		return "", err
+	}
+
+	sum := sha256.Sum256([]byte(verifier))
+	q := url.Values{
+		"response_type":         {"code"},
+		"client_id":             {p.cfg.ClientID},
+		"redirect_uri":          {p.cfg.RedirectURL},
+		"scope":                 {strings.Join(p.cfg.Scopes, " ")},
+		"state":                 {state},
+		"nonce":                 {nonce},
+		"code_challenge":        {base64.RawURLEncoding.EncodeToString(sum[:])},
+		"code_challenge_method": {"S256"},
+	}
+
+	sep := "?"
+	if strings.Contains(d.AuthURL, "?") {
+		sep = "&"
+	}
+	return d.AuthURL + sep + q.Encode(), nil
+}
+
+// Identity is who the provider says this is.
+type Identity struct {
+	Subject       string
+	Email         string
+	EmailVerified bool
+	Name          string
+	Groups        []string
+	Issuer        string
+}
+
+// IsAdmin reports whether the provider's groups confer admin rights.
+func (p *Provider) IsAdmin(id *Identity) bool {
+	if len(p.cfg.AdminGroups) == 0 {
+		return false
+	}
+	for _, want := range p.cfg.AdminGroups {
+		for _, has := range id.Groups {
+			if strings.EqualFold(want, has) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+type tokenResponse struct {
+	AccessToken string `json:"access_token"`
+	IDToken     string `json:"id_token"`
+	TokenType   string `json:"token_type"`
+	Error       string `json:"error"`
+	ErrorDesc   string `json:"error_description"`
+}
+
+// Exchange trades the authorization code for an identity.
+func (p *Provider) Exchange(ctx context.Context, code, verifier, nonce string) (*Identity, error) {
+	if !p.Enabled() {
+		return nil, ErrNotConfigured
+	}
+	d, err := p.metadata(ctx)
+	if err != nil {
+		return nil, err
+	}
+
+	form := url.Values{
+		"grant_type":    {"authorization_code"},
+		"code":          {code},
+		"redirect_uri":  {p.cfg.RedirectURL},
+		"client_id":     {p.cfg.ClientID},
+		"code_verifier": {verifier},
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, d.TokenURL, strings.NewReader(form.Encode()))
+	if err != nil {
+		return nil, fmt.Errorf("build token request: %w", err)
+	}
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	req.Header.Set("Accept", "application/json")
+	if p.cfg.ClientSecret != "" {
+		// client_secret_basic is what providers assume when a secret exists.
+		req.SetBasicAuth(url.QueryEscape(p.cfg.ClientID), url.QueryEscape(p.cfg.ClientSecret))
+	}
+
+	resp, err := p.http.Do(req)
+	if err != nil {
+		return nil, fmt.Errorf("token exchange: %w", err)
+	}
+	defer resp.Body.Close()
+
+	var tok tokenResponse
+	if err := json.NewDecoder(io.LimitReader(resp.Body, 1<<20)).Decode(&tok); err != nil {
+		return nil, fmt.Errorf("parse token response: %w", err)
+	}
+	if tok.Error != "" {
+		return nil, fmt.Errorf("identity provider refused the code: %s %s", tok.Error, tok.ErrorDesc)
+	}
+	if resp.StatusCode != http.StatusOK {
+		return nil, fmt.Errorf("token endpoint returned %s", resp.Status)
+	}
+	if tok.IDToken == "" {
+		return nil, errors.New("identity provider returned no ID token")
+	}
+
+	claims, err := parseIDTokenClaims(tok.IDToken)
+	if err != nil {
+		return nil, err
+	}
+	if err := p.checkClaims(claims, nonce); err != nil {
+		return nil, err
+	}
+
+	id := identityFromClaims(claims, p.cfg.GroupsClaim)
+
+	// The userinfo endpoint is authoritative and often carries claims the ID
+	// token omits -- Authelia, for one, keeps groups there unless asked
+	// otherwise. Failure is not fatal: the ID token already identified the user.
+	if d.UserInfoURL != "" && tok.AccessToken != "" {
+		if ui, err := p.userInfo(ctx, d.UserInfoURL, tok.AccessToken); err == nil {
+			mergeIdentity(id, identityFromClaims(ui, p.cfg.GroupsClaim))
+		}
+	}
+
+	if id.Subject == "" {
+		return nil, errors.New("identity provider returned no subject claim")
+	}
+	if id.Email == "" {
+		return nil, ErrNoEmail
+	}
+	id.Issuer = p.cfg.Issuer
+	return id, nil
+}
+
+func (p *Provider) userInfo(ctx context.Context, endpoint, accessToken string) (map[string]any, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("Authorization", "Bearer "+accessToken)
+	req.Header.Set("Accept", "application/json")
+
+	resp, err := p.http.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return nil, fmt.Errorf("userinfo returned %s", resp.Status)
+	}
+	var claims map[string]any
+	if err := json.NewDecoder(io.LimitReader(resp.Body, 1<<20)).Decode(&claims); err != nil {
+		return nil, err
+	}
+	return claims, nil
+}
+
+// parseIDTokenClaims decodes the payload without verifying the signature. See
+// the package comment: this is sound for the code flow and nothing else.
+func parseIDTokenClaims(idToken string) (map[string]any, error) {
+	parts := strings.Split(idToken, ".")
+	if len(parts) != 3 {
+		return nil, errors.New("malformed ID token")
+	}
+	payload, err := base64.RawURLEncoding.DecodeString(parts[1])
+	if err != nil {
+		return nil, fmt.Errorf("decode ID token payload: %w", err)
+	}
+	var claims map[string]any
+	if err := json.Unmarshal(payload, &claims); err != nil {
+		return nil, fmt.Errorf("parse ID token claims: %w", err)
+	}
+	return claims, nil
+}
+
+// checkClaims rejects a token that is genuine but not for us or not for now.
+func (p *Provider) checkClaims(claims map[string]any, nonce string) error {
+	if iss, _ := claims["iss"].(string); strings.TrimRight(iss, "/") != strings.TrimRight(p.cfg.Issuer, "/") {
+		return fmt.Errorf("ID token issuer %q does not match %q", iss, p.cfg.Issuer)
+	}
+	if !audienceContains(claims["aud"], p.cfg.ClientID) {
+		return errors.New("ID token was issued for a different application")
+	}
+	// An expired token is one that was captured earlier and replayed.
+	if exp, ok := claims["exp"].(float64); ok && time.Now().After(time.Unix(int64(exp), 0)) {
+		return errors.New("ID token has expired")
+	}
+	// The nonce ties this token to the sign-in this browser started, which is
+	// what stops a token obtained elsewhere from being injected here.
+	if got, _ := claims["nonce"].(string); got != nonce {
+		return errors.New("ID token does not match this sign-in attempt")
+	}
+	return nil
+}
+
+func audienceContains(aud any, clientID string) bool {
+	switch v := aud.(type) {
+	case string:
+		return v == clientID
+	case []any:
+		for _, item := range v {
+			if s, ok := item.(string); ok && s == clientID {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func identityFromClaims(claims map[string]any, groupsClaim string) *Identity {
+	id := &Identity{}
+	id.Subject, _ = claims["sub"].(string)
+	id.Email, _ = claims["email"].(string)
+	id.Name, _ = claims["name"].(string)
+	if id.Name == "" {
+		id.Name, _ = claims["preferred_username"].(string)
+	}
+
+	switch v := claims["email_verified"].(type) {
+	case bool:
+		id.EmailVerified = v
+	case string:
+		// Some providers send it as a string. Treating "false" as verified
+		// would defeat the check entirely.
+		id.EmailVerified = v == "true"
+	}
+
+	if raw, ok := claims[groupsClaim]; ok {
+		switch v := raw.(type) {
+		case []any:
+			for _, g := range v {
+				if s, ok := g.(string); ok {
+					id.Groups = append(id.Groups, s)
+				}
+			}
+		case string:
+			id.Groups = strings.Fields(v)
+		}
+	}
+	return id
+}
+
+// mergeIdentity fills gaps in dst from src without overwriting what is already
+// known, so a userinfo response can add claims but not silently change who the
+// ID token said this is.
+func mergeIdentity(dst, src *Identity) {
+	if dst.Email == "" {
+		dst.Email = src.Email
+	}
+	if src.EmailVerified {
+		dst.EmailVerified = true
+	}
+	if dst.Name == "" {
+		dst.Name = src.Name
+	}
+	if len(dst.Groups) == 0 {
+		dst.Groups = src.Groups
+	}
+}
+
+// RandomString returns a URL-safe random value for state, nonce, and the PKCE
+// verifier.
+func RandomString() (string, error) {
+	b := make([]byte, 32)
+	if _, err := rand.Read(b); err != nil {
+		return "", fmt.Errorf("generate random value: %w", err)
+	}
+	return base64.RawURLEncoding.EncodeToString(b), nil
+}
