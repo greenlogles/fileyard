@@ -55,7 +55,12 @@ export interface Grant {
   spaceName: string;
   path: string;
   userId: string;
+  userEmail: string;
+  userName: string;
   role: Role;
+  createdBy: string;
+  createdByEmail: string;
+  createdByName: string;
   createdAt: string;
 }
 
@@ -242,6 +247,10 @@ export const api = {
       spaces: { id: string; name: string; slug: string; bytes: number; scannedAt?: string }[];
     }>("GET", "/api/admin/stats"),
   adminScanAll: () => request<{ results: unknown[] }>("POST", "/api/admin/scan"),
+
+  // --- outgoing shares (account-level, "things I have shared")
+  mySharedGrants: () => request<{ grants: Grant[] | null }>("GET", "/api/shares/grants"),
+  mySharedLinks: () => request<{ links: ShareLink[] | null }>("GET", "/api/shares/links"),
 
   // --- public share links
   publicInfo: (token: string, password?: string) =>

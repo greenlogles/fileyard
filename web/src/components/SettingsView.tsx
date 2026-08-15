@@ -1,0 +1,190 @@
+import { useCallback, useEffect, useState, type FormEvent } from "react";
+import { api, formatDate, type Grant, type ShareLink, type User } from "../api";
+
+// Account-level settings, including the one place that answers "what have I
+// shared, and with whom?" — folder grants and public links across every space,
+// so revoking does not mean hunting through each space in turn.
+export function SettingsView({ user, onSignOut }: { user: User; onSignOut: () => void }) {
+  const [grants, setGrants] = useState<Grant[]>([]);
+  const [links, setLinks] = useState<ShareLink[]>([]);
+  const [error, setError] = useState("");
+  const [notice, setNotice] = useState("");
+
+  const [current, setCurrent] = useState("");
+  const [next, setNext] = useState("");
+  const [confirm, setConfirm] = useState("");
+  const [busy, setBusy] = useState(false);
+
+  const load = useCallback(async () => {
+    try {
+      const [g, l] = await Promise.all([api.mySharedGrants(), api.mySharedLinks()]);
+      setGrants(g.grants ?? []);
+      setLinks((l.links ?? []).filter((x) => !x.revokedAt));
+      setError("");
+    } catch (err: any) {
+      setError(err.message || "Could not load your shares");
+    }
+  }, []);
+
+  useEffect(() => {
+    void load();
+  }, [load]);
+
+  async function changePassword(e: FormEvent) {
+    e.preventDefault();
+    if (next !== confirm) {
+      setError("The two new passwords do not match.");
+      return;
+    }
+    setBusy(true);
+    try {
+      await api.changePassword(current, next);
+      // The server drops every session for this user, including this one, so
+      // there is nothing to do here but send them back to sign in.
+      setNotice("Password changed. Signing you out of all devices...");
+      setError("");
+      setTimeout(onSignOut, 1200);
+    } catch (err: any) {
+      setError(err.message || "Could not change your password");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <div className="content">
+      <div className="page">
+        <h1>Settings</h1>
+        {error && <div className="banner error">{error}</div>}
+        {notice && <div className="banner info">{notice}</div>}
+
+        <h2>Account</h2>
+        <table className="table" style={{ marginBottom: 8 }}>
+          <tbody>
+            <tr><td style={{ width: 160, color: "var(--text-muted)" }}>Email</td><td>{user.email}</td></tr>
+            <tr><td style={{ color: "var(--text-muted)" }}>Name</td><td>{user.displayName || "—"}</td></tr>
+            <tr>
+              <td style={{ color: "var(--text-muted)" }}>Role</td>
+              <td>{user.isAdmin ? <span className="badge">administrator</span> : "user"}</td>
+            </tr>
+          </tbody>
+        </table>
+
+        <h2>Change password</h2>
+        <form onSubmit={changePassword} style={{ maxWidth: 380 }}>
+          <div className="field">
+            <label htmlFor="cur">Current password</label>
+            <input id="cur" className="input" type="password" required autoComplete="current-password"
+              value={current} onChange={(e) => setCurrent(e.target.value)} />
+          </div>
+          <div className="field">
+            <label htmlFor="new">New password</label>
+            <input id="new" className="input" type="password" required minLength={8} autoComplete="new-password"
+              value={next} onChange={(e) => setNext(e.target.value)} />
+            <span className="hint">At least 8 characters.</span>
+          </div>
+          <div className="field">
+            <label htmlFor="new2">Confirm new password</label>
+            <input id="new2" className="input" type="password" required autoComplete="new-password"
+              value={confirm} onChange={(e) => setConfirm(e.target.value)} />
+          </div>
+          <button className="btn primary" type="submit" disabled={busy}>
+            {busy ? <span className="spin" /> : "Change password"}
+          </button>
+          <p className="hint" style={{ marginTop: 8 }}>
+            This signs you out everywhere, which is the point of changing it after
+            a suspected compromise.
+          </p>
+        </form>
+
+        <h2>Folders you have shared</h2>
+        {grants.length === 0 ? (
+          <p className="hint">You have not shared any folders with anyone.</p>
+        ) : (
+          <table className="table">
+            <thead>
+              <tr><th>Folder</th><th>Shared with</th><th>Access</th><th>Since</th><th></th></tr>
+            </thead>
+            <tbody>
+              {grants.map((g) => (
+                <tr key={g.id}>
+                  <td>
+                    {g.path || <span className="hint">whole space</span>}
+                    <div className="hint">{g.spaceName}</div>
+                  </td>
+                  <td>
+                    {g.userName || g.userEmail}
+                    {g.userName && <div className="hint">{g.userEmail}</div>}
+                  </td>
+                  <td><span className="badge">{g.role}</span></td>
+                  <td>{formatDate(g.createdAt)}</td>
+                  <td style={{ textAlign: "right" }}>
+                    <button className="btn sm danger" onClick={async () => {
+                      try {
+                        await api.removeGrant(g.id);
+                        setNotice(`Access to ${g.path || g.spaceName} revoked.`);
+                        await load();
+                      } catch (err: any) {
+                        setError(err.message || "Could not revoke");
+                      }
+                    }}>
+                      Revoke
+                    </button>
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        )}
+
+        <h2>Public links you have created</h2>
+        {links.length === 0 ? (
+          <p className="hint">You have no active public links.</p>
+        ) : (
+          <>
+            <p className="hint" style={{ marginBottom: 10 }}>
+              Anyone holding one of these URLs can open it. The URLs themselves are
+              stored hashed and cannot be shown again — revoke and recreate if you
+              have lost one.
+            </p>
+            <table className="table">
+              <thead>
+                <tr><th>Path</th><th>Type</th><th>Limits</th><th>Downloads</th><th>Created</th><th></th></tr>
+              </thead>
+              <tbody>
+                {links.map((l) => (
+                  <tr key={l.id}>
+                    <td>{l.path || <span className="hint">whole space</span>}</td>
+                    <td>
+                      <span className="badge">{l.mode}</span>
+                      {l.hasPassword && <span className="badge" style={{ marginLeft: 4 }}>password</span>}
+                    </td>
+                    <td className="hint">
+                      {l.expiresAt ? `until ${formatDate(l.expiresAt)}` : "no expiry"}
+                      {l.maxDownloads ? `, max ${l.maxDownloads}` : ""}
+                    </td>
+                    <td>{l.downloadCount}</td>
+                    <td>{formatDate(l.createdAt)}</td>
+                    <td style={{ textAlign: "right" }}>
+                      <button className="btn sm danger" onClick={async () => {
+                        try {
+                          await api.deleteLink(l.id);
+                          setNotice("Link revoked.");
+                          await load();
+                        } catch (err: any) {
+                          setError(err.message || "Could not revoke");
+                        }
+                      }}>
+                        Revoke
+                      </button>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </>
+        )}
+      </div>
+    </div>
+  );
+}

@@ -259,6 +259,30 @@ func (s *Server) handleRemoveGrant(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusNoContent)
 }
 
+// handleMySharedGrants lists every folder this user has shared with someone,
+// across all spaces, so revoking does not require hunting through each space.
+func (s *Server) handleMySharedGrants(w http.ResponseWriter, r *http.Request) {
+	u := userFrom(r.Context())
+	grants, err := s.spaces.ListGrantsCreatedBy(r.Context(), u.ID)
+	if err != nil {
+		s.writeServiceErr(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"grants": grants})
+}
+
+// handleMySharedLinks lists every public link this user created. Tokens are
+// never included -- they exist in plaintext only at creation.
+func (s *Server) handleMySharedLinks(w http.ResponseWriter, r *http.Request) {
+	u := userFrom(r.Context())
+	links, err := s.links.ListForUser(r.Context(), u.ID)
+	if err != nil {
+		s.writeServiceErr(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"links": links})
+}
+
 // ---------------------------------------------------------------- links
 
 func (s *Server) handleListLinks(w http.ResponseWriter, r *http.Request) {

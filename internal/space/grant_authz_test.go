@@ -113,3 +113,61 @@ func TestListGrantsCreatedBy(t *testing.T) {
 		t.Errorf("bob appears to have shared %d folders, want 0", len(his))
 	}
 }
+
+// Every grant query must carry both identities. Returning bare IDs is what
+// forced the share dialog to render hex prefixes instead of names.
+func TestGrantsCarryIdentities(t *testing.T) {
+	ctx := context.Background()
+	f := newFixture(t)
+
+	created, err := f.svc.AddGrant(ctx, f.space.ID, "Photos", f.bob.ID, RoleViewer, f.alice.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	check := func(label string, g Grant) {
+		t.Helper()
+		if g.UserEmail != "bob@example.com" {
+			t.Errorf("%s: grantee email = %q, want bob@example.com", label, g.UserEmail)
+		}
+		if g.UserName != "Bob" {
+			t.Errorf("%s: grantee name = %q, want Bob", label, g.UserName)
+		}
+		if g.CreatedByEmail != "alice@example.com" {
+			t.Errorf("%s: sharer email = %q, want alice@example.com", label, g.CreatedByEmail)
+		}
+	}
+
+	one, err := f.svc.GetGrant(ctx, created.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	check("GetGrant", *one)
+
+	forUser, err := f.svc.ListGrantsForUser(ctx, f.bob.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(forUser) != 1 {
+		t.Fatalf("ListGrantsForUser returned %d grants", len(forUser))
+	}
+	check("ListGrantsForUser", forUser[0])
+
+	inSpace, err := f.svc.ListGrantsInSpace(ctx, f.space.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(inSpace) != 1 {
+		t.Fatalf("ListGrantsInSpace returned %d grants", len(inSpace))
+	}
+	check("ListGrantsInSpace", inSpace[0])
+
+	byCreator, err := f.svc.ListGrantsCreatedBy(ctx, f.alice.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(byCreator) != 1 {
+		t.Fatalf("ListGrantsCreatedBy returned %d grants", len(byCreator))
+	}
+	check("ListGrantsCreatedBy", byCreator[0])
+}

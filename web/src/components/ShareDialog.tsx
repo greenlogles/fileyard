@@ -94,7 +94,10 @@ export function ShareDialog({
             <tbody>
               {grants.map((g) => (
                 <tr key={g.id}>
-                  <td>{g.userId.slice(0, 8)}…</td>
+                  <td>
+                    {g.userName || g.userEmail}
+                    {g.userName && <div className="hint">{g.userEmail}</div>}
+                  </td>
                   <td><span className="badge">{g.role}</span></td>
                   <td style={{ textAlign: "right" }}>
                     <button className="btn sm danger" onClick={async () => {

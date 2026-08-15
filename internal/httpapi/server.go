@@ -129,6 +129,11 @@ func (s *Server) Handler() http.Handler {
 	authed.HandleFunc("POST /api/spaces/{id}/grants", s.handleAddGrant)
 	authed.HandleFunc("DELETE /api/grants/{grantId}", s.handleRemoveGrant)
 
+	// Account-level view of everything this user has shared outward, across all
+	// spaces. Distinct from the per-space listings above.
+	authed.HandleFunc("GET /api/shares/grants", s.handleMySharedGrants)
+	authed.HandleFunc("GET /api/shares/links", s.handleMySharedLinks)
+
 	authed.HandleFunc("GET /api/spaces/{id}/links", s.handleListLinks)
 	authed.HandleFunc("POST /api/spaces/{id}/links", s.handleCreateLink)
 	authed.HandleFunc("DELETE /api/links/{linkId}", s.handleDeleteLink)

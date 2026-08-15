@@ -493,3 +493,21 @@ a:hover { text-decoration: underline; }
   .menu-btn { display: inline-flex; }
   .page { padding: 12px; }
 }
+
+/* A space row carries a settings gear that only appears on hover, so the
+   sidebar stays quiet but membership is always one click away. */
+.nav-row { display: flex; align-items: center; }
+.nav-row .nav-item { flex: 1; min-width: 0; }
+.nav-gear {
+  opacity: 0;
+  border: 0;
+  background: transparent;
+  color: var(--text-muted);
+  cursor: pointer;
+  padding: 6px 7px;
+  border-radius: var(--radius-sm);
+  flex: none;
+}
+.nav-row:hover .nav-gear,
+.nav-gear:focus-visible { opacity: 1; }
+.nav-gear:hover { background: var(--bg-active); color: var(--text); }

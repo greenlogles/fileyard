@@ -73,15 +73,23 @@ type Member struct {
 }
 
 // Grant is a share of one folder inside a space with one user.
+//
+// The grantee's and sharer's identities travel with it because every view that
+// shows a grant needs to name a person. Returning only opaque IDs forced the UI
+// to render hex prefixes, which is unusable for deciding who to revoke.
 type Grant struct {
-	ID        string    `json:"id"`
-	SpaceID   string    `json:"spaceId"`
-	SpaceName string    `json:"spaceName"`
-	Path      string    `json:"path"`
-	UserID    string    `json:"userId"`
-	Role      Role      `json:"role"`
-	CreatedBy string    `json:"createdBy"`
-	CreatedAt time.Time `json:"createdAt"`
+	ID             string    `json:"id"`
+	SpaceID        string    `json:"spaceId"`
+	SpaceName      string    `json:"spaceName"`
+	Path           string    `json:"path"`
+	UserID         string    `json:"userId"`
+	UserEmail      string    `json:"userEmail"`
+	UserName       string    `json:"userName"`
+	Role           Role      `json:"role"`
+	CreatedBy      string    `json:"createdBy"`
+	CreatedByEmail string    `json:"createdByEmail"`
+	CreatedByName  string    `json:"createdByName"`
+	CreatedAt      time.Time `json:"createdAt"`
 }
 
 type Service struct {
@@ -489,11 +497,10 @@ func (s *Service) GetGrant(ctx context.Context, grantID string) (*Grant, error) 
 		role      string
 		createdAt int64
 	)
-	err := s.db.QueryRowContext(ctx, `
-		SELECT g.id, g.space_id, sp.name, g.path, g.user_id, g.role, g.created_by, g.created_at
-		FROM grants g JOIN spaces sp ON sp.id = g.space_id
-		WHERE g.id = ?`, grantID).
-		Scan(&g.ID, &g.SpaceID, &g.SpaceName, &g.Path, &g.UserID, &role, &g.CreatedBy, &createdAt)
+	err := s.db.QueryRowContext(ctx, selectGrant+` WHERE g.id = ?`, grantID).
+		Scan(&g.ID, &g.SpaceID, &g.SpaceName, &g.Path,
+			&g.UserID, &g.UserEmail, &g.UserName, &role,
+			&g.CreatedBy, &g.CreatedByEmail, &g.CreatedByName, &createdAt)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, ErrNotFound
 	}
@@ -508,10 +515,8 @@ func (s *Service) GetGrant(ctx context.Context, grantID string) (*Grant, error) 
 // ListGrantsCreatedBy returns every folder share a user has handed out, across
 // all spaces, for a single "things I've shared" view.
 func (s *Service) ListGrantsCreatedBy(ctx context.Context, userID string) ([]Grant, error) {
-	rows, err := s.db.QueryContext(ctx, `
-		SELECT g.id, g.space_id, sp.name, g.path, g.user_id, g.role, g.created_by, g.created_at
-		FROM grants g JOIN spaces sp ON sp.id = g.space_id
-		WHERE g.created_by = ? ORDER BY sp.name, g.path`, userID)
+	rows, err := s.db.QueryContext(ctx,
+		selectGrant+` WHERE g.created_by = ? ORDER BY sp.name, g.path`, userID)
 	if err != nil {
 		return nil, fmt.Errorf("list grants created by user: %w", err)
 	}
@@ -533,10 +538,7 @@ func (s *Service) RemoveGrant(ctx context.Context, grantID string) error {
 // ListGrantsForUser powers the "Shared with me" view: folders another user has
 // shared, excluding spaces the user is already a full member of.
 func (s *Service) ListGrantsForUser(ctx context.Context, userID string) ([]Grant, error) {
-	rows, err := s.db.QueryContext(ctx, `
-		SELECT g.id, g.space_id, sp.name, g.path, g.user_id, g.role, g.created_by, g.created_at
-		FROM grants g
-		JOIN spaces sp ON sp.id = g.space_id
+	rows, err := s.db.QueryContext(ctx, selectGrant+`
 		WHERE g.user_id = ?
 		  AND NOT EXISTS (SELECT 1 FROM space_members m WHERE m.space_id = g.space_id AND m.user_id = g.user_id)
 		ORDER BY sp.name, g.path`, userID)
@@ -549,10 +551,8 @@ func (s *Service) ListGrantsForUser(ctx context.Context, userID string) ([]Grant
 
 // ListGrantsInSpace lists shares inside a space, for its manage-sharing panel.
 func (s *Service) ListGrantsInSpace(ctx context.Context, spaceID string) ([]Grant, error) {
-	rows, err := s.db.QueryContext(ctx, `
-		SELECT g.id, g.space_id, sp.name, g.path, g.user_id, g.role, g.created_by, g.created_at
-		FROM grants g JOIN spaces sp ON sp.id = g.space_id
-		WHERE g.space_id = ? ORDER BY g.path`, spaceID)
+	rows, err := s.db.QueryContext(ctx,
+		selectGrant+` WHERE g.space_id = ? ORDER BY g.path`, spaceID)
 	if err != nil {
 		return nil, fmt.Errorf("list grants in space: %w", err)
 	}
@@ -563,6 +563,19 @@ func (s *Service) ListGrantsInSpace(ctx context.Context, spaceID string) ([]Gran
 // ---------------------------------------------------------------- scanning helpers
 
 const selectSpace = `SELECT id, slug, name, owner_id, is_personal, created_at, scanned_at FROM spaces`
+
+// selectGrant joins both identities so no grant query can forget one and leave
+// the UI with a bare ID to render.
+const selectGrant = `
+	SELECT g.id, g.space_id, sp.name, g.path,
+	       g.user_id, u.email, u.display_name,
+	       g.role,
+	       g.created_by, c.email, c.display_name,
+	       g.created_at
+	FROM grants g
+	JOIN spaces sp ON sp.id = g.space_id
+	JOIN users u   ON u.id  = g.user_id
+	JOIN users c   ON c.id  = g.created_by`
 
 type rowScanner interface{ Scan(dest ...any) error }
 
@@ -631,7 +644,9 @@ func scanGrants(rows *sql.Rows) ([]Grant, error) {
 			role      string
 			createdAt int64
 		)
-		if err := rows.Scan(&g.ID, &g.SpaceID, &g.SpaceName, &g.Path, &g.UserID, &role, &g.CreatedBy, &createdAt); err != nil {
+		if err := rows.Scan(&g.ID, &g.SpaceID, &g.SpaceName, &g.Path,
+			&g.UserID, &g.UserEmail, &g.UserName, &role,
+			&g.CreatedBy, &g.CreatedByEmail, &g.CreatedByName, &createdAt); err != nil {
 			return nil, fmt.Errorf("scan grant: %w", err)
 		}
 		g.Role = Role(role)

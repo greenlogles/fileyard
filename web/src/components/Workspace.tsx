@@ -4,13 +4,15 @@ import { Browser } from "./Browser";
 import { TrashView } from "./TrashView";
 import { SearchView } from "./SearchView";
 import { AdminView } from "./AdminView";
+import { SettingsView } from "./SettingsView";
+import { SpaceSettings } from "./SpaceSettings";
 import { Modal } from "./Modal";
 
 type View =
   | { kind: "files"; spaceId: string; path: string }
   | { kind: "trash"; spaceId: string }
   | { kind: "search"; query: string }
-  | { kind: "shared" }
+  | { kind: "settings" }
   | { kind: "admin" };
 
 export function Workspace({ user, onSignOut }: { user: User; onSignOut: () => void }) {
@@ -22,6 +24,7 @@ export function Workspace({ user, onSignOut }: { user: User; onSignOut: () => vo
   const [newSpaceName, setNewSpaceName] = useState("");
   const [sidebarOpen, setSidebarOpen] = useState(false);
   const [search, setSearch] = useState("");
+  const [spaceSettingsFor, setSpaceSettingsFor] = useState<Space | null>(null);
 
   const loadSpaces = useCallback(async () => {
     try {
@@ -74,14 +77,23 @@ export function Workspace({ user, onSignOut }: { user: User; onSignOut: () => vo
         <div className="sidebar-section">
           <div className="sidebar-label">Spaces</div>
           {spaces.map((sp) => (
-            <button
-              key={sp.id}
-              className={`nav-item${view?.kind === "files" && activeSpaceId === sp.id ? " active" : ""}`}
-              onClick={() => go({ kind: "files", spaceId: sp.id, path: "" })}
-            >
-              <span>{sp.isPersonal ? "\u{1F4C1}" : "\u{1F465}"}</span>
-              <span className="grow">{sp.name}</span>
-            </button>
+            <div key={sp.id} className="nav-row">
+              <button
+                className={`nav-item${view?.kind === "files" && activeSpaceId === sp.id ? " active" : ""}`}
+                onClick={() => go({ kind: "files", spaceId: sp.id, path: "" })}
+              >
+                <span>{sp.isPersonal ? "\u{1F4C1}" : "\u{1F465}"}</span>
+                <span className="grow">{sp.name}</span>
+              </button>
+              <button
+                className="nav-gear"
+                title={`Members and settings for ${sp.name}`}
+                aria-label={`Settings for ${sp.name}`}
+                onClick={(e) => { e.stopPropagation(); setSpaceSettingsFor(sp); }}
+              >
+                &#9881;
+              </button>
+            </div>
           ))}
           <button className="nav-item" onClick={() => setNewSpaceOpen(true)}>
             <span>+</span>
@@ -97,7 +109,7 @@ export function Workspace({ user, onSignOut }: { user: User; onSignOut: () => vo
                 key={g.id}
                 className="nav-item"
                 onClick={() => go({ kind: "files", spaceId: g.spaceId, path: g.path })}
-                title={`${g.spaceName} / ${g.path} (${g.role})`}
+                title={`${g.path || g.spaceName} — shared by ${g.userName || g.createdByEmail} (${g.role})`}
               >
                 <span>&#128194;</span>
                 <span className="grow">{g.path.split("/").pop() || g.spaceName}</span>
@@ -117,6 +129,13 @@ export function Workspace({ user, onSignOut }: { user: User; onSignOut: () => vo
               <span className="grow">Trash</span>
             </button>
           )}
+          <button
+            className={`nav-item${view?.kind === "settings" ? " active" : ""}`}
+            onClick={() => go({ kind: "settings" })}
+          >
+            <span>&#128100;</span>
+            <span className="grow">Settings &amp; sharing</span>
+          </button>
           {user.isAdmin && (
             <button
               className={`nav-item${view?.kind === "admin" ? " active" : ""}`}
@@ -185,8 +204,23 @@ export function Workspace({ user, onSignOut }: { user: User; onSignOut: () => vo
             onOpen={(spaceId, path) => setView({ kind: "files", spaceId, path })}
           />
         )}
+        {view?.kind === "settings" && <SettingsView user={user} onSignOut={onSignOut} />}
         {view?.kind === "admin" && <AdminView />}
       </main>
+
+      {spaceSettingsFor && (
+        <SpaceSettings
+          space={spaceSettingsFor}
+          currentUserId={user.id}
+          onClose={() => setSpaceSettingsFor(null)}
+          onChanged={loadSpaces}
+          onDeleted={() => {
+            setSpaceSettingsFor(null);
+            setView(null);
+            void loadSpaces();
+          }}
+        />
+      )}
 
       {newSpaceOpen && (
         <Modal

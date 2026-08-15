@@ -1,0 +1,208 @@
+import { useCallback, useEffect, useState } from "react";
+import { api, type Member, type Role, type Space } from "../api";
+
+// Everything about a space that is not its files: who is in it, what it is
+// called, and removing it.
+//
+// Membership is whole-space access, distinct from the per-folder grants in
+// ShareDialog. Both existed in the API from the start; this is the first UI for
+// membership, without which a shared space could be created but never populated.
+export function SpaceSettings({
+  space,
+  currentUserId,
+  onClose,
+  onChanged,
+  onDeleted,
+}: {
+  space: Space;
+  currentUserId: string;
+  onClose: () => void;
+  onChanged: () => void;
+  onDeleted: () => void;
+}) {
+  const [members, setMembers] = useState<Member[]>([]);
+  const [name, setName] = useState(space.name);
+  const [email, setEmail] = useState("");
+  const [role, setRole] = useState<Role>("viewer");
+  const [error, setError] = useState("");
+  const [notice, setNotice] = useState("");
+  const [confirmDelete, setConfirmDelete] = useState(false);
+
+  const isOwner = space.ownerId === currentUserId;
+  const canManage = space.role === "manager";
+
+  const load = useCallback(async () => {
+    try {
+      const res = await api.listMembers(space.id);
+      setMembers(res.members ?? []);
+      setError("");
+    } catch (err: any) {
+      setError(err.message || "Could not load members");
+    }
+  }, [space.id]);
+
+  useEffect(() => {
+    void load();
+  }, [load]);
+
+  async function addMember() {
+    const addr = email.trim();
+    if (!addr) return;
+    try {
+      await api.addMember(space.id, addr, role);
+      setEmail("");
+      setNotice(`${addr} now has access to this space.`);
+      setError("");
+      await load();
+      onChanged();
+    } catch (err: any) {
+      setError(err.message || "Could not add that person");
+    }
+  }
+
+  async function removeMember(userId: string) {
+    try {
+      await api.removeMember(space.id, userId);
+      setNotice("Access removed.");
+      setError("");
+      await load();
+      onChanged();
+    } catch (err: any) {
+      setError(err.message || "Could not remove that person");
+    }
+  }
+
+  async function rename() {
+    const next = name.trim();
+    if (!next || next === space.name) return;
+    try {
+      await api.renameSpace(space.id, next);
+      setNotice("Space renamed.");
+      setError("");
+      onChanged();
+    } catch (err: any) {
+      setError(err.message || "Could not rename the space");
+    }
+  }
+
+  async function remove() {
+    try {
+      const res = await api.deleteSpace(space.id);
+      setNotice(res.note);
+      onDeleted();
+    } catch (err: any) {
+      setError(err.message || "Could not delete the space");
+      setConfirmDelete(false);
+    }
+  }
+
+  return (
+    <div className="modal-backdrop" onClick={(e) => { if (e.target === e.currentTarget) onClose(); }}>
+      <div className="modal" style={{ maxWidth: 560 }} role="dialog" aria-modal="true">
+        <h2>{space.name}</h2>
+        <p className="sub">
+          {space.isPersonal ? "Your personal space" : "Shared space"} &middot; on disk at{" "}
+          <code>spaces/{space.slug}</code>
+        </p>
+
+        {error && <div className="banner error" style={{ margin: "0 0 14px" }}>{error}</div>}
+        {notice && <div className="banner info" style={{ margin: "0 0 14px" }}>{notice}</div>}
+
+        <h3 style={{ fontSize: 13.5, margin: "0 0 8px" }}>People with access</h3>
+        <p className="hint" style={{ marginBottom: 10 }}>
+          Members can reach the whole space. To share a single folder instead, use
+          the share button on that folder.
+        </p>
+
+        {canManage && (
+          <div style={{ display: "flex", gap: 6, marginBottom: 12 }}>
+            <input
+              className="input"
+              style={{ flex: 1 }}
+              placeholder="their@email.address"
+              value={email}
+              onChange={(e) => setEmail(e.target.value)}
+              onKeyDown={(e) => { if (e.key === "Enter") void addMember(); }}
+            />
+            <select className="input" value={role} onChange={(e) => setRole(e.target.value as Role)}>
+              <option value="viewer">Can view</option>
+              <option value="editor">Can edit</option>
+              <option value="manager">Can manage</option>
+            </select>
+            <button className="btn primary" onClick={addMember}>Add</button>
+          </div>
+        )}
+
+        <table className="table">
+          <tbody>
+            {members.map((m) => (
+              <tr key={m.userId}>
+                <td>
+                  {m.displayName || m.email}
+                  {m.displayName && (
+                    <div className="hint">{m.email}</div>
+                  )}
+                </td>
+                <td>
+                  <span className="badge">{m.role}</span>
+                  {m.isOwner && <span className="badge" style={{ marginLeft: 4 }}>owner</span>}
+                </td>
+                <td style={{ textAlign: "right" }}>
+                  {/* The owner cannot be removed — the server refuses it too,
+                      since a space with no manager is unrecoverable. */}
+                  {canManage && !m.isOwner && (
+                    <button className="btn sm danger" onClick={() => removeMember(m.userId)}>
+                      Remove
+                    </button>
+                  )}
+                </td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+
+        {canManage && (
+          <>
+            <h3 style={{ fontSize: 13.5, margin: "22px 0 8px" }}>Name</h3>
+            <div style={{ display: "flex", gap: 6 }}>
+              <input className="input" style={{ flex: 1 }} value={name}
+                onChange={(e) => setName(e.target.value)} />
+              <button className="btn" onClick={rename} disabled={!name.trim() || name === space.name}>
+                Rename
+              </button>
+            </div>
+            <p className="hint" style={{ marginTop: 6 }}>
+              The folder on disk keeps its current name, so any backup script
+              pointed at <code>spaces/{space.slug}</code> keeps working.
+            </p>
+          </>
+        )}
+
+        {isOwner && !space.isPersonal && (
+          <>
+            <h3 style={{ fontSize: 13.5, margin: "22px 0 8px" }}>Delete space</h3>
+            {!confirmDelete ? (
+              <button className="btn danger" onClick={() => setConfirmDelete(true)}>
+                Delete this space
+              </button>
+            ) : (
+              <div className="banner warn" style={{ margin: 0 }}>
+                <p style={{ margin: "0 0 10px" }}>
+                  Remove &ldquo;{space.name}&rdquo; and everyone&rsquo;s access to it?
+                  <strong> The files are not deleted</strong> — they stay on disk at{" "}
+                  <code>spaces/{space.slug}</code>.
+                </p>
+                <button className="btn danger" onClick={remove}>Yes, remove it</button>{" "}
+                <button className="btn" onClick={() => setConfirmDelete(false)}>Cancel</button>
+              </div>
+            )}
+          </>
+        )}
+
+        <div className="modal-actions">
+          <button className="btn" onClick={onClose}>Done</button>
+        </div>
+      </div>
+    </div>
+  );
+}
