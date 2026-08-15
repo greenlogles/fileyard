@@ -10,13 +10,27 @@ architecture — read it before making design decisions.
 ## Build and run
 
 ```bash
-docker compose up --build            # primary dev workflow
-docker compose --profile tools run --rm test   # Go test suite in a container
+docker compose -f docker-compose.test.yaml up --build   # primary dev workflow
+docker compose -f docker-compose.test.yaml --profile tools run --rm test
 make build                           # local binary with the UI embedded
 make test                            # go test ./...
 make release                         # cross-compiled binaries into dist/
 cd web && npm run dev                # UI with hot reload, proxying to :8080
 ```
+
+Two compose files, deliberately: `docker-compose.test.yaml` **builds** from the
+checkout and is the dev/test one; `docker-compose.yaml` **pulls** the published
+image from `git.lagoland.xyz` and is what an operator runs. Never add a `build:`
+key to the second — it exists so a user never needs a Go or Node toolchain.
+
+CI lives in `.gitea/workflows/build.yaml`: tests (SQLite and Postgres) gate
+cross-compiled binaries and a multi-arch image push. The image push needs the
+`REGISTRY_USERNAME` / `REGISTRY_TOKEN` repository secrets.
+
+The Dockerfile's Go stage is pinned to `--platform=$BUILDPLATFORM` and
+cross-compiles via `GOARCH=$TARGETARCH`. Do not give `ARG TARGETARCH` a default:
+a default wins over the value BuildKit supplies, which yields an amd64 binary
+inside an arm64 image — it runs fine on the build host and fails only on a Pi.
 
 `make web` builds the UI into `web/dist` **and copies it to
 `internal/webui/dist`**, which is the path `embed.FS` reads. Building the Go

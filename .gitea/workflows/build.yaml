@@ -1,0 +1,208 @@
+# Build pipeline for Gitea Actions.
+#
+# Three jobs: the test suite, cross-compiled binaries, and the container image.
+# Tests gate both build jobs -- pushing a `latest` tag that fails its own suite
+# is worse than publishing nothing.
+#
+# Requires two repository secrets for the image push:
+#   REGISTRY_USERNAME  a Gitea account with write access to the package registry
+#   REGISTRY_TOKEN     that account's access token, scope: write:package
+name: build
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+env:
+  REGISTRY: git.lagoland.xyz
+  GO_VERSION: "1.25"
+  NODE_VERSION: "24"
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version: ${{ env.GO_VERSION }}
+          cache: true
+
+      # internal/webui embeds this directory with `go:embed all:dist`, so it
+      # must exist for the package to compile. The tests don't need the real UI.
+      - name: Stub the embedded UI
+        run: |
+          mkdir -p internal/webui/dist
+          touch internal/webui/dist/index.html
+
+      - name: Vet
+        run: go vet ./...
+
+      - name: Test
+        run: go test ./... -count=1
+
+  # The suite also runs against Postgres, because a migration can pass on SQLite
+  # and fail only on Postgres -- INTEGER width and ON CONFLICT ambiguity have
+  # each cost us once already. See CLAUDE.md.
+  test-postgres:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:17-alpine
+        env:
+          POSTGRES_USER: dormer
+          POSTGRES_PASSWORD: dormer
+          POSTGRES_DB: dormer
+        ports:
+          - 5432:5432
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version: ${{ env.GO_VERSION }}
+          cache: true
+
+      - name: Stub the embedded UI
+        run: |
+          mkdir -p internal/webui/dist
+          touch internal/webui/dist/index.html
+
+      # Waiting on the port rather than declaring `options: --health-cmd`,
+      # because act_runner does not honour service health options the way the
+      # GitHub-hosted runner does. A first connection that races the server
+      # start would fail the whole suite on a detail unrelated to the change.
+      - name: Wait for Postgres
+        run: |
+          for i in $(seq 1 30); do
+            if (exec 3<>/dev/tcp/postgres/5432) 2>/dev/null; then
+              echo "postgres is accepting connections"
+              exit 0
+            fi
+            sleep 2
+          done
+          echo "postgres did not come up within 60s" >&2
+          exit 1
+
+      - name: Test against Postgres
+        env:
+          DORMER_TEST_POSTGRES_DSN: postgres://dormer:dormer@postgres:5432/dormer?sslmode=disable
+        run: go test ./... -count=1
+
+  binaries:
+    needs: [test]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          # `make release` stamps the commit into the binary via git rev-parse.
+          fetch-depth: 0
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version: ${{ env.GO_VERSION }}
+          cache: true
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+
+      - name: Derive version
+        id: version
+        run: |
+          if [ "${GITHUB_REF_TYPE}" = "tag" ]; then
+            version="${GITHUB_REF_NAME#v}"
+          else
+            version="0.0.0-dev+$(git rev-parse --short HEAD)"
+          fi
+          echo "version=${version}" >>"$GITHUB_OUTPUT"
+          echo "building ${version}"
+
+      # `make release` runs `make web` first, which builds the UI and copies it
+      # into internal/webui/dist. Building the Go binary without that copy
+      # embeds an empty UI.
+      - name: Cross-compile
+        run: make release VERSION=${{ steps.version.outputs.version }}
+
+      - name: Checksums
+        run: |
+          cd dist
+          sha256sum dormer-* >SHA256SUMS
+          cat SHA256SUMS
+
+      # v3, not v4: the v4 artifact backend needs a newer Gitea than the one
+      # this runs against. Bump it once the instance is upgraded.
+      - uses: actions/upload-artifact@v3
+        with:
+          name: dormer-binaries-${{ steps.version.outputs.version }}
+          path: dist/
+          retention-days: 30
+
+  image:
+    needs: [test]
+    runs-on: ubuntu-latest
+    # Pull requests build the image to prove the Dockerfile still works, but
+    # never push: a fork must not be able to publish to the registry.
+    if: github.event_name != 'pull_request'
+    steps:
+      - uses: actions/checkout@v4
+
+      # The runtime stage runs `apk add` under the target architecture, so arm64
+      # needs emulation. The Go and npm stages are pinned to $BUILDPLATFORM and
+      # cross-compile natively, which is where the time would otherwise go.
+      - uses: docker/setup-qemu-action@v3
+
+      - uses: docker/setup-buildx-action@v3
+
+      - uses: docker/login-action@v3
+        with:
+          registry: ${{ env.REGISTRY }}
+          username: ${{ secrets.REGISTRY_USERNAME }}
+          password: ${{ secrets.REGISTRY_TOKEN }}
+
+      - name: Compute image tags
+        id: meta
+        run: |
+          repo=$(echo "${GITHUB_REPOSITORY}" | tr '[:upper:]' '[:lower:]')
+          image="${REGISTRY}/${repo}"
+          sha=$(git rev-parse --short HEAD)
+
+          # `latest` follows the tip of main, because main is the release
+          # stream for this project and `docker compose up` has to work before
+          # the first version tag exists. Pin DORMER_TAG to a version tag in
+          # docker-compose.yaml to hold an install still.
+          tags="${image}:sha-${sha},${image}:latest"
+          if [ "${GITHUB_REF_TYPE}" = "tag" ]; then
+            version="${GITHUB_REF_NAME#v}"
+            tags="${tags},${image}:${version}"
+          else
+            version="0.0.0-dev+${sha}"
+            tags="${tags},${image}:main"
+          fi
+
+          echo "image=${image}" >>"$GITHUB_OUTPUT"
+          echo "tags=${tags}" >>"$GITHUB_OUTPUT"
+          echo "version=${version}" >>"$GITHUB_OUTPUT"
+          echo "commit=${sha}" >>"$GITHUB_OUTPUT"
+          echo "pushing: ${tags}"
+
+      - uses: docker/build-push-action@v6
+        with:
+          context: .
+          target: runtime
+          platforms: linux/amd64,linux/arm64
+          push: true
+          tags: ${{ steps.meta.outputs.tags }}
+          build-args: |
+            VERSION=${{ steps.meta.outputs.version }}
+            COMMIT=${{ steps.meta.outputs.commit }}
+          # Registry cache rather than type=gha: the GitHub Actions cache
+          # backend depends on a cache service act_runner does not expose to
+          # buildkit. The registry is already authenticated above.
+          cache-from: type=registry,ref=${{ steps.meta.outputs.image }}:buildcache
+          cache-to: type=registry,ref=${{ steps.meta.outputs.image }}:buildcache,mode=max

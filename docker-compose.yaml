@@ -1,0 +1,59 @@
+# Running Dormer from a published image.
+#
+#   docker compose up -d
+#
+# Nothing is compiled here: the image comes from the Gitea registry, built by
+# .gitea/workflows/build.yaml. To build from this checkout instead, use
+# docker-compose.test.yaml.
+services:
+  dormer:
+    image: ${DORMER_IMAGE:-git.lagoland.xyz/greenlogles/dormer}:${DORMER_TAG:-latest}
+    restart: unless-stopped
+    ports:
+      - "${DORMER_PORT:-8080}:8080"
+    volumes:
+      # A named volume keeps the default install self-contained. Point this at a
+      # host path instead if you want to reach the files over rsync or SMB --
+      # the mirrored tree under spaces/ is meant to be read without the app:
+      #   - /srv/dormer:/data
+      - dormer-data:/data
+    environment:
+      DORMER_DATA: /data
+      DORMER_ADDR: ":8080"
+      # SQLite by default. For Postgres:
+      #   docker compose --profile postgres up -d
+      #   DORMER_DB_DRIVER=postgres \
+      #   DORMER_DB_DSN=postgres://dormer:dormer@postgres:5432/dormer?sslmode=disable
+      DORMER_DB_DRIVER: ${DORMER_DB_DRIVER:-sqlite}
+      DORMER_DB_DSN: ${DORMER_DB_DSN:-}
+      DORMER_LOG_LEVEL: ${DORMER_LOG_LEVEL:-info}
+      # Public origin, used for invite and share links. Set it when running
+      # behind a reverse proxy, or those links point at the container.
+      DORMER_BASE_URL: ${DORMER_BASE_URL:-}
+      # bootstrap the first admin on an empty database
+      DORMER_ADMIN_EMAIL: ${DORMER_ADMIN_EMAIL:-}
+      DORMER_ADMIN_PASSWORD: ${DORMER_ADMIN_PASSWORD:-}
+
+  # Optional Postgres backend. SQLite remains the default and is the right
+  # choice for a single-node homelab; Postgres is here for people who already
+  # run one and would rather have everything in it.
+  #   docker compose --profile postgres up -d
+  postgres:
+    image: postgres:17-alpine
+    profiles: ["postgres"]
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: dormer
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-dormer}
+      POSTGRES_DB: dormer
+    volumes:
+      - postgres-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U dormer"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+volumes:
+  dormer-data:
+  postgres-data:

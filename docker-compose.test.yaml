@@ -1,3 +1,10 @@
+# Development and testing: builds from this checkout.
+#
+#   docker compose -f docker-compose.test.yaml up --build
+#   docker compose -f docker-compose.test.yaml --profile tools run --rm test
+#
+# For running a release, use docker-compose.yaml, which pulls a published image
+# instead of compiling one.
 services:
   dormer:
     build:

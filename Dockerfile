@@ -1,7 +1,7 @@
 # syntax=docker/dockerfile:1
 
 # ---- stage 1: build the React UI -------------------------------------------
-FROM node:24-alpine AS web-builder
+FROM --platform=$BUILDPLATFORM node:24-alpine AS web-builder
 WORKDIR /web
 
 # install deps first so edits to source don't bust the npm cache layer
@@ -14,7 +14,10 @@ RUN npm run build
 
 
 # ---- stage 2: build the Go binary with the UI embedded ---------------------
-FROM golang:1.25-alpine AS go-builder
+# Pinned to the *build* platform and cross-compiled with GOARCH below. A native
+# Go cross-compile takes seconds; letting buildx run this stage under QEMU for
+# arm64 takes minutes and gains nothing, because the output is a static binary.
+FROM --platform=$BUILDPLATFORM golang:1.25-alpine AS go-builder
 WORKDIR /src
 
 RUN apk add --no-cache git
@@ -31,11 +34,20 @@ COPY --from=web-builder /web/dist ./internal/webui/dist
 
 ARG VERSION=dev
 ARG COMMIT=unknown
+# Filled in by BuildKit from the target platform. Declared without a default on
+# purpose: a default here WINS over the value BuildKit supplies, which silently
+# produces an amd64 binary inside an arm64 image. The shell falls back to the
+# toolchain's own GOARCH so a legacy (non-BuildKit) build still works.
+ARG TARGETARCH
+ARG TARGETVARIANT
 # CGO_ENABLED=0 keeps the binary static: modernc.org/sqlite is pure Go, and pure-Go
 # image decoding means no libvips/ffmpeg linkage. See SCOPE.md 3a.
 RUN --mount=type=cache,target=/go/pkg/mod \
     --mount=type=cache,target=/root/.cache/go-build \
-    CGO_ENABLED=0 GOOS=linux go build \
+    CGO_ENABLED=0 GOOS=linux \
+    GOARCH="${TARGETARCH:-$(go env GOARCH)}" \
+    GOARM="$(echo "${TARGETVARIANT}" | tr -d v)" \
+    go build \
       -trimpath \
       -ldflags="-s -w -X main.version=${VERSION} -X main.commit=${COMMIT}" \
       -o /out/dormer ./cmd/dormer

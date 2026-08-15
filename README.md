@@ -221,6 +221,27 @@ database itself; `--out` writes it 0600.
 Back up `/data` with any ordinary tool. To restore, put the tree back and start
 Dormer; if the database is missing it rebuilds the index by scanning.
 
+## Running from the published image
+
+`docker-compose.yaml` pulls a prebuilt image and compiles nothing, so the host
+needs neither Go nor Node:
+
+```bash
+docker compose up -d
+```
+
+Images are published to `git.lagoland.xyz/greenlogles/dormer` for `linux/amd64`
+and `linux/arm64`. `:latest` follows the tip of `main`; to hold an install still,
+pin a version:
+
+```bash
+DORMER_TAG=0.1.0 docker compose up -d
+```
+
+Available tags: `latest`, `main`, a released `X.Y.Z`, and `sha-<commit>` for any
+build. Prebuilt binaries for linux, macOS and Windows are attached to each CI
+run as artifacts, with a `SHA256SUMS` file.
+
 ## Building
 
 Needs Go 1.25+ (`golang.org/x/image` requires it) and Node 20+.
@@ -233,6 +254,19 @@ make release    # static binaries for linux/darwin/windows into dist/
 
 `make web` copies the Vite output into `internal/webui/dist`, which is what
 `embed.FS` reads. Building Go without that step embeds a stale UI.
+
+To build and run from a checkout instead of the registry, use the test compose
+file — it is the only one with a `build:` section:
+
+```bash
+docker compose -f docker-compose.test.yaml up --build
+docker compose -f docker-compose.test.yaml --profile tools run --rm test
+```
+
+CI is `.gitea/workflows/build.yaml`. It runs the suite against both SQLite and
+Postgres, cross-compiles the release binaries, and pushes the multi-arch image.
+The push needs two repository secrets, `REGISTRY_USERNAME` and `REGISTRY_TOKEN`
+(a Gitea token with the `write:package` scope).
 
 ## Security notes
 
