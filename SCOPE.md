@@ -382,4 +382,45 @@ S3 backend → mobile uploader.
 
 ---
 
-*Nothing in this document has been built or tested. It is a plan.*
+---
+
+## 9. Build status
+
+M0 through M3 are built and green. What follows is what actually exists, not the
+plan.
+
+**Implemented and verified against a running server:** mirrored on-disk layout,
+spaces with membership and folder grants, argon2id auth with sessions, CSRF, and
+login throttling, admin invite links, file CRUD, chunked resumable uploads,
+folder upload and drag-and-drop, streamed ZIP, trash with restore and automatic
+purge, FTS5 filename search, on-demand cached thumbnails, image/video/audio/PDF/
+text viewers, public links with password, expiry, and download limits, file-drop
+links, the admin panel, and the filesystem scanner for out-of-band changes.
+
+**Test coverage:** 60+ tests across vfs, storage, db, auth, space, index, thumb,
+and share. The security-critical paths carry the most: path traversal, symlink
+escape, grant boundaries, invite races, share-link limits under concurrency.
+
+**Deviations from this plan, and why:**
+
+- **PDF viewer uses the browser's built-in renderer, not pdf.js** (§3 said
+  pdf.js). Bundling a megabyte of dependency into a binary whose selling point
+  is being small was the wrong trade; every target browser has a PDF viewer.
+- **Thumbnails cache as JPEG, not WebP** — see §3a. `x/image/webp` is
+  decode-only.
+- **Go 1.25+, not 1.24** — `golang.org/x/image` v0.45.0 requires it.
+- **Postgres is refused at startup.** The interface and compose profile exist,
+  but only SQLite has migrations, so connecting would fail later on every query
+  instead of immediately and clearly.
+- **The fsnotify watcher is not built.** `--watch` is accepted and ignored.
+  The startup scan and the manual rescan are what reconcile today, which was
+  always the correctness guarantee; the watcher was only the optimization.
+- **SMTP is not wired.** Invite links are copy-paste, which §3 allowed as the
+  starting point.
+
+**Still open from §8:** the name (Dormer is provisional), and whether personal
+spaces should stay ordinary spaces (they do today, and the single code path has
+held up well).
+
+**Next, in order:** WebDAV → TOTP 2FA → fsnotify watcher → SFTP → versioning →
+quotas → OIDC → S3 backend → mobile uploader.

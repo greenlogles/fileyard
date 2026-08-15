@@ -10,10 +10,17 @@ architecture — read it before making design decisions.
 ## Build and run
 
 ```bash
-docker compose up --build          # primary dev workflow
-docker compose run --rm test       # run the Go test suite
-go build ./cmd/dormer              # local build (needs Go >= 1.25)
+docker compose up --build            # primary dev workflow
+docker compose --profile tools run --rm test   # Go test suite in a container
+make build                           # local binary with the UI embedded
+make test                            # go test ./...
+make release                         # cross-compiled binaries into dist/
+cd web && npm run dev                # UI with hot reload, proxying to :8080
 ```
+
+`make web` builds the UI into `web/dist` **and copies it to
+`internal/webui/dist`**, which is the path `embed.FS` reads. Building the Go
+binary without that copy embeds a stale or empty UI.
 
 Go 1.25+ is required: `golang.org/x/image` v0.45.0 declares `go >= 1.25.0`. Local
 Go may be 1.24; the toolchain auto-downloads 1.25 via `GOTOOLCHAIN`. The Docker
@@ -50,6 +57,24 @@ WebDAV response. Filter it at the lowest level, not in each handler.
 deliberate tradeoff of the mirrored layout: moving a file outside the app breaks
 shares pointing at it. Surface that as a broken-link state, never a 500.
 
+## Layout
+
+```
+cmd/dormer/          entrypoint, wiring, janitor
+internal/vfs/        path validation -- everything from a client goes through this
+internal/storage/    Backend interface + local mirrored-tree implementation
+internal/db/         schema, migrations, sqlite pragmas
+internal/auth/       argon2id, sessions, invites, login throttling
+internal/space/      spaces, membership, folder grants, role resolution
+internal/index/      filesystem scanner and FTS5 search
+internal/files/      file ops, trash, streamed zip, resumable uploads, mime
+internal/share/      public links
+internal/thumb/      thumbnail generation and cache
+internal/httpapi/    handlers and middleware
+internal/webui/      embed shim for the built UI
+web/                 React + TypeScript + Vite
+```
+
 ## Conventions
 
 - Errors wrap with `%w` and context: `fmt.Errorf("scan %s: %w", path, err)`
@@ -59,6 +84,9 @@ shares pointing at it. Surface that as a broken-link state, never a 500.
 - SQL lives in the package that owns the table. No shared query grab-bag.
 - Migrations are append-only, numbered, and never edited once committed.
 - Table-driven tests. Filesystem tests use `t.TempDir()`, never a fixed path.
+- Every type that crosses the HTTP boundary carries explicit JSON tags. Without
+  them the client receives Go field names (`ID`, not `id`), which typechecks
+  fine on both sides and fails only at runtime.
 
 ## Security rules
 
@@ -83,6 +111,19 @@ shares pointing at it. Surface that as a broken-link state, never a 500.
   pure-Go WebP encoder, and cgo libwebp would break the static binary.
 - Generate thumbnails asynchronously with a bounded worker pool. Peak allocation is
   48-78 MB per PNG decode, so an unbounded pool will OOM a homelab box.
+
+## Known gaps
+
+These are real and currently unfinished. Do not describe them as working.
+
+- **Postgres**: `db.Open` rejects it explicitly. Only SQLite has migrations.
+- **fsnotify watcher**: `--watch` is accepted and documented but nothing watches
+  yet. Reconciliation happens at startup and on an explicit rescan.
+- **SMTP**: config fields exist and are unused. Invites are copy-paste links.
+- **HEIC / camera RAW**: no thumbnails; needs libvips or ffmpeg, which breaks
+  the static binary.
+- **Video transcoding**: none. Direct play only.
+- **WebDAV, versioning, quotas, 2FA, OIDC, S3 backend, sync clients**: not built.
 
 ## Out of scope
 

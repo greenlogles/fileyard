@@ -1,0 +1,136 @@
+# Dormer
+
+A fast, self-hosted file server for homelabs. One Go binary, an embedded web UI,
+SQLite by default — no PHP, no Redis, no separate worker process.
+
+Your files are stored as **plain files in a mirrored directory tree**. If Dormer
+disappears tomorrow, `/data` is still an ordinary folder you can open with `ls`,
+back up with `restic`, or serve over SMB. The database is an index over that
+tree and can be rebuilt from it.
+
+```bash
+docker compose up -d
+# or
+./dormer --data /srv/files --addr :8080
+```
+
+Then open <http://localhost:8080>. On first run you create the admin account.
+
+---
+
+## What works today
+
+**Files** — browse, upload (drag-and-drop, including whole folders), download,
+rename, move, copy, create folders, list or grid view, sortable columns.
+
+**Large uploads** — chunked and resumable. A dropped connection continues from
+where the server actually got to, so a multi-gigabyte transfer survives home
+Wi-Fi and a server restart.
+
+**Bulk download** — select anything and get a ZIP built on the fly. Nothing is
+staged on disk, so downloading a 200 GB folder needs no free space.
+
+**Trash** — deletes move into a per-space sidecar by `rename(2)`, so removing a
+50 GB folder is instant and costs no extra space. Restore puts it back;
+automatic purge after a configurable retention window.
+
+**Search** — filename and path search across everything you can reach, via
+SQLite FTS5. Accent-insensitive, so `cafe` finds `café`. Not full-text inside
+documents.
+
+**Preview** — image thumbnails generated and cached on demand, a full-screen
+viewer with keyboard navigation, video and audio players with seek support,
+PDFs, and a text/code viewer.
+
+**Sharing** — share a space or any folder inside it with another user as viewer,
+editor, or manager. Or create an unlisted public link with an optional password,
+expiry date, and download limit. "File drop" links accept uploads while showing
+contributors nothing about the folder's contents.
+
+**Multi-user** — email and password sign-in, admin-issued invite links, per-user
+personal spaces, an admin panel for users, invites, and storage usage.
+
+**Out-of-band changes** — drop files in over `rsync`, SMB, or `mv` and they show
+up. A scan runs at startup, and "Rescan" is a button.
+
+## What does not work yet
+
+Stated plainly so nothing here is a surprise:
+
+| Not built | Notes |
+|---|---|
+| **Postgres** | The compose profile exists but the server refuses the driver — only SQLite has migrations. |
+| **Live file watching** | `--watch` is accepted but nothing watches. Startup scan and manual rescan only. |
+| **Email** | SMTP settings are ignored. Invites are links you copy and send yourself. |
+| **HEIC / camera RAW thumbnails** | Needs libvips or ffmpeg, which would end the static single binary. **iPhone photos will not get thumbnails.** |
+| **Video transcoding** | Direct play only: H.264/AAC in MP4, VP9/Opus in WebM. An MKV with DTS audio will download but not play. |
+| **WebDAV, sync clients, versioning, quotas, 2FA, OIDC, S3** | Planned. See `SCOPE.md`. |
+
+A streamed ZIP also has no `Content-Length`, so your browser shows no progress
+bar while it downloads. That is inherent to generating it on the fly.
+
+## Configuration
+
+Every flag has a `DORMER_`-prefixed environment variable.
+
+| Flag | Env | Default | Purpose |
+|---|---|---|---|
+| `--addr` | `DORMER_ADDR` | `:8080` | Listen address |
+| `--data` | `DORMER_DATA` | `./data` | Holds `spaces/` and `dormer.db` |
+| `--base-url` | `DORMER_BASE_URL` | derived | External origin for share and invite links |
+| `--trash-retention` | `DORMER_TRASH_RETENTION` | `720h` | How long deleted files survive |
+| `--max-upload-bytes` | `DORMER_MAX_UPLOAD_BYTES` | `0` | Per-file cap, 0 for unlimited |
+| `--thumb-workers` | `DORMER_THUMB_WORKERS` | `min(NumCPU,4)` | Bounded: a PNG decode peaks at 48–78 MB |
+| `--thumb-max-pixels` | `DORMER_THUMB_MAX_PIXELS` | `104857600` | Rejects decompression bombs before decoding |
+| `--secure-cookies` | `DORMER_SECURE_COOKIES` | `true` | Set `false` only for plain-HTTP LAN testing |
+| `--trust-proxy` | `DORMER_TRUST_PROXY` | `false` | Trust `X-Forwarded-For`. **Only enable behind a proxy you control** — otherwise clients spoof their address and bypass login throttling |
+| — | `DORMER_ADMIN_EMAIL` / `_PASSWORD` | — | Creates the first admin, applied only while no users exist |
+
+Behind a reverse proxy, set `--base-url` so share links are correct, and do not
+impose a request timeout on `/api/spaces/*/zip` or file downloads — they are
+legitimately long-lived.
+
+## On-disk layout
+
+```
+/data
+├── dormer.db                        SQLite index (rebuildable)
+└── spaces/
+    └── my-files/                    one directory per space, readable slug
+        ├── Documents/report.txt     your files, at their real paths
+        ├── Photos/beach.jpg
+        └── .yf/                     sidecar: trash, thumbnails, upload staging
+```
+
+Back up `/data` with any ordinary tool. To restore, put the tree back and start
+Dormer; if the database is missing it rebuilds the index by scanning.
+
+## Building
+
+Needs Go 1.25+ (`golang.org/x/image` requires it) and Node 20+.
+
+```bash
+make build      # UI + binary, output at bin/dormer
+make test       # go test ./...
+make release    # static binaries for linux/darwin/windows into dist/
+```
+
+`make web` copies the Vite output into `internal/webui/dist`, which is what
+`embed.FS` reads. Building Go without that step embeds a stale UI.
+
+## Security notes
+
+- Passwords are argon2id; session and share tokens are stored hashed, so a
+  database dump does not yield live sessions or working share URLs.
+- Sessions are httpOnly cookies with CSRF tokens, not JWTs in localStorage.
+- Uploaded HTML and SVG are served as `text/plain` under a restrictive CSP, so
+  a file one user uploads cannot script against another user's session.
+- Symlinks inside a space that point outside it are refused, not followed.
+- Server admins get no implicit access to other users' files. Administering the
+  install is not entitlement to read everyone's documents.
+
+## Documentation
+
+- `SCOPE.md` — the feature plan, the architectural reasoning, and the measured
+  numbers behind the thumbnail pipeline.
+- `CLAUDE.md` — invariants and conventions for working on the code.
