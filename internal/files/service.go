@@ -1,0 +1,379 @@
+// Package files implements user-facing file operations on top of a space's
+// storage backend, keeping the index in step as it goes.
+package files
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"path"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/greenlogles/dormer/internal/index"
+	"github.com/greenlogles/dormer/internal/space"
+	"github.com/greenlogles/dormer/internal/storage"
+	"github.com/greenlogles/dormer/internal/vfs"
+)
+
+var (
+	ErrNotFound = errors.New("not found")
+	ErrExists   = errors.New("already exists")
+	ErrIsDir    = errors.New("is a directory")
+	ErrConflict = errors.New("the file changed since it was read")
+	ErrTooLarge = errors.New("file exceeds the configured limit")
+)
+
+type Service struct {
+	spaces *space.Service
+	idx    *index.Scanner
+
+	maxUpload int64
+
+	// pathLocks serializes writes to one path so two concurrent uploads to the
+	// same destination cannot interleave their rename and index updates.
+	pathLocks sync.Map
+}
+
+func NewService(spaces *space.Service, idx *index.Scanner, maxUpload int64) *Service {
+	return &Service{spaces: spaces, idx: idx, maxUpload: maxUpload}
+}
+
+// lock serializes operations on one (space, path) pair.
+func (s *Service) lock(spaceID, p string) func() {
+	key := spaceID + "\x00" + p
+	v, _ := s.pathLocks.LoadOrStore(key, &sync.Mutex{})
+	mu := v.(*sync.Mutex)
+	mu.Lock()
+	return mu.Unlock
+}
+
+// Entry is what the API returns for a file or folder.
+type Entry struct {
+	Path     string    `json:"path"`
+	Name     string    `json:"name"`
+	Size     int64     `json:"size"`
+	ModTime  time.Time `json:"modTime"`
+	IsDir    bool      `json:"isDir"`
+	ETag     string    `json:"etag"`
+	Ext      string    `json:"ext,omitempty"`
+	MimeType string    `json:"mimeType,omitempty"`
+	Preview  string    `json:"preview,omitempty"` // image, video, audio, pdf, text, or ""
+	Warning  string    `json:"warning,omitempty"` // portability warning, never blocking
+}
+
+// List returns a directory's contents, read from disk rather than the index.
+//
+// Reading from disk keeps a listing correct even when the index is stale, which
+// it always is for a moment after an out-of-band change. The index exists for
+// search, not for listing.
+func (s *Service) List(ctx context.Context, spaceID, dir string) ([]Entry, error) {
+	backend, err := s.spaces.Backend(ctx, spaceID)
+	if err != nil {
+		return nil, err
+	}
+	infos, err := backend.List(ctx, dir)
+	if err != nil {
+		return nil, mapStorageErr(err)
+	}
+
+	out := make([]Entry, 0, len(infos))
+	for _, fi := range infos {
+		if !fi.IsDir && !fi.IsRegular() {
+			continue // sockets, FIFOs, devices are not downloadable
+		}
+		out = append(out, toEntry(fi))
+	}
+	return out, nil
+}
+
+func (s *Service) Stat(ctx context.Context, spaceID, filePath string) (*Entry, error) {
+	backend, err := s.spaces.Backend(ctx, spaceID)
+	if err != nil {
+		return nil, err
+	}
+	fi, err := backend.Stat(ctx, filePath)
+	if err != nil {
+		return nil, mapStorageErr(err)
+	}
+	e := toEntry(fi)
+	return &e, nil
+}
+
+// Open returns a reader for a byte range, for downloads and range requests.
+func (s *Service) Open(ctx context.Context, spaceID, filePath string, offset, length int64) (io.ReadCloser, *Entry, error) {
+	backend, err := s.spaces.Backend(ctx, spaceID)
+	if err != nil {
+		return nil, nil, err
+	}
+	fi, err := backend.Stat(ctx, filePath)
+	if err != nil {
+		return nil, nil, mapStorageErr(err)
+	}
+	if fi.IsDir {
+		return nil, nil, fmt.Errorf("%w: %q", ErrIsDir, filePath)
+	}
+	rc, err := backend.Open(ctx, filePath, offset, length)
+	if err != nil {
+		return nil, nil, mapStorageErr(err)
+	}
+	e := toEntry(fi)
+	return rc, &e, nil
+}
+
+// Write stores a file, replacing any existing one atomically.
+//
+// expectedETag implements optimistic concurrency: pass the etag the client last
+// saw and the write is refused if the file changed underneath. Pass "" to
+// overwrite unconditionally.
+func (s *Service) Write(ctx context.Context, spaceID, filePath string, r io.Reader, expectedETag string) (*Entry, error) {
+	clean, err := vfs.CleanPath(filePath)
+	if err != nil {
+		return nil, err
+	}
+	if clean == "" {
+		return nil, fmt.Errorf("%w: cannot write to the space root", ErrIsDir)
+	}
+	defer s.lock(spaceID, clean)()
+
+	backend, err := s.spaces.Backend(ctx, spaceID)
+	if err != nil {
+		return nil, err
+	}
+
+	if expectedETag != "" {
+		fi, err := backend.Stat(ctx, clean)
+		if err != nil && !errors.Is(err, storage.ErrNotFound) {
+			return nil, mapStorageErr(err)
+		}
+		if err == nil && makeETag(fi) != expectedETag {
+			return nil, fmt.Errorf("%w: %q", ErrConflict, clean)
+		}
+	}
+
+	w, err := backend.Create(ctx, clean)
+	if err != nil {
+		return nil, mapStorageErr(err)
+	}
+
+	var src io.Reader = r
+	if s.maxUpload > 0 {
+		// +1 so exceeding the limit is detectable rather than silently truncated.
+		src = io.LimitReader(r, s.maxUpload+1)
+	}
+	n, err := io.Copy(w, src)
+	if err != nil {
+		w.Abort()
+		return nil, fmt.Errorf("write %q: %w", clean, err)
+	}
+	if s.maxUpload > 0 && n > s.maxUpload {
+		w.Abort()
+		return nil, fmt.Errorf("%w: %d bytes", ErrTooLarge, n)
+	}
+	if err := w.Close(); err != nil {
+		return nil, err
+	}
+
+	return s.reindex(ctx, spaceID, clean)
+}
+
+func (s *Service) Mkdir(ctx context.Context, spaceID, dirPath string) (*Entry, error) {
+	backend, err := s.spaces.Backend(ctx, spaceID)
+	if err != nil {
+		return nil, err
+	}
+	if err := backend.Mkdir(ctx, dirPath); err != nil {
+		return nil, mapStorageErr(err)
+	}
+	return s.reindex(ctx, spaceID, dirPath)
+}
+
+// Move renames or relocates a file or folder within one space.
+func (s *Service) Move(ctx context.Context, spaceID, from, to string) (*Entry, error) {
+	cleanFrom, err := vfs.CleanPath(from)
+	if err != nil {
+		return nil, err
+	}
+	cleanTo, err := vfs.CleanPath(to)
+	if err != nil {
+		return nil, err
+	}
+	defer s.lock(spaceID, cleanFrom)()
+	defer s.lock(spaceID, cleanTo)()
+
+	backend, err := s.spaces.Backend(ctx, spaceID)
+	if err != nil {
+		return nil, err
+	}
+	if err := backend.Rename(ctx, cleanFrom, cleanTo); err != nil {
+		return nil, mapStorageErr(err)
+	}
+
+	// The index is keyed by path, so a move is a delete plus a rescan of the
+	// destination subtree rather than an in-place update.
+	if err := s.idx.Remove(ctx, spaceID, cleanFrom); err != nil {
+		return nil, err
+	}
+	if err := s.reindexTree(ctx, spaceID, cleanTo); err != nil {
+		return nil, err
+	}
+	return s.Stat(ctx, spaceID, cleanTo)
+}
+
+// Copy duplicates a file. Directories are copied recursively.
+func (s *Service) Copy(ctx context.Context, spaceID, from, to string) (*Entry, error) {
+	backend, err := s.spaces.Backend(ctx, spaceID)
+	if err != nil {
+		return nil, err
+	}
+	cleanFrom, err := vfs.CleanPath(from)
+	if err != nil {
+		return nil, err
+	}
+	cleanTo, err := vfs.CleanPath(to)
+	if err != nil {
+		return nil, err
+	}
+	// Copying a directory into itself would recurse until the disk fills.
+	if cleanTo == cleanFrom || strings.HasPrefix(cleanTo, cleanFrom+"/") {
+		return nil, fmt.Errorf("cannot copy %q into itself", cleanFrom)
+	}
+
+	fi, err := backend.Stat(ctx, cleanFrom)
+	if err != nil {
+		return nil, mapStorageErr(err)
+	}
+
+	if !fi.IsDir {
+		if err := s.copyFile(ctx, backend, cleanFrom, cleanTo); err != nil {
+			return nil, err
+		}
+		return s.reindex(ctx, spaceID, cleanTo)
+	}
+
+	if err := backend.Mkdir(ctx, cleanTo); err != nil && !errors.Is(err, storage.ErrExists) {
+		return nil, mapStorageErr(err)
+	}
+	err = backend.Walk(ctx, cleanFrom, func(entry storage.FileInfo) error {
+		rel := strings.TrimPrefix(entry.Path, cleanFrom+"/")
+		dst := cleanTo + "/" + rel
+		if entry.IsDir {
+			if err := backend.Mkdir(ctx, dst); err != nil && !errors.Is(err, storage.ErrExists) {
+				return err
+			}
+			return nil
+		}
+		if !entry.IsRegular() {
+			return nil
+		}
+		return s.copyFile(ctx, backend, entry.Path, dst)
+	})
+	if err != nil {
+		return nil, fmt.Errorf("copy tree %q: %w", cleanFrom, err)
+	}
+
+	if err := s.reindexTree(ctx, spaceID, cleanTo); err != nil {
+		return nil, err
+	}
+	return s.Stat(ctx, spaceID, cleanTo)
+}
+
+func (s *Service) copyFile(ctx context.Context, backend *storage.Local, from, to string) error {
+	src, err := backend.Open(ctx, from, 0, -1)
+	if err != nil {
+		return mapStorageErr(err)
+	}
+	defer src.Close()
+
+	dst, err := backend.Create(ctx, to)
+	if err != nil {
+		return mapStorageErr(err)
+	}
+	if _, err := io.Copy(dst, src); err != nil {
+		dst.Abort()
+		return fmt.Errorf("copy %q to %q: %w", from, to, err)
+	}
+	return dst.Close()
+}
+
+// reindex records one entry immediately so it appears without waiting for a scan.
+func (s *Service) reindex(ctx context.Context, spaceID, filePath string) (*Entry, error) {
+	e, err := s.Stat(ctx, spaceID, filePath)
+	if err != nil {
+		return nil, err
+	}
+	parent := path.Dir(e.Path)
+	if parent == "." {
+		parent = ""
+	}
+	err = s.idx.Upsert(ctx, index.Entry{
+		SpaceID: spaceID,
+		Path:    e.Path,
+		Parent:  parent,
+		Name:    e.Name,
+		Ext:     e.Ext,
+		Size:    e.Size,
+		ModTime: e.ModTime,
+		IsDir:   e.IsDir,
+		ETag:    e.ETag,
+	})
+	if err != nil {
+		return nil, err
+	}
+	return e, nil
+}
+
+// reindexTree records a whole subtree, used after a move or a folder copy.
+func (s *Service) reindexTree(ctx context.Context, spaceID, root string) error {
+	backend, err := s.spaces.Backend(ctx, spaceID)
+	if err != nil {
+		return err
+	}
+	if _, err := s.reindex(ctx, spaceID, root); err != nil {
+		return err
+	}
+	return backend.Walk(ctx, root, func(fi storage.FileInfo) error {
+		if !fi.IsDir && !fi.IsRegular() {
+			return nil
+		}
+		_, err := s.reindex(ctx, spaceID, fi.Path)
+		return err
+	})
+}
+
+func toEntry(fi storage.FileInfo) Entry {
+	e := Entry{
+		Path:    fi.Path,
+		Name:    fi.Name,
+		Size:    fi.Size,
+		ModTime: fi.ModTime,
+		IsDir:   fi.IsDir,
+		ETag:    makeETag(fi),
+		Warning: vfs.UnsyncableReason(fi.Name),
+	}
+	if !fi.IsDir {
+		e.Ext = strings.ToLower(strings.TrimPrefix(path.Ext(fi.Name), "."))
+		e.MimeType = MimeType(e.Ext)
+		e.Preview = PreviewKind(e.Ext)
+	}
+	return e
+}
+
+func makeETag(fi storage.FileInfo) string {
+	return fmt.Sprintf("%x-%x", fi.ModTime.UnixMilli(), fi.Size)
+}
+
+func mapStorageErr(err error) error {
+	switch {
+	case errors.Is(err, storage.ErrNotFound):
+		return fmt.Errorf("%w: %v", ErrNotFound, err)
+	case errors.Is(err, storage.ErrExists):
+		return fmt.Errorf("%w: %v", ErrExists, err)
+	case errors.Is(err, storage.ErrIsDir):
+		return fmt.Errorf("%w: %v", ErrIsDir, err)
+	default:
+		return err
+	}
+}
