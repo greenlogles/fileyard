@@ -64,6 +64,18 @@ type Config struct {
 	AdminEmail    string
 	AdminPassword string
 
+	// SecretKey is a base64 32-byte key used to encrypt the few values that must
+	// be stored recoverably (TOTP shared secrets). When empty, a key is created
+	// at <data>/secret.key on first run.
+	SecretKey string
+
+	// AuditRetention is how long audit entries stay queryable in the database.
+	AuditRetention time.Duration
+	// AuditArchive appends expiring entries to monthly JSONL files under
+	// <data>/audit before removing them, so history is kept indefinitely
+	// without keeping the table large.
+	AuditArchive bool
+
 	// SMTP is optional. When unset, invites are copy-paste links.
 	SMTPHost string
 	SMTPPort int
@@ -84,6 +96,8 @@ func Default() Config {
 		TrashRetention: 30 * 24 * time.Hour,
 		ScanOnStart:    true,
 		Watch:          true,
+		AuditRetention: 90 * 24 * time.Hour,
+		AuditArchive:   true,
 		SMTPPort:       587,
 	}
 }
@@ -112,6 +126,7 @@ func LoadWith(args []string, register func(*flag.FlagSet)) (Config, error) {
 	envStr("DORMER_LOG_LEVEL", &c.LogLevel)
 	envStr("DORMER_ADMIN_EMAIL", &c.AdminEmail)
 	envStr("DORMER_ADMIN_PASSWORD", &c.AdminPassword)
+	envStr("DORMER_SECRET_KEY", &c.SecretKey)
 	envStr("DORMER_SMTP_HOST", &c.SMTPHost)
 	envStr("DORMER_SMTP_USER", &c.SMTPUser)
 	envStr("DORMER_SMTP_PASS", &c.SMTPPass)
@@ -125,6 +140,8 @@ func LoadWith(args []string, register func(*flag.FlagSet)) (Config, error) {
 	envInt("DORMER_SMTP_PORT", &c.SMTPPort)
 	envInt64("DORMER_MAX_UPLOAD_BYTES", &c.MaxUploadBytes)
 	envDur("DORMER_TRASH_RETENTION", &c.TrashRetention)
+	envDur("DORMER_AUDIT_RETENTION", &c.AuditRetention)
+	envBool("DORMER_AUDIT_ARCHIVE", &c.AuditArchive)
 
 	fs := flag.NewFlagSet(strings.ToLower(AppName), flag.ContinueOnError)
 	fs.StringVar(&c.Addr, "addr", c.Addr, "listen address")
@@ -140,6 +157,8 @@ func LoadWith(args []string, register func(*flag.FlagSet)) (Config, error) {
 	fs.IntVar(&c.ThumbWorkers, "thumb-workers", c.ThumbWorkers, "concurrent thumbnail workers")
 	fs.IntVar(&c.ThumbMaxPixels, "thumb-max-pixels", c.ThumbMaxPixels, "reject images above this pixel count")
 	fs.DurationVar(&c.TrashRetention, "trash-retention", c.TrashRetention, "how long trashed files survive")
+	fs.DurationVar(&c.AuditRetention, "audit-retention", c.AuditRetention, "how long audit entries stay queryable in the database")
+	fs.BoolVar(&c.AuditArchive, "audit-archive", c.AuditArchive, "append expiring audit entries to <data>/audit/*.jsonl before removing them")
 	fs.Int64Var(&c.MaxUploadBytes, "max-upload-bytes", c.MaxUploadBytes, "per-file upload cap, 0 for unlimited")
 
 	if register != nil {

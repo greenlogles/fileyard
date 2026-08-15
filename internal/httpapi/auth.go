@@ -7,6 +7,7 @@ import (
 
 	"github.com/greenlogles/dormer/internal/dav"
 
+	"github.com/greenlogles/dormer/internal/audit"
 	"github.com/greenlogles/dormer/internal/auth"
 	"github.com/greenlogles/dormer/internal/config"
 	"github.com/greenlogles/dormer/internal/notify"
@@ -44,6 +45,14 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 
 	user, err := s.auth.Authenticate(r.Context(), req.Email, req.Password, s.clientIP(r))
 	if err != nil {
+		action := audit.ActionLoginFailed
+		if errors.Is(err, auth.ErrRateLimited) {
+			action = audit.ActionLoginBlocked
+		}
+		s.audit.Record(r.Context(), audit.Entry{
+			Action: action, IP: s.clientIP(r), Detail: req.Email,
+		})
+
 		switch {
 		case errors.Is(err, auth.ErrRateLimited):
 			writeErr(w, http.StatusTooManyRequests, err.Error())
@@ -59,12 +68,38 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// The password was right. If a second factor is enrolled, stop here and
+	// hand back a challenge rather than a session -- no cookie is set, so a
+	// half-finished login grants nothing.
+	method, required, err := s.twofa.Required(r.Context(), user.ID)
+	if err != nil {
+		s.writeServiceErr(w, r, err)
+		return
+	}
+	if required {
+		ch, err := s.twofa.StartChallenge(r.Context(), user.ID, user.Email, method)
+		if err != nil {
+			s.writeServiceErr(w, r, err)
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{
+			"twoFactorRequired": true,
+			"challenge":         ch.Token,
+			"method":            ch.Method,
+			"sentTo":            ch.SentTo,
+		})
+		return
+	}
+
 	token, sess, err := s.auth.CreateSession(r.Context(), user.ID, r.UserAgent(), s.clientIP(r))
 	if err != nil {
 		s.writeServiceErr(w, r, err)
 		return
 	}
 	s.setSessionCookie(w, token, sess.ExpiresAt)
+	s.audit.Record(r.Context(), audit.Entry{
+		UserID: user.ID, Action: audit.ActionLoginSuccess, IP: s.clientIP(r),
+	})
 	writeJSON(w, http.StatusOK, sessionDTO{User: toUserDTO(user), CSRFToken: sess.CSRFToken})
 }
 
@@ -112,6 +147,9 @@ func (s *Server) handleChangePassword(w http.ResponseWriter, r *http.Request) {
 	if err := s.auth.RevokeAllAppTokens(r.Context(), u.ID); err != nil {
 		s.log.Warn("could not revoke app tokens after password change", "user", u.ID, "error", err)
 	}
+	s.audit.Record(r.Context(), audit.Entry{
+		UserID: u.ID, Action: audit.ActionPasswordChange, IP: s.clientIP(r),
+	})
 	s.clearSessionCookie(w)
 	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
 }

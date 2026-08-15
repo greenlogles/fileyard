@@ -10,9 +10,11 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"syscall"
 	"time"
 
+	"github.com/greenlogles/dormer/internal/audit"
 	"github.com/greenlogles/dormer/internal/auth"
 	"github.com/greenlogles/dormer/internal/config"
 	"github.com/greenlogles/dormer/internal/dav"
@@ -22,9 +24,11 @@ import (
 	"github.com/greenlogles/dormer/internal/index"
 	"github.com/greenlogles/dormer/internal/mail"
 	"github.com/greenlogles/dormer/internal/notify"
+	"github.com/greenlogles/dormer/internal/secret"
 	"github.com/greenlogles/dormer/internal/share"
 	"github.com/greenlogles/dormer/internal/space"
 	"github.com/greenlogles/dormer/internal/thumb"
+	"github.com/greenlogles/dormer/internal/twofa"
 	"github.com/greenlogles/dormer/internal/webui"
 )
 
@@ -89,7 +93,7 @@ func run(args []string) error {
 	fileSvc := files.NewService(spaceSvc, idx, cfg.MaxUploadBytes)
 	trashSvc := files.NewTrashService(fileSvc, database, cfg.TrashRetention)
 	uploadSvc := files.NewUploadService(fileSvc, database)
-	linkSvc := share.NewService(database)
+	linkSvc := share.NewService(database).WithLogger(log)
 	thumbGen := thumb.NewGenerator(cfg.ThumbWorkers, cfg.ThumbMaxPixels, log)
 
 	// A Sender with no host configured reports itself disabled, so notify needs
@@ -105,6 +109,20 @@ func run(args []string) error {
 		log.Info("smtp not configured; invites are copy-paste links and notifications stay in-app")
 	}
 	notifier := notify.NewService(database, mailer, cfg.BaseURL, log)
+
+	// The key encrypts TOTP shared secrets, the one class of value that must be
+	// stored recoverably rather than hashed.
+	box, err := secret.Load(cfg.Data, cfg.SecretKey)
+	if err != nil {
+		return fmt.Errorf("load encryption key: %w", err)
+	}
+	twoFA := twofa.NewService(database, box, mailer, config.AppName)
+	auditLog := audit.New(database, log)
+	if cfg.AuditArchive {
+		// Rotated entries live beside the data, not inside a space, so they are
+		// never visible to a user browsing files.
+		auditLog.SetArchiveDir(filepath.Join(cfg.Data, audit.ArchiveDirName))
+	}
 	davHandler := dav.NewHandler(authSvc, spaceSvc, log)
 
 	if err := bootstrapAdmin(ctx, cfg, authSvc, spaceSvc, log); err != nil {
@@ -123,13 +141,14 @@ func run(args []string) error {
 		}()
 	}
 
-	go runJanitor(ctx, cfg, authSvc, trashSvc, uploadSvc, linkSvc, notifier, log)
+	go runJanitor(ctx, cfg, authSvc, trashSvc, uploadSvc, linkSvc, notifier, twoFA, auditLog, log)
 
 	srv := httpapi.New(httpapi.Deps{
 		Config: cfg, Log: log, Auth: authSvc, Spaces: spaceSvc,
 		Files: fileSvc, Trash: trashSvc, Uploads: uploadSvc,
 		Index: idx, Links: linkSvc, Thumbs: thumbGen,
-		Notify: notifier, DAV: davHandler, UI: webui.Handler(),
+		Notify: notifier, TwoFA: twoFA, Audit: auditLog,
+		DAV: davHandler, UI: webui.Handler(),
 	})
 
 	httpServer := &http.Server{
@@ -203,7 +222,8 @@ func bootstrapAdmin(ctx context.Context, cfg config.Config, authSvc *auth.Servic
 // trash never empties.
 func runJanitor(ctx context.Context, cfg config.Config, authSvc *auth.Service,
 	trashSvc *files.TrashService, uploadSvc *files.UploadService,
-	linkSvc *share.Service, notifier *notify.Service, log *slog.Logger) {
+	linkSvc *share.Service, notifier *notify.Service,
+	twoFA *twofa.Service, auditLog *audit.Logger, log *slog.Logger) {
 
 	// Once at startup, then hourly. A homelab server is often powered off
 	// overnight, so waiting a full interval before the first sweep would mean it
@@ -235,6 +255,15 @@ func runJanitor(ctx context.Context, cfg config.Config, authSvc *auth.Service,
 			log.Warn("purge old notifications failed", "error", err)
 		} else if n > 0 {
 			log.Info("purged read notifications", "count", n)
+		}
+		if err := twoFA.PurgeExpired(ctx); err != nil {
+			log.Warn("purge expired login challenges failed", "error", err)
+		}
+		if archived, deleted, err := auditLog.Rotate(ctx, cfg.AuditRetention); err != nil {
+			log.Warn("rotate audit log failed", "error", err)
+		} else if deleted > 0 {
+			log.Info("rotated audit entries out of the database",
+				"archived", archived, "deleted", deleted, "retention", cfg.AuditRetention)
 		}
 	}
 

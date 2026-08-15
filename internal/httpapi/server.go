@@ -12,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/greenlogles/dormer/internal/audit"
 	"github.com/greenlogles/dormer/internal/auth"
 	"github.com/greenlogles/dormer/internal/config"
 	"github.com/greenlogles/dormer/internal/dav"
@@ -21,6 +22,7 @@ import (
 	"github.com/greenlogles/dormer/internal/share"
 	"github.com/greenlogles/dormer/internal/space"
 	"github.com/greenlogles/dormer/internal/thumb"
+	"github.com/greenlogles/dormer/internal/twofa"
 	"github.com/greenlogles/dormer/internal/vfs"
 )
 
@@ -41,6 +43,8 @@ type Server struct {
 	links   *share.Service
 	thumbs  *thumb.Generator
 	notify  *notify.Service
+	twofa   *twofa.Service
+	audit   *audit.Logger
 	dav     http.Handler
 	ui      http.Handler
 }
@@ -57,6 +61,8 @@ type Deps struct {
 	Links   *share.Service
 	Thumbs  *thumb.Generator
 	Notify  *notify.Service
+	TwoFA   *twofa.Service
+	Audit   *audit.Logger
 	DAV     http.Handler
 	UI      http.Handler
 }
@@ -66,7 +72,8 @@ func New(d Deps) *Server {
 		cfg: d.Config, log: d.Log, auth: d.Auth, spaces: d.Spaces,
 		files: d.Files, trash: d.Trash, uploads: d.Uploads,
 		idx: d.Index, links: d.Links, thumbs: d.Thumbs,
-		notify: d.Notify, dav: d.DAV, ui: d.UI,
+		notify: d.Notify, twofa: d.TwoFA, audit: d.Audit,
+		dav: d.DAV, ui: d.UI,
 	}
 }
 
@@ -81,6 +88,7 @@ func (s *Server) Handler() http.Handler {
 
 	// --- public: no session required -------------------------------------
 	mux.HandleFunc("POST /api/auth/login", s.handleLogin)
+	mux.HandleFunc("POST /api/auth/login/2fa", s.handleLoginTwoFactor)
 	mux.HandleFunc("POST /api/auth/logout", s.handleLogout)
 	mux.HandleFunc("GET /api/auth/invite/{token}", s.handleLookupInvite)
 	mux.HandleFunc("POST /api/auth/invite/{token}", s.handleAcceptInvite)
@@ -98,6 +106,12 @@ func (s *Server) Handler() http.Handler {
 	authed := http.NewServeMux()
 	authed.HandleFunc("GET /api/me", s.handleMe)
 	authed.HandleFunc("POST /api/me/password", s.handleChangePassword)
+	authed.HandleFunc("GET /api/me/2fa", s.handleTwoFAStatus)
+	authed.HandleFunc("POST /api/me/2fa/begin", s.handleTwoFABegin)
+	authed.HandleFunc("POST /api/me/2fa/confirm", s.handleTwoFAConfirm)
+	authed.HandleFunc("POST /api/me/2fa/disable", s.handleTwoFADisable)
+	authed.HandleFunc("POST /api/me/2fa/recovery", s.handleTwoFARegenerateRecovery)
+
 	authed.HandleFunc("GET /api/me/tokens", s.handleListAppTokens)
 	authed.HandleFunc("POST /api/me/tokens", s.handleCreateAppToken)
 	authed.HandleFunc("DELETE /api/me/tokens/{tokenId}", s.handleRevokeAppToken)
@@ -161,6 +175,10 @@ func (s *Server) Handler() http.Handler {
 	authed.HandleFunc("DELETE /api/admin/invites/{inviteId}", s.requireAdmin(s.handleAdminRevokeInvite))
 	authed.HandleFunc("GET /api/admin/stats", s.requireAdmin(s.handleAdminStats))
 	authed.HandleFunc("POST /api/admin/scan", s.requireAdmin(s.handleAdminScanAll))
+	authed.HandleFunc("GET /api/admin/audit", s.requireAdmin(s.handleAdminAuditLog))
+	authed.HandleFunc("GET /api/admin/audit/archives", s.requireAdmin(s.handleAdminAuditArchives))
+	authed.HandleFunc("GET /api/admin/audit/archives/{name}", s.requireAdmin(s.handleAdminAuditArchiveDownload))
+	authed.HandleFunc("POST /api/admin/users", s.requireAdmin(s.handleAdminCreateUser))
 
 	mux.Handle("/api/", s.requireSession(authed))
 
@@ -258,6 +276,20 @@ func (s *Server) securityHeaders(next http.Handler) http.Handler {
 			"default-src 'self'; img-src 'self' data: blob:; media-src 'self' blob:; "+
 				"style-src 'self' 'unsafe-inline'; script-src 'self'; "+
 				"frame-ancestors 'none'; object-src 'none'; base-uri 'none'")
+
+		// HSTS only over TLS. Sending it on plain HTTP is meaningless, and
+		// sending it from a LAN-only install would pin a hostname to HTTPS in
+		// every visitor's browser -- including one that has no certificate.
+		if r.TLS != nil || r.Header.Get("X-Forwarded-Proto") == "https" {
+			h.Set("Strict-Transport-Security", "max-age=31536000; includeSubDomains")
+		}
+
+		// An unlisted share link is only unlisted if crawlers stay away. The
+		// header covers the API responses; the SPA sets a meta tag for the page.
+		if strings.HasPrefix(r.URL.Path, "/api/public/") || strings.HasPrefix(r.URL.Path, "/s/") {
+			h.Set("X-Robots-Tag", "noindex, nofollow, noarchive")
+			h.Set("Referrer-Policy", "no-referrer")
+		}
 		next.ServeHTTP(w, r)
 	})
 }

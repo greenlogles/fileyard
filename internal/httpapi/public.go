@@ -21,7 +21,7 @@ import (
 // in a body rather than a query string that would be written to every proxy and
 // browser-history entry along the way.
 func (s *Server) resolveLink(w http.ResponseWriter, r *http.Request, password string) (*share.Link, bool) {
-	link, err := s.links.Resolve(r.Context(), r.PathValue("token"), password)
+	link, err := s.links.ResolveFrom(r.Context(), r.PathValue("token"), password, s.clientIP(r))
 	if err != nil {
 		switch {
 		case errors.Is(err, share.ErrNeedPassword):
@@ -40,6 +40,8 @@ func (s *Server) resolveLink(w http.ResponseWriter, r *http.Request, password st
 			writeErr(w, http.StatusGone, "this link has been revoked")
 		case errors.Is(err, share.ErrExhausted):
 			writeErr(w, http.StatusGone, "this link has reached its download limit")
+		case errors.Is(err, share.ErrRateLimited):
+			writeErr(w, http.StatusTooManyRequests, err.Error())
 		default:
 			// Any other failure is reported as not-found so probing cannot
 			// distinguish a wrong token from a disabled one.

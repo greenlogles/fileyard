@@ -1,8 +1,11 @@
 package httpapi
 
 import (
+	"io"
 	"net/http"
+	"strconv"
 
+	"github.com/greenlogles/dormer/internal/audit"
 	"github.com/greenlogles/dormer/internal/config"
 )
 
@@ -184,4 +187,82 @@ func (s *Server) inviteURL(r *http.Request, token string) string {
 		base = scheme + "://" + r.Host
 	}
 	return base + "/invite/" + token
+}
+
+// handleAdminCreateUser adds an account directly, for an admin setting up
+// household members who will never see an invite email.
+//
+// The password is chosen by the admin and must be changed by the user; there is
+// no way to avoid the admin knowing it briefly, which is why an invite link
+// remains the better path where it is practical.
+func (s *Server) handleAdminCreateUser(w http.ResponseWriter, r *http.Request) {
+	admin := userFrom(r.Context())
+	var req struct {
+		Email       string `json:"email"`
+		Password    string `json:"password"`
+		DisplayName string `json:"displayName"`
+		IsAdmin     bool   `json:"isAdmin"`
+	}
+	if err := decodeJSON(r, &req); err != nil {
+		writeErr(w, http.StatusBadRequest, "invalid request body")
+		return
+	}
+
+	user, err := s.auth.CreateUser(r.Context(), req.Email, req.Password, req.DisplayName, req.IsAdmin)
+	if err != nil {
+		s.writeServiceErr(w, r, err)
+		return
+	}
+	// Every account needs somewhere to put files, exactly as with an invite.
+	if _, err := s.spaces.Create(r.Context(), displayNameFor(user), user.ID, true); err != nil {
+		s.writeServiceErr(w, r, err)
+		return
+	}
+
+	s.audit.Record(r.Context(), audit.Entry{
+		UserID: admin.ID, Action: audit.ActionUserCreated,
+		Detail: user.Email, IP: s.clientIP(r),
+	})
+	writeJSON(w, http.StatusCreated, toUserDTO(user))
+}
+
+func (s *Server) handleAdminAuditLog(w http.ResponseWriter, r *http.Request) {
+	q := audit.Query{
+		UserID: r.URL.Query().Get("user"),
+		Action: audit.Action(r.URL.Query().Get("action")),
+	}
+	q.Limit, _ = strconv.Atoi(r.URL.Query().Get("limit"))
+
+	entries, err := s.audit.List(r.Context(), q)
+	if err != nil {
+		s.writeServiceErr(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"entries": entries})
+}
+
+func (s *Server) handleAdminAuditArchives(w http.ResponseWriter, r *http.Request) {
+	files, err := s.audit.Archives()
+	if err != nil {
+		s.writeServiceErr(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"archives":  files,
+		"retention": s.cfg.AuditRetention.String(),
+		"enabled":   s.cfg.AuditArchive,
+	})
+}
+
+func (s *Server) handleAdminAuditArchiveDownload(w http.ResponseWriter, r *http.Request) {
+	f, err := s.audit.OpenArchive(r.PathValue("name"))
+	if err != nil {
+		writeErr(w, http.StatusNotFound, "no such archive")
+		return
+	}
+	defer f.Close()
+
+	w.Header().Set("Content-Type", "application/x-ndjson")
+	w.Header().Set("Content-Disposition", contentDisposition(r.PathValue("name"), false))
+	io.Copy(w, f)
 }
