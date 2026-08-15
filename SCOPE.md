@@ -435,8 +435,33 @@ Everything in §10 below has since been built:
   selection, drag-to-move, a copy button, and **WebDAV** with per-device app
   tokens (a refinement on the original plan, which assumed the account password).
 
-**Next, in order:** TOTP 2FA → fsnotify watcher → SFTP → versioning → quotas →
-OIDC → S3 backend → mobile uploader.
+### Third pass: security, operations, CI
+
+- **TOTP 2FA** — authenticator app or emailed codes, ten single-use recovery
+  codes, admin reset for a locked-out user. Secrets encrypted at rest (the one
+  value that cannot be hashed); everything else stays hashed.
+- **Audit log** — recorded, filterable in the admin panel, rotated to monthly
+  JSONL beyond a configurable retention window.
+- **fsnotify watcher** — on by default, auto-disabled on filesystems where
+  inotify cannot see other machines' writes, with the periodic scan as the
+  correctness guarantee underneath.
+- **Runtime settings** — the rescan interval is editable in the admin panel
+  unless a flag or environment variable pinned it.
+- **Postgres** as a real second backend, verified by the whole suite.
+- **Backup/restore** — consistent SQLite snapshots, export/import between
+  backends.
+- **CI** — Gitea Actions: tests on both backends, cross-compiled binaries, and a
+  multi-arch image push.
+
+Also fixed along the way: session cookies were sent with `Secure`
+unconditionally, which a browser discards over plain HTTP -- every LAN install
+could sign in and then immediately could not.
+
+**Next, in order:** SFTP → versioning → quotas → OIDC → S3 backend → mobile
+uploader. Two small gaps sit outside that list and are worth taking first:
+invite emails (SMTP is wired up, invites are still copy-paste) and a warning
+when the browser reaches the server on an origin other than the configured
+base URL.
 
 ---
 
