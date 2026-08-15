@@ -45,6 +45,7 @@ type Server struct {
 	notify  *notify.Service
 	twofa   *twofa.Service
 	audit   *audit.Logger
+	watcher *index.Watcher
 	dav     http.Handler
 	ui      http.Handler
 }
@@ -63,6 +64,7 @@ type Deps struct {
 	Notify  *notify.Service
 	TwoFA   *twofa.Service
 	Audit   *audit.Logger
+	Watcher *index.Watcher
 	DAV     http.Handler
 	UI      http.Handler
 }
@@ -72,7 +74,7 @@ func New(d Deps) *Server {
 		cfg: d.Config, log: d.Log, auth: d.Auth, spaces: d.Spaces,
 		files: d.Files, trash: d.Trash, uploads: d.Uploads,
 		idx: d.Index, links: d.Links, thumbs: d.Thumbs,
-		notify: d.Notify, twofa: d.TwoFA, audit: d.Audit,
+		notify: d.Notify, twofa: d.TwoFA, audit: d.Audit, watcher: d.Watcher,
 		dav: d.DAV, ui: d.UI,
 	}
 }

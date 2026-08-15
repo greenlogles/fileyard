@@ -141,6 +141,8 @@ func run(args []string) error {
 		}()
 	}
 
+	watcher := startWatcher(ctx, cfg, idx, spaceSvc, log)
+	go runRescan(ctx, cfg, idx, log)
 	go runJanitor(ctx, cfg, authSvc, trashSvc, uploadSvc, linkSvc, notifier, twoFA, auditLog, log)
 
 	srv := httpapi.New(httpapi.Deps{
@@ -148,7 +150,8 @@ func run(args []string) error {
 		Files: fileSvc, Trash: trashSvc, Uploads: uploadSvc,
 		Index: idx, Links: linkSvc, Thumbs: thumbGen,
 		Notify: notifier, TwoFA: twoFA, Audit: auditLog,
-		DAV: davHandler, UI: webui.Handler(),
+		Watcher: watcher,
+		DAV:     davHandler, UI: webui.Handler(),
 	})
 
 	httpServer := &http.Server{
@@ -293,4 +296,74 @@ func newLogger(level string) *slog.Logger {
 		lvl = slog.LevelInfo
 	}
 	return slog.New(slog.NewTextHandler(os.Stdout, &slog.HandlerOptions{Level: lvl}))
+}
+
+// startWatcher brings up the filesystem watcher unless the storage cannot
+// support one.
+//
+// It returns the watcher even when it is not running, so the admin panel can
+// explain why rather than showing nothing. A watcher that cannot start is never
+// a startup failure: the periodic scan covers correctness on its own.
+func startWatcher(ctx context.Context, cfg config.Config, idx *index.Scanner, spaces *space.Service, log *slog.Logger) *index.Watcher {
+	w := index.NewWatcher(idx, spaces, log)
+
+	switch cfg.Watch {
+	case config.WatchOff:
+		log.Info("filesystem watcher disabled by configuration",
+			"rescan_interval", cfg.RescanInterval)
+		return w
+	case config.WatchAuto:
+		if sup := index.DetectWatchSupport(cfg.Data); !sup.Reliable {
+			// Loud, because the consequence is a change taking up to a whole
+			// rescan interval to appear, and the operator can act on it by
+			// shortening that interval.
+			log.Warn("filesystem watcher unavailable on this storage; relying on the periodic scan",
+				"filesystem", sup.Filesystem,
+				"reason", sup.Reason,
+				"rescan_interval", cfg.RescanInterval,
+				"override", "set DORMER_WATCH=true to force it on")
+			w.Disable(sup.Reason)
+			return w
+		}
+	}
+
+	go func() {
+		if err := w.Run(ctx); err != nil && !errors.Is(err, context.Canceled) {
+			log.Error("filesystem watcher stopped", "error", err)
+		}
+	}()
+	log.Info("filesystem watcher started", "rescan_interval", cfg.RescanInterval)
+	return w
+}
+
+// runRescan reconciles the index with disk on a fixed interval.
+//
+// This runs whether or not the watcher is up. The watcher can miss events -- a
+// dropped kernel queue, a filesystem that does not report remote changes, a
+// watch limit reached mid-tree -- and this is what notices afterwards.
+func runRescan(ctx context.Context, cfg config.Config, idx *index.Scanner, log *slog.Logger) {
+	ticker := time.NewTicker(cfg.RescanInterval)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+			results, err := idx.ScanAll(ctx)
+			if err != nil {
+				if !errors.Is(err, context.Canceled) {
+					log.Error("periodic rescan failed", "error", err)
+				}
+				continue
+			}
+			var changed int
+			for _, r := range results {
+				changed += r.Added + r.Updated + r.Removed
+			}
+			if changed > 0 {
+				log.Info("periodic rescan updated the index",
+					"spaces", len(results), "changes", changed)
+			}
+		}
+	}
 }

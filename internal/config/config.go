@@ -17,6 +17,14 @@ import (
 // the tree because the name is still provisional (see SCOPE.md 8).
 const AppName = "Dormer"
 
+// Accepted values for Watch. The same spellings as SecureCookies, so a user
+// does not have to remember which knob takes which words.
+const (
+	WatchAuto = "auto"
+	WatchOn   = "true"
+	WatchOff  = "false"
+)
+
 // Accepted values for SecureCookies.
 const (
 	CookieSecureAuto = "auto"
@@ -27,14 +35,20 @@ const (
 // NormalizeCookieSecure maps the spellings people actually type onto the three
 // canonical values, so a config carried over from the old boolean flag still
 // parses.
-func NormalizeCookieSecure(v string) (string, bool) {
+func NormalizeCookieSecure(v string) (string, bool) { return normalizeTristate(v) }
+
+// NormalizeWatch does the same for the watcher setting, which was also a plain
+// boolean before it grew an auto mode.
+func NormalizeWatch(v string) (string, bool) { return normalizeTristate(v) }
+
+func normalizeTristate(v string) (string, bool) {
 	switch strings.ToLower(strings.TrimSpace(v)) {
-	case "", CookieSecureAuto:
-		return CookieSecureAuto, true
-	case CookieSecureOn, "1", "yes", "on", "always":
-		return CookieSecureOn, true
-	case CookieSecureOff, "0", "no", "off", "never":
-		return CookieSecureOff, true
+	case "", "auto":
+		return "auto", true
+	case "true", "1", "yes", "on", "always":
+		return "true", true
+	case "false", "0", "no", "off", "never":
+		return "false", true
 	}
 	return "", false
 }
@@ -89,9 +103,23 @@ type Config struct {
 	// ScanOnStart runs a full reconcile at boot. The scan is the correctness
 	// guarantee; the fsnotify watcher is only an optimization.
 	ScanOnStart bool
-	// Watch enables the fsnotify watcher, which degrades to periodic scans when
-	// inotify watch registration fails on large trees.
-	Watch bool
+	// Watch controls the filesystem watcher: WatchAuto, WatchOn, or WatchOff.
+	//
+	// Auto disables it on filesystems where inotify cannot see out-of-band
+	// changes -- NFS, SMB, FUSE and friends -- because there the watcher would
+	// appear to work while silently missing every change made by another
+	// machine, which is the case it exists for. Off never watches. On forces it
+	// even when detection says otherwise, for a filesystem the heuristic gets
+	// wrong.
+	Watch string
+
+	// RescanInterval is how often the whole tree is reconciled regardless of
+	// the watcher. This is the correctness guarantee, not an optimization, so
+	// it is never zero: the watcher can miss events and the scan is what
+	// notices. On storage where the watcher is unavailable it is the only
+	// mechanism, and a shorter interval trades network and disk load for how
+	// stale a listing can be.
+	RescanInterval time.Duration
 
 	// Bootstrap admin, applied only when the user table is empty.
 	AdminEmail    string
@@ -128,7 +156,8 @@ func Default() Config {
 		ThumbMaxPixels: 100 << 20, // 100 megapixels
 		TrashRetention: 30 * 24 * time.Hour,
 		ScanOnStart:    true,
-		Watch:          true,
+		Watch:          WatchAuto,
+		RescanInterval: time.Hour,
 		AuditRetention: 90 * 24 * time.Hour,
 		AuditArchive:   true,
 		SMTPPort:       587,
@@ -167,12 +196,13 @@ func LoadWith(args []string, register func(*flag.FlagSet)) (Config, error) {
 	envBool("DORMER_TRUST_PROXY", &c.TrustProxy)
 	envStr("DORMER_SECURE_COOKIES", &c.SecureCookies)
 	envBool("DORMER_SCAN_ON_START", &c.ScanOnStart)
-	envBool("DORMER_WATCH", &c.Watch)
+	envStr("DORMER_WATCH", &c.Watch)
 	envInt("DORMER_THUMB_WORKERS", &c.ThumbWorkers)
 	envInt("DORMER_THUMB_MAX_PIXELS", &c.ThumbMaxPixels)
 	envInt("DORMER_SMTP_PORT", &c.SMTPPort)
 	envInt64("DORMER_MAX_UPLOAD_BYTES", &c.MaxUploadBytes)
 	envDur("DORMER_TRASH_RETENTION", &c.TrashRetention)
+	envDur("DORMER_RESCAN_INTERVAL", &c.RescanInterval)
 	envDur("DORMER_AUDIT_RETENTION", &c.AuditRetention)
 	envBool("DORMER_AUDIT_ARCHIVE", &c.AuditArchive)
 
@@ -186,7 +216,8 @@ func LoadWith(args []string, register func(*flag.FlagSet)) (Config, error) {
 	fs.BoolVar(&c.TrustProxy, "trust-proxy", c.TrustProxy, "trust X-Forwarded-For (only behind a proxy you control)")
 	fs.StringVar(&c.SecureCookies, "secure-cookies", c.SecureCookies, "Secure attribute on session cookies: auto, true, or false")
 	fs.BoolVar(&c.ScanOnStart, "scan-on-start", c.ScanOnStart, "reconcile the index with disk at boot")
-	fs.BoolVar(&c.Watch, "watch", c.Watch, "watch the filesystem for out-of-band changes")
+	fs.StringVar(&c.Watch, "watch", c.Watch, "filesystem watcher: auto, true, or false")
+	fs.DurationVar(&c.RescanInterval, "rescan-interval", c.RescanInterval, "how often to reconcile the index with disk regardless of the watcher")
 	fs.IntVar(&c.ThumbWorkers, "thumb-workers", c.ThumbWorkers, "concurrent thumbnail workers")
 	fs.IntVar(&c.ThumbMaxPixels, "thumb-max-pixels", c.ThumbMaxPixels, "reject images above this pixel count")
 	fs.DurationVar(&c.TrashRetention, "trash-retention", c.TrashRetention, "how long trashed files survive")
@@ -242,6 +273,19 @@ func (c *Config) validate() error {
 		return fmt.Errorf("unknown secure-cookies %q: want auto, true, or false", c.SecureCookies)
 	}
 	c.SecureCookies = norm
+
+	watch, ok := NormalizeWatch(c.Watch)
+	if !ok {
+		return fmt.Errorf("unknown watch %q: want auto, true, or false", c.Watch)
+	}
+	c.Watch = watch
+
+	// The periodic scan is the correctness guarantee, so it cannot be turned
+	// off by setting it to zero -- that would leave the index permanently stale
+	// on any storage the watcher cannot cover.
+	if c.RescanInterval < time.Minute {
+		return fmt.Errorf("rescan-interval must be at least 1m, got %s", c.RescanInterval)
+	}
 
 	if c.ThumbWorkers < 1 {
 		return fmt.Errorf("thumb-workers must be at least 1, got %d", c.ThumbWorkers)

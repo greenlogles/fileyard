@@ -36,6 +36,11 @@ func (s *Server) handleCreateSpace(w http.ResponseWriter, r *http.Request) {
 		s.writeServiceErr(w, r, err)
 		return
 	}
+	// Watch it now rather than at the next restart, or files dropped into a
+	// brand-new space over rsync would not appear until the periodic rescan.
+	if s.watcher != nil {
+		s.watcher.AddSpace(r.Context(), sp.ID)
+	}
 	writeJSON(w, http.StatusCreated, sp)
 }
 

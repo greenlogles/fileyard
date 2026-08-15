@@ -7,6 +7,7 @@ import (
 
 	"github.com/greenlogles/dormer/internal/audit"
 	"github.com/greenlogles/dormer/internal/config"
+	"github.com/greenlogles/dormer/internal/index"
 )
 
 func (s *Server) handleAdminListUsers(w http.ResponseWriter, r *http.Request) {
@@ -159,12 +160,24 @@ func (s *Server) handleAdminStats(w http.ResponseWriter, r *http.Request) {
 		})
 	}
 
+	// The watcher's state is operational information an admin cannot get any
+	// other way: when it is off, a change made outside the app can take a whole
+	// rescan interval to appear, and that is worth saying plainly rather than
+	// leaving someone to wonder why a file "has not shown up yet".
+	watcher := index.Status{Reason: "the filesystem watcher is not configured"}
+	if s.watcher != nil {
+		watcher = s.watcher.Status()
+	}
+
 	writeJSON(w, http.StatusOK, map[string]any{
-		"appName":    config.AppName,
-		"userCount":  len(users),
-		"spaceCount": len(spaces),
-		"totalBytes": total,
-		"spaces":     stats,
+		"appName":        config.AppName,
+		"userCount":      len(users),
+		"spaceCount":     len(spaces),
+		"totalBytes":     total,
+		"spaces":         stats,
+		"watcher":        watcher,
+		"watchMode":      s.cfg.Watch,
+		"rescanInterval": s.cfg.RescanInterval.String(),
 	})
 }
 
