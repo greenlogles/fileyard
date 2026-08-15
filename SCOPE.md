@@ -424,3 +424,100 @@ held up well).
 
 **Next, in order:** WebDAV → TOTP 2FA → fsnotify watcher → SFTP → versioning →
 quotas → OIDC → S3 backend → mobile uploader.
+
+---
+
+## 10. Roadmap after the first working build
+
+Written after auditing the shipped code, not from the original plan. Ordered by
+what blocks a real homelab user first.
+
+### Already built — do not re-scope
+
+Auth (argon2id, sessions, CSRF, login throttling, admin invites), multiuser,
+spaces with membership roles, folder grants with subtree resolution, public
+links with password/expiry/download-limit, file-drop links, and a "Shared with
+me" section in the sidebar. All covered by tests.
+
+### P0 — the sharing story exists but is unreachable from the UI
+
+These are not new features. They are backends with no front door, which makes
+the shipped multiuser support close to unusable in a browser.
+
+1. **Space members panel.** `AddMember`, `RemoveMember`, and `ListMembers` are
+   implemented, tested, and exposed over HTTP, and `web/src/api.ts` has client
+   methods for all three — **called by zero components**. Today you can create a
+   shared space and then have no way to put anyone in it without curl. This is
+   the single biggest gap in the multiuser feature.
+2. **Show who a grant is for.** `ShareDialog` renders `g.userId.slice(0,8)…`
+   because the grants API returns only a user ID. Add email and display name to
+   the grant DTO and render those. Sharing is unusable when the list of people
+   you shared with is a column of hex.
+3. **Settings page.** `POST /api/me/password` exists and works; nothing in the
+   UI calls it. A user currently cannot change their own password. Also the home
+   for future 2FA and session management.
+
+### P1 — the outgoing-share and notification work
+
+4. **"Shared by me".** One place listing everything a user has shared outward,
+   across all spaces: folder grants plus public links, with revoke buttons and
+   download counts. The backend queries now exist —
+   `space.ListGrantsCreatedBy` and `share.ListForUser` — and neither is wired to
+   a route yet. Belongs in Settings, not the file sidebar: it is an account-level
+   view, not a place files live.
+
+5. **In-app notifications.** New `notifications` table
+   (`id, user_id, kind, actor_id, space_id, path, read_at, created_at`), written
+   when someone shares a folder or space with you, when someone uploads through
+   your file-drop link, and when an invite you sent is accepted. A bell with an
+   unread count in the toolbar, opening a list.
+
+   *Delivery:* poll `GET /api/notifications` on an interval. SSE gives instant
+   delivery and less traffic, but long-lived connections are exactly what
+   homelab reverse-proxy defaults buffer and break; polling every 30–60s is
+   robust, and at homelab user counts the cost is irrelevant. Revisit if it ever
+   matters.
+
+   *Coalescing matters:* sharing a folder containing 50 files must produce one
+   notification about the folder, never 50. Notify on the share action, not on
+   the files underneath it.
+
+6. **Email notifications, and wiring SMTP at all.** The SMTP config fields exist
+   and are currently ignored — invites are copy-paste links. Implement with
+   stdlib `net/smtp`, and hold to three rules: sending is **asynchronous** and
+   never blocks the share or invite that triggered it; a failure is logged and
+   swallowed, never surfaced as "sharing failed"; and the UI never claims an
+   email was delivered when SMTP is unconfigured. Homelab outbound mail is
+   broken more often than it works, which is why copy-paste invites remain the
+   default and email is the enhancement.
+
+   *Not recommended:* Web Push. It needs HTTPS, a service worker, and VAPID
+   keys, and a large share of homelabs run on a LAN with a self-signed
+   certificate where it simply will not work. Poor value for the complexity.
+
+### P2 — scale and the interaction gaps left from §3
+
+7. **Directory pagination.** `GET /api/spaces/{id}/files` returns every entry in
+   one response and the UI renders every row. A photo folder with 50k files will
+   produce a very large JSON body and a janky page. Needs a limit/cursor on the
+   API and either windowing or incremental rendering in the browser. This is the
+   first thing that will hurt on a real media library.
+8. **Interaction items promised in §3 and not built:** drag-to-move between
+   folders (drag-and-drop is upload-only today), shift-click range selection,
+   keyboard navigation, and a copy button — `api.copy` exists with no UI.
+9. **WebDAV.** Still the best value per unit of work for clients (§5): Finder,
+   Windows drive mapping, iOS Files, rclone. Nothing else on this list unlocks
+   as many existing apps.
+
+### P3 — deferred, unchanged from §4
+
+fsnotify watcher, TOTP 2FA, SFTP, file versioning, per-user quotas, OIDC/OAuth
+for Authelia and Authentik, the S3 backend, and the mobile background uploader.
+
+### Suggested order
+
+P0 items 1–3 first: they are small, and until they exist the multiuser features
+that are already written cannot be used. Then 4 and 5, which complete the
+sharing loop the product is about. SMTP (6) after that, since it is optional by
+design. Then pagination (7) before WebDAV (9), because a client that mounts a
+50k-file directory will expose the pagination problem immediately.
