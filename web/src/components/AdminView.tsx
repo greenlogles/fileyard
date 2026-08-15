@@ -5,6 +5,7 @@ export function AdminView() {
   const [users, setUsers] = useState<User[]>([]);
   const [invites, setInvites] = useState<Invite[]>([]);
   const [stats, setStats] = useState<Awaited<ReturnType<typeof api.adminStats>> | null>(null);
+  const [settings, setSettings] = useState<Setting[]>([]);
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
 
@@ -14,10 +15,13 @@ export function AdminView() {
 
   const load = useCallback(async () => {
     try {
-      const [u, i, s] = await Promise.all([api.adminUsers(), api.adminInvites(), api.adminStats()]);
+      const [u, i, s, cfg] = await Promise.all([
+        api.adminUsers(), api.adminInvites(), api.adminStats(), api.adminSettings(),
+      ]);
       setUsers(u.users ?? []);
       setInvites(i.invites ?? []);
       setStats(s);
+      setSettings(cfg.settings ?? []);
       setError("");
     } catch (err: any) {
       setError(err.message || "Could not load administration data");
@@ -64,7 +68,13 @@ export function AdminView() {
           </div>
         )}
 
-        {stats && <WatcherPanel stats={stats} />}
+        {stats && (
+          <WatcherPanel
+            stats={stats}
+            rescan={settings.find((x) => x.key === "rescan-interval")}
+            onSaved={load}
+          />
+        )}
 
         <h2>Invitations</h2>
         <p className="hint" style={{ marginBottom: 10 }}>
@@ -201,8 +211,17 @@ type Stats = NonNullable<Awaited<ReturnType<typeof api.adminStats>>>;
 // listing: when the watcher is off, a file copied in over rsync is genuinely
 // absent from search and listings until the next scan, and without saying so
 // the app just looks broken.
-function WatcherPanel({ stats }: { stats: Stats }) {
-  const { watcher, rescanInterval, watchMode } = stats;
+type Setting = Awaited<ReturnType<typeof api.adminSettings>>["settings"][number];
+
+function WatcherPanel({
+  stats, rescan, onSaved,
+}: {
+  stats: Stats;
+  rescan?: Setting;
+  onSaved: () => Promise<void> | void;
+}) {
+  const { watcher, watchMode } = stats;
+  const rescanInterval = rescan?.value ?? stats.rescanInterval;
 
   return (
     <div style={{
@@ -241,6 +260,75 @@ function WatcherPanel({ stats }: { stats: Stats }) {
         )}{" "}
         “Rescan all spaces” below runs one immediately.
       </p>
+
+      {rescan && <RescanIntervalField setting={rescan} onSaved={onSaved} />}
+    </div>
+  );
+}
+
+// The interval is editable only when the operator did not pin it. When they did,
+// the field is disabled and names the flag or variable holding it, because the
+// alternative -- accepting an edit that reverts at the next restart -- looks
+// like the app losing the setting.
+function RescanIntervalField({
+  setting, onSaved,
+}: {
+  setting: Setting;
+  onSaved: () => Promise<void> | void;
+}) {
+  const [value, setValue] = useState(setting.value);
+  const [saving, setSaving] = useState(false);
+  const [err, setErr] = useState("");
+  const [ok, setOk] = useState("");
+
+  useEffect(() => { setValue(setting.value); }, [setting.value]);
+
+  async function save() {
+    setSaving(true);
+    setErr("");
+    setOk("");
+    try {
+      await api.adminUpdateSetting(setting.key, value.trim());
+      setOk("Saved. It takes effect after the current interval elapses.");
+      await onSaved();
+    } catch (e: any) {
+      setErr(e.message || "Could not save that value");
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  return (
+    <div style={{ marginTop: 12 }}>
+      <label className="hint" style={{ display: "block", marginBottom: 5 }}>
+        Rescan every
+      </label>
+      <div style={{ display: "flex", gap: 6, alignItems: "center", flexWrap: "wrap" }}>
+        <input
+          className="input"
+          style={{ width: 120 }}
+          value={value}
+          disabled={!setting.editable || saving}
+          onChange={(e) => setValue(e.target.value)}
+          onKeyDown={(e) => { if (e.key === "Enter" && setting.editable) void save(); }}
+        />
+        {setting.editable && (
+          <button
+            className="btn primary"
+            onClick={() => void save()}
+            disabled={saving || value.trim() === setting.value}
+          >
+            {saving ? <span className="spin" /> : "Save"}
+          </button>
+        )}
+        <span className="hint">
+          {setting.editable
+            ? `Between ${setting.min} and ${setting.max}. For example 15m, 1h, or 6h.`
+            : `Set by ${setting.pinnedBy} — change it there, not here.`}
+        </span>
+      </div>
+      {err && <div className="banner error" style={{ marginTop: 8 }}>{err}</div>}
+      {ok && <div className="banner info" style={{ marginTop: 8 }}>{ok}</div>}
     </div>
   );
 }

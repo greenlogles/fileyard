@@ -283,6 +283,15 @@ export const api = {
       rescanInterval: string;
     }>("GET", "/api/admin/stats"),
   adminScanAll: () => request<{ results: unknown[] }>("POST", "/api/admin/scan"),
+  adminSettings: () =>
+    request<{
+      settings: {
+        key: string; value: string; editable: boolean;
+        pinnedBy?: string; min?: string; max?: string;
+      }[];
+    }>("GET", "/api/admin/settings"),
+  adminUpdateSetting: (key: string, value: string) =>
+    request<{ key: string; value: string }>("PUT", `/api/admin/settings/${encodeURIComponent(key)}`, { value }),
 
   // --- notifications
   listNotifications: () =>

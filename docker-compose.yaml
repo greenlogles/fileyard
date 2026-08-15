@@ -54,7 +54,12 @@ services:
       # over a network mount -- a large tree on NFS every minute will keep the
       # link busy and can be slower than the interval itself. Start at 5m and
       # watch the "periodic rescan updated the index" log line.
-      DORMER_RESCAN_INTERVAL: ${DORMER_RESCAN_INTERVAL:-1h}
+      #
+      # Left commented out on purpose. While this variable is set, the field in
+      # Administration is read-only and says so: a value pinned here has to win,
+      # or an edit made in the UI would silently revert at the next restart.
+      # Uncomment it to pin the interval; leave it out to set it from the UI.
+      # DORMER_RESCAN_INTERVAL: 1h
       #
       # Both are visible in Administration, together with whether the watcher
       # actually started. To force a reconcile right now, use the Rescan button
@@ -65,6 +70,8 @@ services:
       # If the watcher reports "ran out of inotify watches", raise the limit on
       # the *host* -- a container cannot change it:
       #   sudo sysctl -w fs.inotify.max_user_watches=524288
+      # ----------------------------------------------------------------------
+
       # Public origin, used for invite and share links. Set it when running
       # behind a reverse proxy, or those links point at the container.
       DORMER_BASE_URL: ${DORMER_BASE_URL:-}

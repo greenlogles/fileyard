@@ -50,6 +50,7 @@ const (
 	ActionLinkRevoked    Action = "share.link_revoked"
 	ActionSpaceCreated   Action = "space.created"
 	ActionSpaceDeleted   Action = "space.deleted"
+	ActionSettingChanged Action = "settings.changed"
 )
 
 // Entry is one recorded event.

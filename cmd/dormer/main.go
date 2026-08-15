@@ -25,6 +25,7 @@ import (
 	"github.com/greenlogles/dormer/internal/mail"
 	"github.com/greenlogles/dormer/internal/notify"
 	"github.com/greenlogles/dormer/internal/secret"
+	"github.com/greenlogles/dormer/internal/settings"
 	"github.com/greenlogles/dormer/internal/share"
 	"github.com/greenlogles/dormer/internal/space"
 	"github.com/greenlogles/dormer/internal/thumb"
@@ -117,6 +118,7 @@ func run(args []string) error {
 		return fmt.Errorf("load encryption key: %w", err)
 	}
 	twoFA := twofa.NewService(database, box, mailer, config.AppName)
+	settingsStore := settings.New(database)
 	auditLog := audit.New(database, log)
 	if cfg.AuditArchive {
 		// Rotated entries live beside the data, not inside a space, so they are
@@ -142,7 +144,7 @@ func run(args []string) error {
 	}
 
 	watcher := startWatcher(ctx, cfg, idx, spaceSvc, log)
-	go runRescan(ctx, cfg, idx, log)
+	go runRescan(ctx, cfg, idx, settingsStore, log)
 	go runJanitor(ctx, cfg, authSvc, trashSvc, uploadSvc, linkSvc, notifier, twoFA, auditLog, log)
 
 	srv := httpapi.New(httpapi.Deps{
@@ -150,8 +152,9 @@ func run(args []string) error {
 		Files: fileSvc, Trash: trashSvc, Uploads: uploadSvc,
 		Index: idx, Links: linkSvc, Thumbs: thumbGen,
 		Notify: notifier, TwoFA: twoFA, Audit: auditLog,
-		Watcher: watcher,
-		DAV:     davHandler, UI: webui.Handler(),
+		Watcher:  watcher,
+		Settings: settingsStore,
+		DAV:      davHandler, UI: webui.Handler(),
 	})
 
 	httpServer := &http.Server{
@@ -341,14 +344,27 @@ func startWatcher(ctx context.Context, cfg config.Config, idx *index.Scanner, sp
 // This runs whether or not the watcher is up. The watcher can miss events -- a
 // dropped kernel queue, a filesystem that does not report remote changes, a
 // watch limit reached mid-tree -- and this is what notices afterwards.
-func runRescan(ctx context.Context, cfg config.Config, idx *index.Scanner, log *slog.Logger) {
-	ticker := time.NewTicker(cfg.RescanInterval)
-	defer ticker.Stop()
+func runRescan(ctx context.Context, cfg config.Config, idx *index.Scanner,
+	store *settings.Store, log *slog.Logger) {
+
+	editable := cfg.Editable(settings.KeyRescanInterval)
+	current := store.RescanInterval(ctx, cfg.RescanInterval, editable)
+	timer := time.NewTimer(current)
+	defer timer.Stop()
+
 	for {
 		select {
 		case <-ctx.Done():
 			return
-		case <-ticker.C:
+		case <-timer.C:
+			// Re-read before rearming, so a change made in the admin panel takes
+			// effect at the next cycle rather than at the next restart.
+			if next := store.RescanInterval(ctx, cfg.RescanInterval, editable); next != current {
+				log.Info("rescan interval changed", "from", current, "to", next)
+				current = next
+			}
+			timer.Reset(current)
+
 			results, err := idx.ScanAll(ctx)
 			if err != nil {
 				if !errors.Is(err, context.Canceled) {

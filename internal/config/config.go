@@ -137,6 +137,15 @@ type Config struct {
 	// without keeping the table large.
 	AuditArchive bool
 
+	// pinned records which settings the operator set explicitly, by flag or by
+	// environment variable, as opposed to taking the default.
+	//
+	// It exists so the admin panel can tell "nobody chose this" from "the
+	// operator chose this in their compose file". A value edited in the UI that
+	// silently reverted on the next restart would be worse than not offering the
+	// field at all.
+	pinned map[string]string
+
 	// SMTP is optional. When unset, invites are copy-paste links.
 	SMTPHost string
 	SMTPPort int
@@ -233,10 +242,47 @@ func LoadWith(args []string, register func(*flag.FlagSet)) (Config, error) {
 		return c, err
 	}
 
+	// Record the provenance of every setting the admin panel can edit. Flags
+	// are reported by the FlagSet; the environment has to be probed by name,
+	// because reading it above left no trace.
+	c.pinned = map[string]string{}
+	for name, env := range editableEnv {
+		// An empty value counts as unset. Compose files habitually write
+		// `FOO: ${FOO:-}`, which exports an empty string; treating that as
+		// pinned would lock the field in the admin panel for everyone using the
+		// shipped compose file, with no way to tell why.
+		if v, ok := os.LookupEnv(env); ok && strings.TrimSpace(v) != "" {
+			c.pinned[name] = env
+		}
+	}
+	fs.Visit(func(f *flag.Flag) {
+		if _, editable := editableEnv[f.Name]; editable {
+			c.pinned[f.Name] = "--" + f.Name
+		}
+	})
+
 	if err := c.validate(); err != nil {
 		return c, err
 	}
 	return c, nil
+}
+
+// editableEnv lists the settings the admin panel may change, mapped to the
+// environment variable that pins them. A setting absent here is not editable at
+// runtime at all.
+var editableEnv = map[string]string{
+	"rescan-interval": "DORMER_RESCAN_INTERVAL",
+}
+
+// PinnedBy returns how a setting was fixed at startup ("--rescan-interval" or
+// "DORMER_RESCAN_INTERVAL"), or "" when it was left at its default and is
+// therefore safe to edit at runtime.
+func (c Config) PinnedBy(name string) string { return c.pinned[name] }
+
+// Editable reports whether the admin panel may change this setting.
+func (c Config) Editable(name string) bool {
+	_, ok := editableEnv[name]
+	return ok && c.pinned[name] == ""
 }
 
 func (c *Config) validate() error {

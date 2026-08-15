@@ -8,6 +8,7 @@ import (
 	"github.com/greenlogles/dormer/internal/audit"
 	"github.com/greenlogles/dormer/internal/config"
 	"github.com/greenlogles/dormer/internal/index"
+	"github.com/greenlogles/dormer/internal/settings"
 )
 
 func (s *Server) handleAdminListUsers(w http.ResponseWriter, r *http.Request) {
@@ -278,4 +279,86 @@ func (s *Server) handleAdminAuditArchiveDownload(w http.ResponseWriter, r *http.
 	w.Header().Set("Content-Type", "application/x-ndjson")
 	w.Header().Set("Content-Disposition", contentDisposition(r.PathValue("name"), false))
 	io.Copy(w, f)
+}
+
+// settingDTO describes one runtime setting to the admin panel, including
+// whether it can be changed here at all.
+//
+// The panel needs the distinction: a field it renders as editable when the
+// value is actually pinned in a compose file would accept an edit, appear to
+// save it, and then revert at the next restart.
+type settingDTO struct {
+	Key      string `json:"key"`
+	Value    string `json:"value"`
+	Editable bool   `json:"editable"`
+	// PinnedBy names the flag or environment variable holding this setting
+	// fixed, and is empty when the setting is editable.
+	PinnedBy string `json:"pinnedBy,omitempty"`
+	Min      string `json:"min,omitempty"`
+	Max      string `json:"max,omitempty"`
+}
+
+func (s *Server) handleAdminGetSettings(w http.ResponseWriter, r *http.Request) {
+	editable := s.cfg.Editable(settings.KeyRescanInterval)
+	effective := s.cfg.RescanInterval
+	if s.settings != nil {
+		effective = s.settings.RescanInterval(r.Context(), s.cfg.RescanInterval, editable)
+	}
+
+	writeJSON(w, http.StatusOK, map[string]any{
+		"settings": []settingDTO{{
+			Key:      settings.KeyRescanInterval,
+			Value:    effective.String(),
+			Editable: editable,
+			PinnedBy: s.cfg.PinnedBy(settings.KeyRescanInterval),
+			Min:      settings.MinRescanInterval.String(),
+			Max:      settings.MaxRescanInterval.String(),
+		}},
+	})
+}
+
+func (s *Server) handleAdminUpdateSetting(w http.ResponseWriter, r *http.Request) {
+	u := userFrom(r.Context())
+	key := r.PathValue("key")
+
+	var req struct {
+		Value string `json:"value"`
+	}
+	if err := decodeJSON(r, &req); err != nil {
+		writeErr(w, http.StatusBadRequest, "invalid request body")
+		return
+	}
+
+	if !s.cfg.Editable(key) {
+		if pinned := s.cfg.PinnedBy(key); pinned != "" {
+			// Refuse rather than accept-and-ignore: an edit that appears to
+			// succeed and then reverts on restart is worse than a clear no.
+			writeErr(w, http.StatusConflict,
+				"this setting is fixed by "+pinned+" and must be changed there")
+			return
+		}
+		writeErr(w, http.StatusBadRequest, "that setting cannot be changed here")
+		return
+	}
+
+	switch key {
+	case settings.KeyRescanInterval:
+		if _, err := settings.ValidateRescanInterval(req.Value); err != nil {
+			writeErr(w, http.StatusBadRequest, err.Error())
+			return
+		}
+	default:
+		writeErr(w, http.StatusBadRequest, "unknown setting")
+		return
+	}
+
+	if err := s.settings.Set(r.Context(), key, req.Value, u.ID); err != nil {
+		s.writeServiceErr(w, r, err)
+		return
+	}
+	s.audit.Record(r.Context(), audit.Entry{
+		UserID: u.ID, Action: audit.ActionSettingChanged,
+		Detail: key + " = " + req.Value, IP: s.clientIP(r),
+	})
+	writeJSON(w, http.StatusOK, map[string]any{"key": key, "value": req.Value})
 }

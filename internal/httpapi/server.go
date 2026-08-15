@@ -19,6 +19,7 @@ import (
 	"github.com/greenlogles/dormer/internal/files"
 	"github.com/greenlogles/dormer/internal/index"
 	"github.com/greenlogles/dormer/internal/notify"
+	"github.com/greenlogles/dormer/internal/settings"
 	"github.com/greenlogles/dormer/internal/share"
 	"github.com/greenlogles/dormer/internal/space"
 	"github.com/greenlogles/dormer/internal/thumb"
@@ -32,41 +33,43 @@ const (
 )
 
 type Server struct {
-	cfg     config.Config
-	log     *slog.Logger
-	auth    *auth.Service
-	spaces  *space.Service
-	files   *files.Service
-	trash   *files.TrashService
-	uploads *files.UploadService
-	idx     *index.Scanner
-	links   *share.Service
-	thumbs  *thumb.Generator
-	notify  *notify.Service
-	twofa   *twofa.Service
-	audit   *audit.Logger
-	watcher *index.Watcher
-	dav     http.Handler
-	ui      http.Handler
+	cfg      config.Config
+	log      *slog.Logger
+	auth     *auth.Service
+	spaces   *space.Service
+	files    *files.Service
+	trash    *files.TrashService
+	uploads  *files.UploadService
+	idx      *index.Scanner
+	links    *share.Service
+	thumbs   *thumb.Generator
+	notify   *notify.Service
+	twofa    *twofa.Service
+	audit    *audit.Logger
+	watcher  *index.Watcher
+	settings *settings.Store
+	dav      http.Handler
+	ui       http.Handler
 }
 
 type Deps struct {
-	Config  config.Config
-	Log     *slog.Logger
-	Auth    *auth.Service
-	Spaces  *space.Service
-	Files   *files.Service
-	Trash   *files.TrashService
-	Uploads *files.UploadService
-	Index   *index.Scanner
-	Links   *share.Service
-	Thumbs  *thumb.Generator
-	Notify  *notify.Service
-	TwoFA   *twofa.Service
-	Audit   *audit.Logger
-	Watcher *index.Watcher
-	DAV     http.Handler
-	UI      http.Handler
+	Config   config.Config
+	Log      *slog.Logger
+	Auth     *auth.Service
+	Spaces   *space.Service
+	Files    *files.Service
+	Trash    *files.TrashService
+	Uploads  *files.UploadService
+	Index    *index.Scanner
+	Links    *share.Service
+	Thumbs   *thumb.Generator
+	Notify   *notify.Service
+	TwoFA    *twofa.Service
+	Audit    *audit.Logger
+	Watcher  *index.Watcher
+	Settings *settings.Store
+	DAV      http.Handler
+	UI       http.Handler
 }
 
 func New(d Deps) *Server {
@@ -74,7 +77,7 @@ func New(d Deps) *Server {
 		cfg: d.Config, log: d.Log, auth: d.Auth, spaces: d.Spaces,
 		files: d.Files, trash: d.Trash, uploads: d.Uploads,
 		idx: d.Index, links: d.Links, thumbs: d.Thumbs,
-		notify: d.Notify, twofa: d.TwoFA, audit: d.Audit, watcher: d.Watcher,
+		notify: d.Notify, twofa: d.TwoFA, audit: d.Audit, watcher: d.Watcher, settings: d.Settings,
 		dav: d.DAV, ui: d.UI,
 	}
 }
@@ -177,6 +180,8 @@ func (s *Server) Handler() http.Handler {
 	authed.HandleFunc("DELETE /api/admin/invites/{inviteId}", s.requireAdmin(s.handleAdminRevokeInvite))
 	authed.HandleFunc("GET /api/admin/stats", s.requireAdmin(s.handleAdminStats))
 	authed.HandleFunc("POST /api/admin/scan", s.requireAdmin(s.handleAdminScanAll))
+	authed.HandleFunc("GET /api/admin/settings", s.requireAdmin(s.handleAdminGetSettings))
+	authed.HandleFunc("PUT /api/admin/settings/{key}", s.requireAdmin(s.handleAdminUpdateSetting))
 	authed.HandleFunc("GET /api/admin/audit", s.requireAdmin(s.handleAdminAuditLog))
 	authed.HandleFunc("GET /api/admin/audit/archives", s.requireAdmin(s.handleAdminAuditArchives))
 	authed.HandleFunc("GET /api/admin/audit/archives/{name}", s.requireAdmin(s.handleAdminAuditArchiveDownload))

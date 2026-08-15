@@ -179,6 +179,19 @@ by another client. `DetectWatchSupport` handles that last case by filesystem
 type, deliberately not by a runtime probe -- a probe's own write generates a
 local event on NFS, so it would report success for exactly the case in doubt.
 
+## Runtime settings vs pinned configuration
+
+`internal/settings` holds values an admin may change from the web UI, but a flag
+or environment variable always wins and the panel renders the field read-only,
+naming what pinned it. Never invert that: an edit that appears to save and then
+reverts when the compose file is read again on restart looks like the app losing
+data. `config.Editable(key)` is the single check; `editableEnv` in
+`internal/config` is the whole list of what may be changed at runtime, and a
+setting read once at startup must not be added to it.
+
+An environment variable set to the empty string counts as **unset** for pinning,
+because compose files habitually write `FOO: ${FOO:-}`.
+
 ## Known gaps
 
 These are real and currently unfinished. Do not describe them as working.

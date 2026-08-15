@@ -95,7 +95,7 @@ Every flag has a `DORMER_`-prefixed environment variable.
 | `--trash-retention` | `DORMER_TRASH_RETENTION` | `720h` | How long deleted files survive |
 | `--max-upload-bytes` | `DORMER_MAX_UPLOAD_BYTES` | `0` | Per-file cap, 0 for unlimited |
 | `--watch` | `DORMER_WATCH` | `auto` | Filesystem watcher. `auto` disables it on NFS/SMB/FUSE, where inotify misses other machines' changes |
-| `--rescan-interval` | `DORMER_RESCAN_INTERVAL` | `1h` | Full reconcile with disk, regardless of the watcher. Minimum `1m` |
+| `--rescan-interval` | `DORMER_RESCAN_INTERVAL` | `1h` | Full reconcile with disk, regardless of the watcher. Minimum `1m`. **Editable in Administration when neither the flag nor the variable is set** — set either one and the field becomes read-only, naming what pinned it |
 | `--thumb-workers` | `DORMER_THUMB_WORKERS` | `min(NumCPU,4)` | Bounded: a PNG decode peaks at 48–78 MB |
 | `--thumb-max-pixels` | `DORMER_THUMB_MAX_PIXELS` | `104857600` | Rejects decompression bombs before decoding |
 | `--secure-cookies` | `DORMER_SECURE_COOKIES` | `auto` | `auto` sets `Secure` only when the request arrived over TLS, so a plain-HTTP LAN install still logs in. `true` forces it, `false` never sets it |

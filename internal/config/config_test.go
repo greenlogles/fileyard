@@ -61,3 +61,68 @@ func TestLoadNormalizesCookieSecure(t *testing.T) {
 		t.Fatalf("SecureCookies = %q, want %q", c.SecureCookies, CookieSecureOn)
 	}
 }
+
+func TestRescanIntervalPinning(t *testing.T) {
+	tests := []struct {
+		name     string
+		env      string
+		envSet   bool
+		args     []string
+		editable bool
+		pinnedBy string
+	}{
+		{name: "default is editable", editable: true},
+		{
+			name: "environment pins it",
+			env:  "45m", envSet: true,
+			editable: false, pinnedBy: "DORMER_RESCAN_INTERVAL",
+		},
+		{
+			name:     "flag pins it",
+			args:     []string{"--rescan-interval", "2h"},
+			editable: false, pinnedBy: "--rescan-interval",
+		},
+		{
+			// Compose files write `FOO: ${FOO:-}`, which exports an empty
+			// string. Treating that as pinned would lock the admin field for
+			// everyone using the shipped compose file.
+			name: "empty environment value does not pin",
+			env:  "", envSet: true,
+			editable: true,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if tt.envSet {
+				t.Setenv("DORMER_RESCAN_INTERVAL", tt.env)
+			}
+			c, err := Load(tt.args)
+			if err != nil {
+				t.Fatalf("Load: %v", err)
+			}
+			if got := c.Editable("rescan-interval"); got != tt.editable {
+				t.Errorf("Editable = %v, want %v", got, tt.editable)
+			}
+			if got := c.PinnedBy("rescan-interval"); got != tt.pinnedBy {
+				t.Errorf("PinnedBy = %q, want %q", got, tt.pinnedBy)
+			}
+		})
+	}
+}
+
+func TestUnknownSettingIsNeverEditable(t *testing.T) {
+	c, err := Load(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c.Editable("db-dsn") {
+		t.Error("a setting that is not in editableEnv must never be editable")
+	}
+}
+
+func TestRescanIntervalFloor(t *testing.T) {
+	if _, err := Load([]string{"--rescan-interval", "10s"}); err == nil {
+		t.Fatal("Load accepted a rescan interval below the 1m floor")
+	}
+}
