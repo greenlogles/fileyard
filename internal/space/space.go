@@ -1,0 +1,611 @@
+// Package space manages storage roots and who may do what inside them.
+//
+// A space is the one concept that is not a folder: an owner, a member list, and
+// a directory on disk. Personal spaces and shared folders are the same thing
+// with different membership, so there is a single code path (SCOPE.md 2).
+package space
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+	"fmt"
+	"path"
+	"regexp"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/greenlogles/dormer/internal/auth"
+	"github.com/greenlogles/dormer/internal/db"
+	"github.com/greenlogles/dormer/internal/storage"
+	"github.com/greenlogles/dormer/internal/vfs"
+)
+
+var (
+	ErrNotFound     = errors.New("space not found")
+	ErrForbidden    = errors.New("insufficient permission")
+	ErrSlugTaken    = errors.New("a space with that name already exists")
+	ErrInvalidName  = errors.New("space name is not valid")
+	ErrNotMember    = errors.New("user is not a member of this space")
+	ErrOwnerRemoval = errors.New("the owner cannot be removed from their own space")
+)
+
+// Role is a capability level. There are deliberately only three, with no
+// inheritance overrides and no deny rules (SCOPE.md 2).
+type Role string
+
+const (
+	RoleViewer  Role = "viewer"  // read and download
+	RoleEditor  Role = "editor"  // plus write and delete
+	RoleManager Role = "manager" // plus manage members and share links
+)
+
+// rank orders roles so a comparison decides whether one satisfies another.
+var rank = map[Role]int{RoleViewer: 1, RoleEditor: 2, RoleManager: 3}
+
+func (r Role) Valid() bool { return rank[r] > 0 }
+
+// Satisfies reports whether r grants at least the capability of need.
+func (r Role) Satisfies(need Role) bool { return rank[r] >= rank[need] }
+
+type Space struct {
+	ID         string
+	Slug       string
+	Name       string
+	OwnerID    string
+	IsPersonal bool
+	CreatedAt  time.Time
+	ScannedAt  *time.Time
+	// Role is the requesting user's effective role, filled by ListForUser and
+	// Get. Empty when resolved without a user (admin listings, scans).
+	Role Role
+}
+
+// Member is a user with whole-space access.
+type Member struct {
+	UserID      string
+	Email       string
+	DisplayName string
+	Role        Role
+	IsOwner     bool
+	CreatedAt   time.Time
+}
+
+// Grant is a share of one folder inside a space with one user.
+type Grant struct {
+	ID        string
+	SpaceID   string
+	SpaceName string
+	Path      string
+	UserID    string
+	Role      Role
+	CreatedBy string
+	CreatedAt time.Time
+}
+
+type Service struct {
+	db       *db.DB
+	rootDir  string
+	backends map[string]*storage.Local
+	mu       sync.RWMutex
+}
+
+func NewService(database *db.DB, spacesDir string) *Service {
+	return &Service{
+		db:       database,
+		rootDir:  spacesDir,
+		backends: map[string]*storage.Local{},
+	}
+}
+
+// ---------------------------------------------------------------- lifecycle
+
+// Create makes a space and its directory. The directory name is a readable slug
+// rather than the opaque ID: the browsable-disk promise is worthless if /data is
+// full of UUIDs.
+func (s *Service) Create(ctx context.Context, name, ownerID string, isPersonal bool) (*Space, error) {
+	name = strings.TrimSpace(name)
+	if name == "" || len(name) > 128 {
+		return nil, fmt.Errorf("%w: must be 1-128 characters", ErrInvalidName)
+	}
+
+	slug, err := s.uniqueSlug(ctx, name)
+	if err != nil {
+		return nil, err
+	}
+
+	now := db.Now()
+	sp := &Space{
+		ID:         auth.NewID(),
+		Slug:       slug,
+		Name:       name,
+		OwnerID:    ownerID,
+		IsPersonal: isPersonal,
+		CreatedAt:  db.ToTime(now),
+		Role:       RoleManager,
+	}
+
+	// Create the directory before the row. A directory with no row is invisible
+	// and harmless; a row with no directory breaks every listing for that space.
+	if _, err := storage.NewLocal(path.Join(s.rootDir, slug)); err != nil {
+		return nil, fmt.Errorf("create space directory: %w", err)
+	}
+
+	err = s.db.Tx(ctx, func(tx *sql.Tx) error {
+		if _, err := tx.ExecContext(ctx, `
+			INSERT INTO spaces (id, slug, name, owner_id, is_personal, created_at, updated_at)
+			VALUES (?, ?, ?, ?, ?, ?, ?)`,
+			sp.ID, slug, name, ownerID, boolInt(isPersonal), now, now); err != nil {
+			return fmt.Errorf("insert space: %w", err)
+		}
+		// The owner is a member too, so membership queries need no special case
+		// for ownership.
+		_, err := tx.ExecContext(ctx, `
+			INSERT INTO space_members (space_id, user_id, role, created_at)
+			VALUES (?, ?, ?, ?)`, sp.ID, ownerID, string(RoleManager), now)
+		return err
+	})
+	if err != nil {
+		return nil, err
+	}
+	return sp, nil
+}
+
+// uniqueSlug derives a directory name from the space name, appending a short
+// suffix on collision. Two users may both call a space "Photos".
+func (s *Service) uniqueSlug(ctx context.Context, name string) (string, error) {
+	base := slugify(name)
+	if base == "" {
+		base = "space"
+	}
+	candidate := base
+	for attempt := 0; attempt < 20; attempt++ {
+		var exists int
+		err := s.db.QueryRowContext(ctx, `SELECT count(*) FROM spaces WHERE slug = ?`, candidate).Scan(&exists)
+		if err != nil {
+			return "", fmt.Errorf("check slug: %w", err)
+		}
+		if exists == 0 {
+			return candidate, nil
+		}
+		candidate = base + "-" + auth.NewID()[:4]
+	}
+	return "", ErrSlugTaken
+}
+
+var nonSlug = regexp.MustCompile(`[^a-z0-9]+`)
+
+func slugify(s string) string {
+	s = strings.ToLower(s)
+	s = nonSlug.ReplaceAllString(s, "-")
+	s = strings.Trim(s, "-")
+	if len(s) > 48 {
+		s = strings.Trim(s[:48], "-")
+	}
+	return s
+}
+
+// Backend returns the storage rooted at a space, caching one per space so the
+// symlink-resolved root is computed once rather than per request.
+func (s *Service) Backend(ctx context.Context, spaceID string) (*storage.Local, error) {
+	s.mu.RLock()
+	b, ok := s.backends[spaceID]
+	s.mu.RUnlock()
+	if ok {
+		return b, nil
+	}
+
+	var slug string
+	err := s.db.QueryRowContext(ctx, `SELECT slug FROM spaces WHERE id = ?`, spaceID).Scan(&slug)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, ErrNotFound
+	}
+	if err != nil {
+		return nil, fmt.Errorf("look up space: %w", err)
+	}
+
+	b, err = storage.NewLocal(path.Join(s.rootDir, slug))
+	if err != nil {
+		return nil, fmt.Errorf("open space storage: %w", err)
+	}
+
+	s.mu.Lock()
+	s.backends[spaceID] = b
+	s.mu.Unlock()
+	return b, nil
+}
+
+func (s *Service) Get(ctx context.Context, spaceID string) (*Space, error) {
+	return scanSpace(s.db.QueryRowContext(ctx, selectSpace+` WHERE id = ?`, spaceID))
+}
+
+// Rename changes the display name only. The on-disk slug stays put: renaming the
+// directory would break any external rsync or backup script pointed at it, and
+// the slug is not user-visible in the UI.
+func (s *Service) Rename(ctx context.Context, spaceID, name string) error {
+	name = strings.TrimSpace(name)
+	if name == "" || len(name) > 128 {
+		return fmt.Errorf("%w: must be 1-128 characters", ErrInvalidName)
+	}
+	res, err := s.db.ExecContext(ctx,
+		`UPDATE spaces SET name = ?, updated_at = ? WHERE id = ?`, name, db.Now(), spaceID)
+	if err != nil {
+		return fmt.Errorf("rename space: %w", err)
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return ErrNotFound
+	}
+	return nil
+}
+
+// Delete removes the space row and its index. The directory on disk is left
+// alone on purpose: deleting a user's files as a side effect of removing a
+// database row is not recoverable, and the mirrored layout means the data is
+// still perfectly usable where it sits.
+func (s *Service) Delete(ctx context.Context, spaceID string) error {
+	res, err := s.db.ExecContext(ctx, `DELETE FROM spaces WHERE id = ?`, spaceID)
+	if err != nil {
+		return fmt.Errorf("delete space: %w", err)
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return ErrNotFound
+	}
+	s.mu.Lock()
+	delete(s.backends, spaceID)
+	s.mu.Unlock()
+	return nil
+}
+
+func (s *Service) MarkScanned(ctx context.Context, spaceID string) error {
+	_, err := s.db.ExecContext(ctx, `UPDATE spaces SET scanned_at = ? WHERE id = ?`, db.Now(), spaceID)
+	return err
+}
+
+// ListAll returns every space, for admin views and the scanner.
+func (s *Service) ListAll(ctx context.Context) ([]Space, error) {
+	rows, err := s.db.QueryContext(ctx, selectSpace+` ORDER BY created_at`)
+	if err != nil {
+		return nil, fmt.Errorf("list spaces: %w", err)
+	}
+	defer rows.Close()
+	return scanSpaces(rows)
+}
+
+// ---------------------------------------------------------------- access
+
+// ListForUser returns spaces the user can reach through membership, with the
+// effective role attached.
+func (s *Service) ListForUser(ctx context.Context, userID string) ([]Space, error) {
+	rows, err := s.db.QueryContext(ctx, `
+		SELECT sp.id, sp.slug, sp.name, sp.owner_id, sp.is_personal, sp.created_at, sp.scanned_at, m.role
+		FROM spaces sp
+		JOIN space_members m ON m.space_id = sp.id AND m.user_id = ?
+		ORDER BY sp.is_personal DESC, sp.name`, userID)
+	if err != nil {
+		return nil, fmt.Errorf("list spaces for user: %w", err)
+	}
+	defer rows.Close()
+
+	var out []Space
+	for rows.Next() {
+		sp, err := scanSpaceWithRole(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, *sp)
+	}
+	return out, rows.Err()
+}
+
+// Resolve determines a user's effective role at a specific path.
+//
+// Whole-space membership wins if present. Otherwise the most specific matching
+// folder grant applies: a grant on "Photos" covers "Photos/2026/img.jpg", and a
+// more deeply nested grant overrides a shallower one. Admins are not implicitly
+// granted access to other people's files -- being able to administer the server
+// is not the same as being entitled to read everyone's documents.
+func (s *Service) Resolve(ctx context.Context, userID, spaceID, filePath string) (Role, error) {
+	clean, err := vfs.CleanPath(filePath)
+	if err != nil {
+		return "", err
+	}
+
+	var role string
+	err = s.db.QueryRowContext(ctx,
+		`SELECT role FROM space_members WHERE space_id = ? AND user_id = ?`, spaceID, userID).Scan(&role)
+	if err == nil {
+		return Role(role), nil
+	}
+	if !errors.Is(err, sql.ErrNoRows) {
+		return "", fmt.Errorf("check membership: %w", err)
+	}
+
+	// Build the ancestor chain: "" (whole space), "a", "a/b", ... so one query
+	// can find every grant that could cover this path.
+	ancestors := []string{""}
+	if clean != "" {
+		parts := strings.Split(clean, "/")
+		for i := range parts {
+			ancestors = append(ancestors, strings.Join(parts[:i+1], "/"))
+		}
+	}
+
+	placeholders := strings.TrimSuffix(strings.Repeat("?,", len(ancestors)), ",")
+	args := make([]any, 0, len(ancestors)+2)
+	args = append(args, spaceID, userID)
+	for _, a := range ancestors {
+		args = append(args, a)
+	}
+
+	// Longest path first: the most specific grant is the effective one.
+	rows, err := s.db.QueryContext(ctx, `
+		SELECT path, role FROM grants
+		WHERE space_id = ? AND user_id = ? AND path IN (`+placeholders+`)
+		ORDER BY length(path) DESC LIMIT 1`, args...)
+	if err != nil {
+		return "", fmt.Errorf("check grants: %w", err)
+	}
+	defer rows.Close()
+
+	if rows.Next() {
+		var p, r string
+		if err := rows.Scan(&p, &r); err != nil {
+			return "", fmt.Errorf("scan grant: %w", err)
+		}
+		return Role(r), nil
+	}
+	return "", ErrForbidden
+}
+
+// Require resolves the user's role and checks it meets need, returning
+// ErrForbidden otherwise. Handlers call this on every request rather than
+// trusting the previous page's state (CLAUDE.md).
+func (s *Service) Require(ctx context.Context, userID, spaceID, filePath string, need Role) (Role, error) {
+	role, err := s.Resolve(ctx, userID, spaceID, filePath)
+	if err != nil {
+		return "", err
+	}
+	if !role.Satisfies(need) {
+		return role, fmt.Errorf("%w: %s required, have %s", ErrForbidden, need, role)
+	}
+	return role, nil
+}
+
+// ---------------------------------------------------------------- members
+
+func (s *Service) AddMember(ctx context.Context, spaceID, userID string, role Role) error {
+	if !role.Valid() {
+		return fmt.Errorf("%w: unknown role %q", ErrForbidden, role)
+	}
+	_, err := s.db.ExecContext(ctx, `
+		INSERT INTO space_members (space_id, user_id, role, created_at)
+		VALUES (?, ?, ?, ?)
+		ON CONFLICT (space_id, user_id) DO UPDATE SET role = excluded.role`,
+		spaceID, userID, string(role), db.Now())
+	if err != nil {
+		return fmt.Errorf("add member: %w", err)
+	}
+	return nil
+}
+
+func (s *Service) RemoveMember(ctx context.Context, spaceID, userID string) error {
+	var ownerID string
+	err := s.db.QueryRowContext(ctx, `SELECT owner_id FROM spaces WHERE id = ?`, spaceID).Scan(&ownerID)
+	if errors.Is(err, sql.ErrNoRows) {
+		return ErrNotFound
+	}
+	if err != nil {
+		return fmt.Errorf("look up space: %w", err)
+	}
+	// Removing the owner would leave a space nobody can manage.
+	if ownerID == userID {
+		return ErrOwnerRemoval
+	}
+
+	res, err := s.db.ExecContext(ctx,
+		`DELETE FROM space_members WHERE space_id = ? AND user_id = ?`, spaceID, userID)
+	if err != nil {
+		return fmt.Errorf("remove member: %w", err)
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return ErrNotMember
+	}
+	return nil
+}
+
+func (s *Service) ListMembers(ctx context.Context, spaceID string) ([]Member, error) {
+	rows, err := s.db.QueryContext(ctx, `
+		SELECT m.user_id, u.email, u.display_name, m.role, m.created_at,
+		       CASE WHEN sp.owner_id = m.user_id THEN 1 ELSE 0 END AS is_owner
+		FROM space_members m
+		JOIN users u ON u.id = m.user_id
+		JOIN spaces sp ON sp.id = m.space_id
+		WHERE m.space_id = ?
+		ORDER BY is_owner DESC, u.email`, spaceID)
+	if err != nil {
+		return nil, fmt.Errorf("list members: %w", err)
+	}
+	defer rows.Close()
+
+	var out []Member
+	for rows.Next() {
+		var (
+			m         Member
+			role      string
+			createdAt int64
+			isOwner   int
+		)
+		if err := rows.Scan(&m.UserID, &m.Email, &m.DisplayName, &role, &createdAt, &isOwner); err != nil {
+			return nil, fmt.Errorf("scan member: %w", err)
+		}
+		m.Role = Role(role)
+		m.CreatedAt = db.ToTime(createdAt)
+		m.IsOwner = isOwner == 1
+		out = append(out, m)
+	}
+	return out, rows.Err()
+}
+
+// ---------------------------------------------------------------- grants
+
+// AddGrant shares one folder inside a space with one user. Stored as a row, not
+// a filesystem symlink, so /data stays a clean mirror of the virtual tree.
+func (s *Service) AddGrant(ctx context.Context, spaceID, filePath, userID string, role Role, createdBy string) (*Grant, error) {
+	if !role.Valid() {
+		return nil, fmt.Errorf("%w: unknown role %q", ErrForbidden, role)
+	}
+	clean, err := vfs.CleanPath(filePath)
+	if err != nil {
+		return nil, err
+	}
+
+	now := db.Now()
+	g := &Grant{
+		ID:        auth.NewID(),
+		SpaceID:   spaceID,
+		Path:      clean,
+		UserID:    userID,
+		Role:      role,
+		CreatedBy: createdBy,
+		CreatedAt: db.ToTime(now),
+	}
+	_, err = s.db.ExecContext(ctx, `
+		INSERT INTO grants (id, space_id, path, user_id, role, created_by, created_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?)
+		ON CONFLICT (space_id, path, user_id) DO UPDATE SET role = excluded.role`,
+		g.ID, spaceID, clean, userID, string(role), createdBy, now)
+	if err != nil {
+		return nil, fmt.Errorf("add grant: %w", err)
+	}
+	return g, nil
+}
+
+func (s *Service) RemoveGrant(ctx context.Context, grantID string) error {
+	res, err := s.db.ExecContext(ctx, `DELETE FROM grants WHERE id = ?`, grantID)
+	if err != nil {
+		return fmt.Errorf("remove grant: %w", err)
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return ErrNotFound
+	}
+	return nil
+}
+
+// ListGrantsForUser powers the "Shared with me" view: folders another user has
+// shared, excluding spaces the user is already a full member of.
+func (s *Service) ListGrantsForUser(ctx context.Context, userID string) ([]Grant, error) {
+	rows, err := s.db.QueryContext(ctx, `
+		SELECT g.id, g.space_id, sp.name, g.path, g.user_id, g.role, g.created_by, g.created_at
+		FROM grants g
+		JOIN spaces sp ON sp.id = g.space_id
+		WHERE g.user_id = ?
+		  AND NOT EXISTS (SELECT 1 FROM space_members m WHERE m.space_id = g.space_id AND m.user_id = g.user_id)
+		ORDER BY sp.name, g.path`, userID)
+	if err != nil {
+		return nil, fmt.Errorf("list grants for user: %w", err)
+	}
+	defer rows.Close()
+	return scanGrants(rows)
+}
+
+// ListGrantsInSpace lists shares inside a space, for its manage-sharing panel.
+func (s *Service) ListGrantsInSpace(ctx context.Context, spaceID string) ([]Grant, error) {
+	rows, err := s.db.QueryContext(ctx, `
+		SELECT g.id, g.space_id, sp.name, g.path, g.user_id, g.role, g.created_by, g.created_at
+		FROM grants g JOIN spaces sp ON sp.id = g.space_id
+		WHERE g.space_id = ? ORDER BY g.path`, spaceID)
+	if err != nil {
+		return nil, fmt.Errorf("list grants in space: %w", err)
+	}
+	defer rows.Close()
+	return scanGrants(rows)
+}
+
+// ---------------------------------------------------------------- scanning helpers
+
+const selectSpace = `SELECT id, slug, name, owner_id, is_personal, created_at, scanned_at FROM spaces`
+
+type rowScanner interface{ Scan(dest ...any) error }
+
+func scanSpace(row rowScanner) (*Space, error) {
+	var (
+		sp         Space
+		isPersonal int
+		createdAt  int64
+		scannedAt  sql.NullInt64
+	)
+	err := row.Scan(&sp.ID, &sp.Slug, &sp.Name, &sp.OwnerID, &isPersonal, &createdAt, &scannedAt)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, ErrNotFound
+	}
+	if err != nil {
+		return nil, fmt.Errorf("scan space: %w", err)
+	}
+	sp.IsPersonal = isPersonal == 1
+	sp.CreatedAt = db.ToTime(createdAt)
+	if scannedAt.Valid {
+		t := db.ToTime(scannedAt.Int64)
+		sp.ScannedAt = &t
+	}
+	return &sp, nil
+}
+
+func scanSpaceWithRole(row rowScanner) (*Space, error) {
+	var (
+		sp         Space
+		isPersonal int
+		createdAt  int64
+		scannedAt  sql.NullInt64
+		role       string
+	)
+	err := row.Scan(&sp.ID, &sp.Slug, &sp.Name, &sp.OwnerID, &isPersonal, &createdAt, &scannedAt, &role)
+	if err != nil {
+		return nil, fmt.Errorf("scan space: %w", err)
+	}
+	sp.IsPersonal = isPersonal == 1
+	sp.CreatedAt = db.ToTime(createdAt)
+	sp.Role = Role(role)
+	if scannedAt.Valid {
+		t := db.ToTime(scannedAt.Int64)
+		sp.ScannedAt = &t
+	}
+	return &sp, nil
+}
+
+func scanSpaces(rows *sql.Rows) ([]Space, error) {
+	var out []Space
+	for rows.Next() {
+		sp, err := scanSpace(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, *sp)
+	}
+	return out, rows.Err()
+}
+
+func scanGrants(rows *sql.Rows) ([]Grant, error) {
+	var out []Grant
+	for rows.Next() {
+		var (
+			g         Grant
+			role      string
+			createdAt int64
+		)
+		if err := rows.Scan(&g.ID, &g.SpaceID, &g.SpaceName, &g.Path, &g.UserID, &role, &g.CreatedBy, &createdAt); err != nil {
+			return nil, fmt.Errorf("scan grant: %w", err)
+		}
+		g.Role = Role(role)
+		g.CreatedAt = db.ToTime(createdAt)
+		out = append(out, g)
+	}
+	return out, rows.Err()
+}
+
+func boolInt(b bool) int {
+	if b {
+		return 1
+	}
+	return 0
+}

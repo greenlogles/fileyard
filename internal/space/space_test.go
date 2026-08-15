@@ -1,0 +1,374 @@
+package space
+
+import (
+	"context"
+	"errors"
+	"path/filepath"
+	"testing"
+
+	"github.com/greenlogles/dormer/internal/auth"
+	"github.com/greenlogles/dormer/internal/db"
+)
+
+type fixture struct {
+	svc   *Service
+	auth  *auth.Service
+	alice *auth.User
+	bob   *auth.User
+	space *Space
+}
+
+func newFixture(t *testing.T) *fixture {
+	t.Helper()
+	ctx := context.Background()
+	dir := t.TempDir()
+
+	d, err := db.Open(ctx, "sqlite", filepath.Join(dir, "test.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { d.Close() })
+
+	as := auth.NewService(d)
+	alice, err := as.CreateUser(ctx, "alice@example.com", "password123", "Alice", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	bob, err := as.CreateUser(ctx, "bob@example.com", "password123", "Bob", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	svc := NewService(d, filepath.Join(dir, "spaces"))
+	sp, err := svc.Create(ctx, "Alice Files", alice.ID, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return &fixture{svc: svc, auth: as, alice: alice, bob: bob, space: sp}
+}
+
+func TestRoleSatisfies(t *testing.T) {
+	tests := []struct {
+		have, need Role
+		want       bool
+	}{
+		{RoleManager, RoleViewer, true},
+		{RoleManager, RoleEditor, true},
+		{RoleManager, RoleManager, true},
+		{RoleEditor, RoleViewer, true},
+		{RoleEditor, RoleEditor, true},
+		{RoleEditor, RoleManager, false},
+		{RoleViewer, RoleViewer, true},
+		{RoleViewer, RoleEditor, false},
+		{RoleViewer, RoleManager, false},
+		{Role("bogus"), RoleViewer, false},
+		{Role(""), RoleViewer, false},
+	}
+	for _, tt := range tests {
+		if got := tt.have.Satisfies(tt.need); got != tt.want {
+			t.Errorf("%q.Satisfies(%q) = %v, want %v", tt.have, tt.need, got, tt.want)
+		}
+	}
+}
+
+func TestCreateMakesOwnerAManager(t *testing.T) {
+	ctx := context.Background()
+	f := newFixture(t)
+
+	role, err := f.svc.Resolve(ctx, f.alice.ID, f.space.ID, "")
+	if err != nil {
+		t.Fatalf("owner cannot resolve their own space: %v", err)
+	}
+	if role != RoleManager {
+		t.Errorf("owner role = %q, want manager", role)
+	}
+
+	// The directory must exist on disk, since a row without one breaks listings.
+	if _, err := f.svc.Backend(ctx, f.space.ID); err != nil {
+		t.Errorf("space backend unavailable: %v", err)
+	}
+}
+
+func TestNonMemberIsForbidden(t *testing.T) {
+	ctx := context.Background()
+	f := newFixture(t)
+
+	for _, p := range []string{"", "Photos", "Photos/2026/img.jpg"} {
+		if _, err := f.svc.Resolve(ctx, f.bob.ID, f.space.ID, p); !errors.Is(err, ErrForbidden) {
+			t.Errorf("non-member at %q = %v, want ErrForbidden", p, err)
+		}
+	}
+}
+
+// Being a server admin is not the same as being entitled to read everyone's
+// files. Admin rights are checked in the handlers for admin endpoints only.
+func TestAdminGetsNoImplicitFileAccess(t *testing.T) {
+	ctx := context.Background()
+	f := newFixture(t)
+
+	admin, err := f.auth.CreateUser(ctx, "root@example.com", "password123", "Root", true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.svc.Resolve(ctx, admin.ID, f.space.ID, "Photos"); !errors.Is(err, ErrForbidden) {
+		t.Errorf("admin resolved into another user's space: %v", err)
+	}
+}
+
+func TestGrantAppliesToSubtree(t *testing.T) {
+	ctx := context.Background()
+	f := newFixture(t)
+
+	if _, err := f.svc.AddGrant(ctx, f.space.ID, "Photos", f.bob.ID, RoleViewer, f.alice.ID); err != nil {
+		t.Fatal(err)
+	}
+
+	// The grant covers the folder and everything beneath it.
+	for _, p := range []string{"Photos", "Photos/2026", "Photos/2026/img.jpg"} {
+		role, err := f.svc.Resolve(ctx, f.bob.ID, f.space.ID, p)
+		if err != nil {
+			t.Errorf("granted path %q = %v, want access", p, err)
+			continue
+		}
+		if role != RoleViewer {
+			t.Errorf("role at %q = %q, want viewer", p, role)
+		}
+	}
+
+	// It must not leak sideways or upward.
+	for _, p := range []string{"", "Documents", "Documents/tax.pdf"} {
+		if _, err := f.svc.Resolve(ctx, f.bob.ID, f.space.ID, p); !errors.Is(err, ErrForbidden) {
+			t.Errorf("ungranted path %q = %v, want ErrForbidden", p, err)
+		}
+	}
+
+	// A prefix that is not a path boundary must not match: "PhotosPrivate"
+	// starts with "Photos" as a string but is a different folder.
+	if _, err := f.svc.Resolve(ctx, f.bob.ID, f.space.ID, "PhotosPrivate/secret.jpg"); !errors.Is(err, ErrForbidden) {
+		t.Error("a grant on \"Photos\" leaked into \"PhotosPrivate\"")
+	}
+}
+
+// The most specific grant wins, so a manager can share a subfolder more widely
+// or more narrowly than its parent.
+func TestMostSpecificGrantWins(t *testing.T) {
+	ctx := context.Background()
+	f := newFixture(t)
+
+	if _, err := f.svc.AddGrant(ctx, f.space.ID, "Photos", f.bob.ID, RoleViewer, f.alice.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.svc.AddGrant(ctx, f.space.ID, "Photos/Shared", f.bob.ID, RoleEditor, f.alice.ID); err != nil {
+		t.Fatal(err)
+	}
+
+	tests := map[string]Role{
+		"Photos":                    RoleViewer,
+		"Photos/2026":               RoleViewer,
+		"Photos/Shared":             RoleEditor,
+		"Photos/Shared/album/x.jpg": RoleEditor,
+	}
+	for p, want := range tests {
+		got, err := f.svc.Resolve(ctx, f.bob.ID, f.space.ID, p)
+		if err != nil {
+			t.Errorf("resolve %q: %v", p, err)
+			continue
+		}
+		if got != want {
+			t.Errorf("role at %q = %q, want %q", p, got, want)
+		}
+	}
+}
+
+func TestMembershipOverridesGrants(t *testing.T) {
+	ctx := context.Background()
+	f := newFixture(t)
+
+	if _, err := f.svc.AddGrant(ctx, f.space.ID, "Photos", f.bob.ID, RoleViewer, f.alice.ID); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.svc.AddMember(ctx, f.space.ID, f.bob.ID, RoleEditor); err != nil {
+		t.Fatal(err)
+	}
+
+	// Whole-space membership applies everywhere, including inside the folder
+	// that carries a narrower grant.
+	for _, p := range []string{"", "Documents", "Photos", "Photos/2026/x.jpg"} {
+		role, err := f.svc.Resolve(ctx, f.bob.ID, f.space.ID, p)
+		if err != nil {
+			t.Errorf("member at %q: %v", p, err)
+			continue
+		}
+		if role != RoleEditor {
+			t.Errorf("role at %q = %q, want editor from membership", p, role)
+		}
+	}
+}
+
+func TestRequireChecksLevel(t *testing.T) {
+	ctx := context.Background()
+	f := newFixture(t)
+
+	if _, err := f.svc.AddGrant(ctx, f.space.ID, "Photos", f.bob.ID, RoleViewer, f.alice.ID); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := f.svc.Require(ctx, f.bob.ID, f.space.ID, "Photos", RoleViewer); err != nil {
+		t.Errorf("viewer denied read access: %v", err)
+	}
+	if _, err := f.svc.Require(ctx, f.bob.ID, f.space.ID, "Photos", RoleEditor); !errors.Is(err, ErrForbidden) {
+		t.Errorf("viewer allowed write access: %v", err)
+	}
+	if _, err := f.svc.Require(ctx, f.bob.ID, f.space.ID, "Photos", RoleManager); !errors.Is(err, ErrForbidden) {
+		t.Errorf("viewer allowed manage access: %v", err)
+	}
+}
+
+// A traversal in the path argument must be rejected before any grant lookup,
+// or "Photos/../Documents" would resolve against the Photos grant.
+func TestResolveRejectsTraversal(t *testing.T) {
+	ctx := context.Background()
+	f := newFixture(t)
+
+	if _, err := f.svc.AddGrant(ctx, f.space.ID, "Photos", f.bob.ID, RoleViewer, f.alice.ID); err != nil {
+		t.Fatal(err)
+	}
+	// This normalizes to "Documents", which bob has no grant on.
+	if _, err := f.svc.Resolve(ctx, f.bob.ID, f.space.ID, "Photos/../Documents"); !errors.Is(err, ErrForbidden) {
+		t.Errorf("traversal resolved to %v, want ErrForbidden", err)
+	}
+	if _, err := f.svc.Resolve(ctx, f.bob.ID, f.space.ID, "../../etc/passwd"); err == nil {
+		t.Error("escaping traversal was accepted")
+	}
+}
+
+func TestRemoveGrantRevokesAccess(t *testing.T) {
+	ctx := context.Background()
+	f := newFixture(t)
+
+	g, err := f.svc.AddGrant(ctx, f.space.ID, "Photos", f.bob.ID, RoleViewer, f.alice.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.svc.Resolve(ctx, f.bob.ID, f.space.ID, "Photos"); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.svc.RemoveGrant(ctx, g.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.svc.Resolve(ctx, f.bob.ID, f.space.ID, "Photos"); !errors.Is(err, ErrForbidden) {
+		t.Errorf("access survived grant removal: %v", err)
+	}
+}
+
+func TestOwnerCannotBeRemovedFromOwnSpace(t *testing.T) {
+	ctx := context.Background()
+	f := newFixture(t)
+
+	if err := f.svc.RemoveMember(ctx, f.space.ID, f.alice.ID); !errors.Is(err, ErrOwnerRemoval) {
+		t.Errorf("removing the owner gave %v, want ErrOwnerRemoval", err)
+	}
+	if _, err := f.svc.Resolve(ctx, f.alice.ID, f.space.ID, ""); err != nil {
+		t.Errorf("owner lost access: %v", err)
+	}
+}
+
+func TestSlugsAreUniqueAndReadable(t *testing.T) {
+	ctx := context.Background()
+	f := newFixture(t)
+
+	a, err := f.svc.Create(ctx, "Family Photos", f.alice.ID, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if a.Slug != "family-photos" {
+		t.Errorf("slug = %q, want a readable %q", a.Slug, "family-photos")
+	}
+
+	// Two spaces may share a name; the directories must not collide.
+	b, err := f.svc.Create(ctx, "Family Photos", f.bob.ID, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if b.Slug == a.Slug {
+		t.Errorf("two spaces got the same slug %q", a.Slug)
+	}
+	if len(b.Slug) <= len("family-photos") {
+		t.Errorf("collision slug %q should carry a disambiguating suffix", b.Slug)
+	}
+}
+
+func TestSlugify(t *testing.T) {
+	tests := map[string]string{
+		"Family Photos": "family-photos",
+		"  Trim  Me  ":  "trim-me",
+		"UPPER":         "upper",
+		"weird!!!chars": "weird-chars",
+		"...":           "",
+		"café":          "caf",
+		"a/b\\c":        "a-b-c",
+	}
+	for in, want := range tests {
+		if got := slugify(in); got != want {
+			t.Errorf("slugify(%q) = %q, want %q", in, got, want)
+		}
+	}
+}
+
+func TestListForUserIncludesRole(t *testing.T) {
+	ctx := context.Background()
+	f := newFixture(t)
+
+	if err := f.svc.AddMember(ctx, f.space.ID, f.bob.ID, RoleViewer); err != nil {
+		t.Fatal(err)
+	}
+
+	spaces, err := f.svc.ListForUser(ctx, f.bob.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(spaces) != 1 {
+		t.Fatalf("bob sees %d spaces, want 1", len(spaces))
+	}
+	if spaces[0].Role != RoleViewer {
+		t.Errorf("attached role = %q, want viewer", spaces[0].Role)
+	}
+
+	// Alice must not see spaces she is not a member of, and vice versa.
+	other, _ := f.svc.Create(ctx, "Bob Private", f.bob.ID, true)
+	aliceSpaces, _ := f.svc.ListForUser(ctx, f.alice.ID)
+	for _, sp := range aliceSpaces {
+		if sp.ID == other.ID {
+			t.Error("alice can see a space she is not a member of")
+		}
+	}
+}
+
+// "Shared with me" lists folder grants but not spaces the user already has full
+// membership in, which would otherwise appear twice in the UI.
+func TestListGrantsForUserExcludesMemberships(t *testing.T) {
+	ctx := context.Background()
+	f := newFixture(t)
+
+	if _, err := f.svc.AddGrant(ctx, f.space.ID, "Photos", f.bob.ID, RoleViewer, f.alice.ID); err != nil {
+		t.Fatal(err)
+	}
+	grants, err := f.svc.ListGrantsForUser(ctx, f.bob.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(grants) != 1 {
+		t.Fatalf("bob has %d visible grants, want 1", len(grants))
+	}
+	if grants[0].SpaceName != "Alice Files" {
+		t.Errorf("grant space name = %q, want the space's display name", grants[0].SpaceName)
+	}
+
+	if err := f.svc.AddMember(ctx, f.space.ID, f.bob.ID, RoleEditor); err != nil {
+		t.Fatal(err)
+	}
+	grants, _ = f.svc.ListGrantsForUser(ctx, f.bob.ID)
+	if len(grants) != 0 {
+		t.Errorf("a full member still sees %d redundant grants", len(grants))
+	}
+}
