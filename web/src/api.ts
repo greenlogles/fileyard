@@ -188,7 +188,11 @@ async function request<T>(method: string, url: string, body?: unknown, extraHead
 
 export const api = {
   // --- auth
-  setupStatus: () => request<{ needsSetup: boolean; appName: string }>("GET", "/api/auth/setup"),
+  setupStatus: () =>
+    request<{
+      needsSetup: boolean; appName: string;
+      originHint?: string; configuredOrigin?: string;
+    }>("GET", "/api/auth/setup"),
   setup: (email: string, password: string, displayName: string) =>
     request<{ user: User; csrfToken: string }>("POST", "/api/auth/setup", { email, password, displayName }),
   // Login returns EITHER a session or a two-factor challenge. The challenge

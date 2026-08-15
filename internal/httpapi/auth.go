@@ -2,14 +2,15 @@ package httpapi
 
 import (
 	"errors"
+	"net"
 	"net/http"
+	"strings"
 	"time"
-
-	"github.com/greenlogles/dormer/internal/dav"
 
 	"github.com/greenlogles/dormer/internal/audit"
 	"github.com/greenlogles/dormer/internal/auth"
 	"github.com/greenlogles/dormer/internal/config"
+	"github.com/greenlogles/dormer/internal/dav"
 	"github.com/greenlogles/dormer/internal/notify"
 )
 
@@ -163,8 +164,10 @@ func (s *Server) handleSetupStatus(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
-		"needsSetup": n == 0,
-		"appName":    config.AppName,
+		"needsSetup":       n == 0,
+		"appName":          config.AppName,
+		"originHint":       s.originHint(r),
+		"configuredOrigin": s.cfg.BaseURL,
 	})
 }
 
@@ -282,6 +285,15 @@ func displayNameOnly(u *auth.User) string {
 	return u.Email
 }
 
+// personName is how to refer to a user in a sentence. displayNameFor is for
+// naming their space and is not interchangeable with it.
+func personName(u *auth.User) string {
+	if u.DisplayName != "" {
+		return u.DisplayName
+	}
+	return u.Email
+}
+
 func displayNameFor(u *auth.User) string {
 	if u.DisplayName != "" {
 		return u.DisplayName + "'s Files"
@@ -352,4 +364,54 @@ func (s *Server) davURL(r *http.Request) string {
 		base = scheme + "://" + r.Host
 	}
 	return base + dav.Prefix + "/"
+}
+
+// originHint reports whether this request arrived on an origin other than the
+// configured base URL, and is empty when everything lines up.
+//
+// The mismatch matters beyond cosmetics. Invite and share links are built from
+// the base URL, so an admin working at http://192.168.1.10:8080 while the
+// server is configured as https://files.example.com hands out links pointing at
+// the other origin -- and if BaseURL is unset, links are built from whatever
+// Host this request carried, which is how an invite ends up containing a LAN IP
+// that nobody outside the house can open.
+func (s *Server) originHint(r *http.Request) string {
+	scheme := "http"
+	if requestIsHTTPS(r) {
+		scheme = "https"
+	}
+	here := scheme + "://" + r.Host
+
+	if s.cfg.BaseURL == "" {
+		// Nothing configured. Only worth mentioning when the address looks like
+		// one that will not work from elsewhere; on a hostname it is a
+		// reasonable single-origin install and a warning would be noise.
+		if isLocalOrigin(r.Host) {
+			return "This server has no configured address, so invite and share links are " +
+				"built from whatever address you used (" + here + "). Set DORMER_BASE_URL " +
+				"if those links need to work from another machine."
+		}
+		return ""
+	}
+
+	if strings.EqualFold(strings.TrimRight(s.cfg.BaseURL, "/"), here) {
+		return ""
+	}
+	return "You are using " + here + ", but this server is configured as " +
+		strings.TrimRight(s.cfg.BaseURL, "/") + ". Invite and share links will point there, " +
+		"not here."
+}
+
+// isLocalOrigin reports whether a host is an address that only works from
+// certain networks: a bare IP, or localhost.
+func isLocalOrigin(host string) bool {
+	h := host
+	if i := strings.LastIndex(h, ":"); i > -1 && !strings.Contains(h[i:], "]") {
+		h = h[:i]
+	}
+	h = strings.Trim(h, "[]")
+	if h == "localhost" || strings.HasSuffix(h, ".local") {
+		return true
+	}
+	return net.ParseIP(h) != nil
 }

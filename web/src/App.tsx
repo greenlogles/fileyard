@@ -20,10 +20,39 @@ function currentRoute(): Route {
   return { kind: "app" };
 }
 
+// Warns when the browser reached this server on a different address than the
+// one it is configured with, because invite and share links are built from the
+// configured address and will point somewhere else.
+//
+// Dismissal is keyed by the message, so a genuinely new mismatch warns again
+// rather than staying hidden behind an old dismissal.
+function OriginBanner({ hint }: { hint: string }) {
+  const key = "dormer.dismissedOriginHint";
+  const [dismissed, setDismissed] = useState(() => localStorage.getItem(key) || "");
+
+  if (!hint || dismissed === hint) return null;
+
+  return (
+    <div className="banner warn" style={{
+      margin: 0, borderRadius: 0, display: "flex", gap: 10,
+      alignItems: "center", justifyContent: "space-between",
+    }}>
+      <span>{hint}</span>
+      <button
+        className="btn sm ghost"
+        onClick={() => { localStorage.setItem(key, hint); setDismissed(hint); }}
+      >
+        Dismiss
+      </button>
+    </div>
+  );
+}
+
 export function App() {
   const [route, setRoute] = useState<Route>(currentRoute);
   const [user, setUser] = useState<User | null>(null);
   const [needsSetup, setNeedsSetup] = useState(false);
+  const [originHint, setOriginHint] = useState("");
   const [loading, setLoading] = useState(true);
 
   useEffect(() => {
@@ -39,6 +68,13 @@ export function App() {
       setLoading(false);
       return;
     }
+    // Unauthenticated and cheap. Fetched even when signed in, because the
+    // address mismatch it reports matters most to an admin creating invite
+    // links -- which is a signed-in action.
+    api.setupStatus()
+      .then((st) => setOriginHint(st.originHint || ""))
+      .catch(() => setOriginHint(""));
+
     try {
       const me = await api.me();
       setCSRF(me.csrfToken);
@@ -96,12 +132,18 @@ export function App() {
   }
 
   if (!user) {
-    return needsSetup ? (
-      <Setup onReady={onAuthenticated} />
-    ) : (
-      <Login onSignedIn={onAuthenticated} />
+    return (
+      <>
+        <OriginBanner hint={originHint} />
+        {needsSetup ? <Setup onReady={onAuthenticated} /> : <Login onSignedIn={onAuthenticated} />}
+      </>
     );
   }
 
-  return <Workspace user={user} onSignOut={onSignOut} />;
+  return (
+    <>
+      <OriginBanner hint={originHint} />
+      <Workspace user={user} onSignOut={onSignOut} />
+    </>
+  );
 }

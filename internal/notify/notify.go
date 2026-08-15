@@ -13,6 +13,7 @@ package notify
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"fmt"
 	"log/slog"
 	"time"
@@ -41,6 +42,14 @@ type Notification struct {
 	ReadAt    *time.Time `json:"readAt,omitempty"`
 	CreatedAt time.Time  `json:"createdAt"`
 }
+
+// ErrMailNotConfigured is returned when an email is requested on an install
+// with no SMTP configured, which is the common homelab case and not a fault.
+var ErrMailNotConfigured = errors.New("email is not configured on this server")
+
+// appName is used in outgoing mail. Kept here rather than importing config to
+// avoid a cycle; config.AppName is the source of truth.
+const appName = "Dormer"
 
 // Mailer delivers a notification by email. Implementations must be safe to call
 // from a goroutine and must not block for long.
@@ -256,4 +265,31 @@ func (s *Service) PurgeOld(ctx context.Context, keep time.Duration) (int, error)
 	}
 	n, _ := res.RowsAffected()
 	return int(n), nil
+}
+
+// SendInvite emails an invitation link.
+//
+// Unlike the notification copies above, this has no in-app fallback: the
+// recipient has no account yet, so if the mail does not arrive there is nothing
+// for them to see. The caller therefore gets the error and shows the admin the
+// link to send by hand, rather than this failing silently.
+func (s *Service) SendInvite(ctx context.Context, to, inviterName, url string, expires time.Time) error {
+	if !s.mailer.Enabled() {
+		return ErrMailNotConfigured
+	}
+
+	who := inviterName
+	if who == "" {
+		who = "An administrator"
+	}
+	subject := who + " invited you to " + appName
+	body := who + " has invited you to " + appName + ", a private file server.\n\n" +
+		"Create your account here:\n" + url + "\n\n" +
+		"This link expires " + expires.Format("on 2 January 2006 at 15:04 MST") + " and can be used once.\n" +
+		"If you were not expecting this, you can ignore it -- the link does nothing until it is opened.\n"
+
+	if err := s.mailer.Send(ctx, to, subject, body); err != nil {
+		return fmt.Errorf("send invite email: %w", err)
+	}
+	return nil
 }

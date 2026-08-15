@@ -1,6 +1,7 @@
 package httpapi
 
 import (
+	"errors"
 	"io"
 	"net/http"
 	"strconv"
@@ -8,6 +9,7 @@ import (
 	"github.com/greenlogles/dormer/internal/audit"
 	"github.com/greenlogles/dormer/internal/config"
 	"github.com/greenlogles/dormer/internal/index"
+	"github.com/greenlogles/dormer/internal/notify"
 	"github.com/greenlogles/dormer/internal/settings"
 )
 
@@ -107,13 +109,39 @@ func (s *Server) handleAdminCreateInvite(w http.ResponseWriter, r *http.Request)
 		return
 	}
 
+	url := s.inviteURL(r, inv.Token)
+
+	// Try to mail it, and tell the admin what happened either way. The link is
+	// still returned: mail is best-effort on a homelab, and an admin who
+	// believes it was sent when it was not would leave someone waiting for an
+	// email that never arrives.
+	emailed := false
+	note := "Copy this link now. It cannot be shown again."
+	if req.Email != "" {
+		// The person's own name, not displayNameFor -- that builds a space name
+		// ("Alice's Files") and reads as nonsense in a sentence about who sent
+		// the invitation.
+		err := s.notify.SendInvite(r.Context(), req.Email, personName(u), url, inv.ExpiresAt)
+		switch {
+		case err == nil:
+			emailed = true
+			note = "Sent to " + req.Email + ". Copy the link anyway -- it cannot be shown again."
+		case errors.Is(err, notify.ErrMailNotConfigured):
+			note = "SMTP is not configured, so send this link yourself. It cannot be shown again."
+		default:
+			s.log.Warn("could not send invite email", "to", req.Email, "error", err)
+			note = "The email could not be sent (" + err.Error() + "), so send this link yourself."
+		}
+	}
+
 	// The URL is returned exactly once. Only the hash is stored, so an admin
 	// who loses this must issue a new invite -- which is the correct tradeoff
 	// for a token that grants account creation.
 	writeJSON(w, http.StatusCreated, map[string]any{
-		"invite": inv,
-		"url":    s.inviteURL(r, inv.Token),
-		"note":   "Copy this link now. It cannot be shown again.",
+		"invite":  inv,
+		"url":     url,
+		"emailed": emailed,
+		"note":    note,
 	})
 }
 
