@@ -20,6 +20,10 @@ type WatchSupport struct {
 	Filesystem string
 	// Reason explains a negative verdict in terms an operator can act on.
 	Reason string
+	// Warning is advice worth surfacing even when the watcher is fine. It is
+	// separate from Reason so that "your data is in the wrong place" is never
+	// conflated with "the watcher cannot work here".
+	Warning string
 }
 
 // DetectWatchSupport inspects the filesystem holding path.

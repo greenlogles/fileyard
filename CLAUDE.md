@@ -179,6 +179,14 @@ by another client. `DetectWatchSupport` handles that last case by filesystem
 type, deliberately not by a runtime probe -- a probe's own write generates a
 local event on NFS, so it would report success for exactly the case in doubt.
 
+Keep `WatchSupport.Reason` (the watcher cannot work here) separate from
+`Warning` (something else is wrong, but watching is fine). overlayfs is the
+example: it delivers events normally, so it is watchable, but it usually means
+the data directory is a container's writable layer and will be lost with the
+container. Test `classify` against magic numbers, never the filesystem the test
+machine happens to provide -- CI runs in a container where `t.TempDir()` is on
+overlayfs.
+
 ## Runtime settings vs pinned configuration
 
 `internal/settings` holds values an admin may change from the web UI, but a flag

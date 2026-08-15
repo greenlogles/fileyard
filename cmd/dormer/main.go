@@ -316,7 +316,16 @@ func startWatcher(ctx context.Context, cfg config.Config, idx *index.Scanner, sp
 			"rescan_interval", cfg.RescanInterval)
 		return w
 	case config.WatchAuto:
-		if sup := index.DetectWatchSupport(cfg.Data); !sup.Reliable {
+		sup := index.DetectWatchSupport(cfg.Data)
+		if sup.Warning != "" {
+			// Surfaced even when the watcher is fine: on overlayfs this means
+			// the data directory is the container's own writable layer, so the
+			// files vanish with the container. That is worth an operator's
+			// attention regardless of how changes are detected.
+			log.Warn("check where your data is stored",
+				"filesystem", sup.Filesystem, "data", cfg.Data, "warning", sup.Warning)
+		}
+		if !sup.Reliable {
 			// Loud, because the consequence is a change taking up to a whole
 			// rescan interval to appear, and the operator can act on it by
 			// shortening that interval.

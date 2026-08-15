@@ -36,9 +36,15 @@ func detectWatchSupport(path string) WatchSupport {
 			Reason:     fmt.Sprintf("could not stat the filesystem (%v); assuming local", err),
 		}
 	}
-
 	// Type is int64 on most arches and int32 on 32-bit ones.
-	switch int64(st.Type) {
+	return classify(int64(st.Type))
+}
+
+// classify maps a statfs magic number to a verdict. Split out from the syscall
+// so it can be tested against every filesystem we rule on, rather than against
+// whichever one the test machine happens to provide.
+func classify(fstype int64) WatchSupport {
+	switch fstype {
 	case magicNFS:
 		return unwatchable("nfs", "inotify does not report changes made by other NFS clients or on the server")
 	case magicSMB, magicCIFS, magicSMB2:
@@ -59,10 +65,21 @@ func detectWatchSupport(path string) WatchSupport {
 		// from here.
 		return unwatchable("fuse", "most FUSE filesystems (sshfs, rclone, mergerfs) do not deliver inotify events for remote changes")
 	case magicOverlay:
-		// Usually means the data directory is inside the container's own
-		// writable layer -- which is a bigger problem than the watcher, since
-		// that storage disappears with the container.
-		return unwatchable("overlayfs", "inotify is unreliable on overlayfs; if this is a container, /data is probably not on a mounted volume and will be lost when the container is removed")
+		// Watchable, unlike the network filesystems above. overlayfs delivers
+		// events for changes made through the mount, and in a container nothing
+		// else can reach that storage -- so the case the network filesystems
+		// fail at does not arise here.
+		//
+		// It gets a warning instead, for a different problem: data written to
+		// the container's own writable layer disappears when the container is
+		// removed. That is worth saying loudly and has nothing to do with
+		// watching.
+		return WatchSupport{
+			Reliable:   true,
+			Filesystem: "overlayfs",
+			Warning: "this looks like a container's own writable layer rather than a mounted volume; " +
+				"anything stored here is lost when the container is removed",
+		}
 	}
 
 	return WatchSupport{Reliable: true, Filesystem: "local"}
