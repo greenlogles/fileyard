@@ -96,7 +96,7 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 		s.writeServiceErr(w, r, err)
 		return
 	}
-	s.setSessionCookie(w, token, sess.ExpiresAt)
+	s.setSessionCookie(w, r, token, sess.ExpiresAt)
 	s.audit.Record(r.Context(), audit.Entry{
 		UserID: user.ID, Action: audit.ActionLoginSuccess, IP: s.clientIP(r),
 	})
@@ -107,7 +107,7 @@ func (s *Server) handleLogout(w http.ResponseWriter, r *http.Request) {
 	if c, err := r.Cookie(sessionCookie); err == nil && c.Value != "" {
 		s.auth.DeleteSession(r.Context(), c.Value)
 	}
-	s.clearSessionCookie(w)
+	s.clearSessionCookie(w, r)
 	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
 }
 
@@ -150,7 +150,7 @@ func (s *Server) handleChangePassword(w http.ResponseWriter, r *http.Request) {
 	s.audit.Record(r.Context(), audit.Entry{
 		UserID: u.ID, Action: audit.ActionPasswordChange, IP: s.clientIP(r),
 	})
-	s.clearSessionCookie(w)
+	s.clearSessionCookie(w, r)
 	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
 }
 
@@ -207,7 +207,7 @@ func (s *Server) handleSetup(w http.ResponseWriter, r *http.Request) {
 		s.writeServiceErr(w, r, err)
 		return
 	}
-	s.setSessionCookie(w, token, sess.ExpiresAt)
+	s.setSessionCookie(w, r, token, sess.ExpiresAt)
 	writeJSON(w, http.StatusCreated, sessionDTO{User: toUserDTO(user), CSRFToken: sess.CSRFToken})
 }
 
@@ -271,7 +271,7 @@ func (s *Server) handleAcceptInvite(w http.ResponseWriter, r *http.Request) {
 		s.writeServiceErr(w, r, err)
 		return
 	}
-	s.setSessionCookie(w, token, sess.ExpiresAt)
+	s.setSessionCookie(w, r, token, sess.ExpiresAt)
 	writeJSON(w, http.StatusCreated, sessionDTO{User: toUserDTO(user), CSRFToken: sess.CSRFToken})
 }
 

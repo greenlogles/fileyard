@@ -227,7 +227,7 @@ func (s *Server) requireSession(next http.Handler) http.Handler {
 		user, sess, err := s.auth.ValidateSession(r.Context(), cookie.Value)
 		if err != nil {
 			// Clear the cookie so the browser stops sending a dead session.
-			s.clearSessionCookie(w)
+			s.clearSessionCookie(w, r)
 			writeErr(w, http.StatusUnauthorized, "session expired")
 			return
 		}
@@ -280,7 +280,7 @@ func (s *Server) securityHeaders(next http.Handler) http.Handler {
 		// HSTS only over TLS. Sending it on plain HTTP is meaningless, and
 		// sending it from a LAN-only install would pin a hostname to HTTPS in
 		// every visitor's browser -- including one that has no certificate.
-		if r.TLS != nil || r.Header.Get("X-Forwarded-Proto") == "https" {
+		if requestIsHTTPS(r) {
 			h.Set("Strict-Transport-Security", "max-age=31536000; includeSubDomains")
 		}
 
@@ -376,26 +376,58 @@ func (s *Server) clientIP(r *http.Request) string {
 
 // ---------------------------------------------------------------- helpers
 
-func (s *Server) setSessionCookie(w http.ResponseWriter, token string, expires time.Time) {
+// requestIsHTTPS reports whether the client reached us over TLS.
+//
+// X-Forwarded-Proto is honoured without requiring TrustProxy, unlike the
+// client-address handling: spoofing it can only *add* Secure and HSTS to the
+// spoofer's own response, which harms nobody else. Ignoring it would instead
+// silently drop the Secure attribute for everyone behind a TLS-terminating
+// proxy, which is the common deployment.
+func requestIsHTTPS(r *http.Request) bool {
+	if r.TLS != nil {
+		return true
+	}
+	return strings.EqualFold(r.Header.Get("X-Forwarded-Proto"), "https")
+}
+
+// secureCookie decides the Secure attribute for this response. See the comment
+// on config.Config.SecureCookies for why the default is per-request rather than
+// unconditionally on.
+func (s *Server) secureCookie(r *http.Request) bool {
+	switch s.cfg.SecureCookies {
+	case config.CookieSecureOn:
+		return true
+	case config.CookieSecureOff:
+		return false
+	}
+	if requestIsHTTPS(r) {
+		return true
+	}
+	// An operator who configured an https base URL has told us the real origin
+	// is TLS, even if this particular hop did not say so.
+	return strings.HasPrefix(strings.ToLower(s.cfg.BaseURL), "https://")
+}
+
+func (s *Server) setSessionCookie(w http.ResponseWriter, r *http.Request, token string, expires time.Time) {
 	http.SetCookie(w, &http.Cookie{
 		Name:     sessionCookie,
 		Value:    token,
 		Path:     "/",
 		Expires:  expires,
 		HttpOnly: true, // unreadable from JavaScript, so XSS cannot exfiltrate it
-		Secure:   s.cfg.SecureCookies,
+		Secure:   s.secureCookie(r),
 		SameSite: http.SameSiteLaxMode,
 	})
 }
 
-func (s *Server) clearSessionCookie(w http.ResponseWriter) {
+func (s *Server) clearSessionCookie(w http.ResponseWriter, r *http.Request) {
 	http.SetCookie(w, &http.Cookie{
 		Name:     sessionCookie,
 		Value:    "",
 		Path:     "/",
 		MaxAge:   -1,
 		HttpOnly: true,
-		Secure:   s.cfg.SecureCookies,
+		Secure:   s.secureCookie(r),
 		SameSite: http.SameSiteLaxMode,
 	})
 }

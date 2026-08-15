@@ -92,7 +92,7 @@ Every flag has a `DORMER_`-prefixed environment variable.
 | `--max-upload-bytes` | `DORMER_MAX_UPLOAD_BYTES` | `0` | Per-file cap, 0 for unlimited |
 | `--thumb-workers` | `DORMER_THUMB_WORKERS` | `min(NumCPU,4)` | Bounded: a PNG decode peaks at 48–78 MB |
 | `--thumb-max-pixels` | `DORMER_THUMB_MAX_PIXELS` | `104857600` | Rejects decompression bombs before decoding |
-| `--secure-cookies` | `DORMER_SECURE_COOKIES` | `true` | Set `false` only for plain-HTTP LAN testing |
+| `--secure-cookies` | `DORMER_SECURE_COOKIES` | `auto` | `auto` sets `Secure` only when the request arrived over TLS, so a plain-HTTP LAN install still logs in. `true` forces it, `false` never sets it |
 | `--trust-proxy` | `DORMER_TRUST_PROXY` | `false` | Trust `X-Forwarded-For`. **Only enable behind a proxy you control** — otherwise clients spoof their address and bypass login throttling |
 | — | `DORMER_ADMIN_EMAIL` / `_PASSWORD` | — | Creates the first admin, applied only while no users exist |
 | — | `DORMER_SMTP_HOST` / `_PORT` / `_USER` / `_PASS` / `_FROM` | — | Optional. Sends notification emails. Nothing breaks when unset |

@@ -17,6 +17,28 @@ import (
 // the tree because the name is still provisional (see SCOPE.md 8).
 const AppName = "Dormer"
 
+// Accepted values for SecureCookies.
+const (
+	CookieSecureAuto = "auto"
+	CookieSecureOn   = "true"
+	CookieSecureOff  = "false"
+)
+
+// NormalizeCookieSecure maps the spellings people actually type onto the three
+// canonical values, so a config carried over from the old boolean flag still
+// parses.
+func NormalizeCookieSecure(v string) (string, bool) {
+	switch strings.ToLower(strings.TrimSpace(v)) {
+	case "", CookieSecureAuto:
+		return CookieSecureAuto, true
+	case CookieSecureOn, "1", "yes", "on", "always":
+		return CookieSecureOn, true
+	case CookieSecureOff, "0", "no", "off", "never":
+		return CookieSecureOff, true
+	}
+	return "", false
+}
+
 type Config struct {
 	// Addr is the listen address, e.g. ":8080".
 	Addr string
@@ -36,9 +58,20 @@ type Config struct {
 	// logs. Off by default: when unset, a client can spoof its own address.
 	TrustProxy bool
 
-	// SecureCookies forces the Secure attribute on session cookies. Defaults to
-	// true; disable only for plain-HTTP LAN testing.
-	SecureCookies bool
+	// SecureCookies controls the Secure attribute on session cookies:
+	// CookieSecureAuto, CookieSecureOn, or CookieSecureOff.
+	//
+	// Auto is the default and sets it per request, based on whether that request
+	// actually arrived over TLS. Forcing it on unconditionally looks safer but
+	// is not: a browser silently discards a Secure cookie received over plain
+	// HTTP, so a LAN install at http://192.168.x.x logs in, shows the user's
+	// name from the response body, and then 401s on the next request with no
+	// indication of why. Chrome hides this during development because
+	// http://localhost counts as a trustworthy origin and keeps the cookie.
+	//
+	// Over plain HTTP the attribute protects nothing anyway -- the whole session
+	// is already readable on the wire -- so dropping it costs nothing real.
+	SecureCookies string
 
 	// ThumbWorkers bounds the thumbnail pool. Peak allocation is 48-78 MB per
 	// PNG decode (SCOPE.md 3a), so an unbounded pool will OOM a small box.
@@ -90,7 +123,7 @@ func Default() Config {
 		Data:           "./data",
 		DBDriver:       "sqlite",
 		LogLevel:       "info",
-		SecureCookies:  true,
+		SecureCookies:  CookieSecureAuto,
 		ThumbWorkers:   min(runtime.GOMAXPROCS(0), 4),
 		ThumbMaxPixels: 100 << 20, // 100 megapixels
 		TrashRetention: 30 * 24 * time.Hour,
@@ -132,7 +165,7 @@ func LoadWith(args []string, register func(*flag.FlagSet)) (Config, error) {
 	envStr("DORMER_SMTP_PASS", &c.SMTPPass)
 	envStr("DORMER_SMTP_FROM", &c.SMTPFrom)
 	envBool("DORMER_TRUST_PROXY", &c.TrustProxy)
-	envBool("DORMER_SECURE_COOKIES", &c.SecureCookies)
+	envStr("DORMER_SECURE_COOKIES", &c.SecureCookies)
 	envBool("DORMER_SCAN_ON_START", &c.ScanOnStart)
 	envBool("DORMER_WATCH", &c.Watch)
 	envInt("DORMER_THUMB_WORKERS", &c.ThumbWorkers)
@@ -151,7 +184,7 @@ func LoadWith(args []string, register func(*flag.FlagSet)) (Config, error) {
 	fs.StringVar(&c.DBDSN, "db-dsn", c.DBDSN, "database DSN (required for postgres)")
 	fs.StringVar(&c.LogLevel, "log-level", c.LogLevel, "debug, info, warn, or error")
 	fs.BoolVar(&c.TrustProxy, "trust-proxy", c.TrustProxy, "trust X-Forwarded-For (only behind a proxy you control)")
-	fs.BoolVar(&c.SecureCookies, "secure-cookies", c.SecureCookies, "set Secure on session cookies")
+	fs.StringVar(&c.SecureCookies, "secure-cookies", c.SecureCookies, "Secure attribute on session cookies: auto, true, or false")
 	fs.BoolVar(&c.ScanOnStart, "scan-on-start", c.ScanOnStart, "reconcile the index with disk at boot")
 	fs.BoolVar(&c.Watch, "watch", c.Watch, "watch the filesystem for out-of-band changes")
 	fs.IntVar(&c.ThumbWorkers, "thumb-workers", c.ThumbWorkers, "concurrent thumbnail workers")
@@ -203,6 +236,12 @@ func (c *Config) validate() error {
 	default:
 		return fmt.Errorf("unknown log-level %q", c.LogLevel)
 	}
+
+	norm, ok := NormalizeCookieSecure(c.SecureCookies)
+	if !ok {
+		return fmt.Errorf("unknown secure-cookies %q: want auto, true, or false", c.SecureCookies)
+	}
+	c.SecureCookies = norm
 
 	if c.ThumbWorkers < 1 {
 		return fmt.Errorf("thumb-workers must be at least 1, got %d", c.ThumbWorkers)
