@@ -36,6 +36,14 @@ function iconFor(e: Entry): string {
   }
 }
 
+// Page sizes offered in the footer. 100 is the default because rendering is
+// the bottleneck, not the request: a 50k-file folder returns quickly and then
+// locks the tab up laying out 50k rows.
+const PAGE_SIZES = [100, 250, 500, 1000];
+// Matches MaxPageSize in internal/files: asking for more is silently clamped,
+// so "show all" pages at the largest size the server will actually honour.
+const MAX_PAGE_SIZE = 2000;
+
 export function Browser({
   space,
   spaceId,
@@ -51,6 +59,14 @@ export function Browser({
   const [total, setTotal] = useState(0);
   const [cursor, setCursor] = useState<string | undefined>(undefined);
   const [loadingMore, setLoadingMore] = useState(false);
+  // How many entries to fetch at a time. Kept modest by default: a folder with
+  // 50k files renders 50k rows otherwise, and the browser, not the server, is
+  // what stalls. "All" is offered because sorting and select-all only cover
+  // what has actually been loaded.
+  const [pageSize, setPageSize] = useState<number>(() => {
+    const saved = Number(localStorage.getItem("dormer.pageSize"));
+    return PAGE_SIZES.includes(saved) ? saved : 100;
+  });
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
   const [selected, setSelected] = useState<Set<string>>(new Set());
@@ -88,7 +104,7 @@ export function Browser({
     setLoading(true);
     setError("");
     try {
-      const res = await api.list(spaceId, path);
+      const res = await api.list(spaceId, path, undefined, pageSize);
       setEntries(res.entries ?? []);
       setTotal(res.total ?? (res.entries ?? []).length);
       setCursor(res.nextCursor);
@@ -103,7 +119,7 @@ export function Browser({
     } finally {
       setLoading(false);
     }
-  }, [spaceId, path]);
+  }, [spaceId, path, pageSize]);
 
   // Fetch the next page. The cursor names the last entry seen rather than an
   // offset, so entries added or removed mid-scroll do not shift the window.
@@ -111,7 +127,7 @@ export function Browser({
     if (!cursor || loadingMore) return;
     setLoadingMore(true);
     try {
-      const res = await api.list(spaceId, path, cursor);
+      const res = await api.list(spaceId, path, cursor, pageSize);
       setEntries((prev) => [...prev, ...(res.entries ?? [])]);
       setCursor(res.nextCursor);
     } catch (err: any) {
@@ -119,7 +135,33 @@ export function Browser({
     } finally {
       setLoadingMore(false);
     }
+  }, [spaceId, path, cursor, pageSize, loadingMore]);
+
+  // Fetch every remaining page. The server caps a single response, so "show
+  // all" is a loop rather than one large request; each round trip appends, so
+  // the count climbs visibly instead of hanging on a blank screen.
+  const loadAll = useCallback(async () => {
+    if (!cursor || loadingMore) return;
+    setLoadingMore(true);
+    try {
+      let next: string | undefined = cursor;
+      while (next) {
+        const res = await api.list(spaceId, path, next, MAX_PAGE_SIZE);
+        setEntries((prev) => [...prev, ...(res.entries ?? [])]);
+        next = res.nextCursor;
+        setCursor(next);
+      }
+    } catch (err: any) {
+      setError(err.message || "Could not load the rest of this folder");
+    } finally {
+      setLoadingMore(false);
+    }
   }, [spaceId, path, cursor, loadingMore]);
+
+  const changePageSize = useCallback((n: number) => {
+    localStorage.setItem("dormer.pageSize", String(n));
+    setPageSize(n);
+  }, []);
 
   useEffect(() => {
     void load();
@@ -617,11 +659,51 @@ export function Browser({
           </table>
         )}
 
-        {cursor && (
-          <div style={{ padding: 16, textAlign: "center" }}>
-            <button className="btn" onClick={loadMore} disabled={loadingMore}>
-              {loadingMore ? <span className="spin" /> : `Load more (${entries.length} of ${total.toLocaleString()})`}
-            </button>
+        {(cursor || total > PAGE_SIZES[0]) && !loading && (
+          <div style={{
+            display: "flex", alignItems: "center", justifyContent: "center",
+            gap: 10, padding: 16, flexWrap: "wrap",
+          }}>
+            {cursor ? (
+              <>
+                <button className="btn" onClick={loadMore} disabled={loadingMore}>
+                  {loadingMore ? <span className="spin" /> : `Load ${Math.min(pageSize, total - entries.length).toLocaleString()} more`}
+                </button>
+                <button className="btn ghost" onClick={loadAll} disabled={loadingMore}>
+                  Show all {total.toLocaleString()}
+                </button>
+              </>
+            ) : (
+              <span className="hint">All {total.toLocaleString()} items loaded.</span>
+            )}
+
+            <span className="hint">
+              Showing {entries.length.toLocaleString()} of {total.toLocaleString()}
+            </span>
+
+            <label className="hint" style={{ display: "flex", alignItems: "center", gap: 6 }}>
+              Per page
+              <select
+                className="input"
+                style={{ width: "auto", padding: "3px 6px" }}
+                value={pageSize}
+                onChange={(e) => changePageSize(Number(e.target.value))}
+              >
+                {PAGE_SIZES.map((n) => (
+                  <option key={n} value={n}>{n}</option>
+                ))}
+              </select>
+            </label>
+          </div>
+        )}
+
+        {cursor && !loading && (
+          // Sorting and select-all act on what is loaded, not on the folder.
+          // Saying so is better than a user sorting by size, seeing the largest
+          // of the first 100, and believing it is the largest of 40,000.
+          <div className="hint" style={{ textAlign: "center", padding: "0 16px 16px" }}>
+            Sorting and “select all” apply to the {entries.length.toLocaleString()} loaded
+            items only &mdash; load the rest to cover the whole folder.
           </div>
         )}
       </div>
