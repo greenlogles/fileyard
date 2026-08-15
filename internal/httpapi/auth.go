@@ -6,6 +6,7 @@ import (
 
 	"github.com/greenlogles/dormer/internal/auth"
 	"github.com/greenlogles/dormer/internal/config"
+	"github.com/greenlogles/dormer/internal/notify"
 )
 
 type userDTO struct {
@@ -188,6 +189,9 @@ func (s *Server) handleAcceptInvite(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// Read the invite before consuming it so the sender is known afterwards.
+	inv, invErr := s.auth.LookupInvite(r.Context(), r.PathValue("token"))
+
 	user, err := s.auth.AcceptInvite(r.Context(), r.PathValue("token"),
 		req.Email, req.Password, req.DisplayName)
 	if err != nil {
@@ -206,6 +210,16 @@ func (s *Server) handleAcceptInvite(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	if invErr == nil {
+		if sender, err := s.auth.GetUser(r.Context(), inv.CreatedBy); err == nil {
+			s.notify.Notify(r.Context(), notify.Event{
+				UserID: sender.ID, Kind: notify.KindInviteAccepted,
+				ActorID: user.ID, ActorName: displayNameOnly(user),
+				Detail: user.Email, Email: sender.Email,
+			})
+		}
+	}
+
 	token, sess, err := s.auth.CreateSession(r.Context(), user.ID, r.UserAgent(), s.clientIP(r))
 	if err != nil {
 		s.writeServiceErr(w, r, err)
@@ -213,6 +227,13 @@ func (s *Server) handleAcceptInvite(w http.ResponseWriter, r *http.Request) {
 	}
 	s.setSessionCookie(w, token, sess.ExpiresAt)
 	writeJSON(w, http.StatusCreated, sessionDTO{User: toUserDTO(user), CSRFToken: sess.CSRFToken})
+}
+
+func displayNameOnly(u *auth.User) string {
+	if u.DisplayName != "" {
+		return u.DisplayName
+	}
+	return u.Email
 }
 
 func displayNameFor(u *auth.User) string {

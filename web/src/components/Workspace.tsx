@@ -7,6 +7,7 @@ import { AdminView } from "./AdminView";
 import { SettingsView } from "./SettingsView";
 import { SpaceSettings } from "./SpaceSettings";
 import { Modal } from "./Modal";
+import { Notifications } from "./Notifications";
 
 type View =
   | { kind: "files"; spaceId: string; path: string }
@@ -174,6 +175,10 @@ export function Workspace({ user, onSignOut }: { user: User; onSignOut: () => vo
               if (e.key === "Enter" && search.trim()) go({ kind: "search", query: search.trim() });
               if (e.key === "Escape") setSearch("");
             }}
+          />
+          <div className="spacer" />
+          <Notifications
+            onOpenTarget={(spaceId, path) => go({ kind: "files", spaceId, path })}
           />
         </div>
 

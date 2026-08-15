@@ -511,3 +511,63 @@ a:hover { text-decoration: underline; }
 .nav-row:hover .nav-gear,
 .nav-gear:focus-visible { opacity: 1; }
 .nav-gear:hover { background: var(--bg-active); color: var(--text); }
+
+/* ---------------------------------------------------------------- notifications */
+
+.notif { position: relative; }
+.notif-bell { font-size: 15px; position: relative; }
+.notif-badge {
+  position: absolute;
+  top: -2px;
+  right: -3px;
+  min-width: 16px;
+  height: 16px;
+  padding: 0 4px;
+  border-radius: 999px;
+  background: var(--danger);
+  color: #fff;
+  font-size: 10px;
+  font-weight: 700;
+  line-height: 16px;
+  text-align: center;
+}
+.notif-panel {
+  position: absolute;
+  right: 0;
+  top: calc(100% + 6px);
+  width: 340px;
+  max-height: 420px;
+  overflow-y: auto;
+  background: var(--bg-raised);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  box-shadow: var(--shadow);
+  z-index: 80;
+}
+.notif-head {
+  display: flex;
+  align-items: center;
+  padding: 9px 12px;
+  border-bottom: 1px solid var(--border);
+  font-size: 13px;
+  position: sticky;
+  top: 0;
+  background: var(--bg-raised);
+}
+.notif-empty { padding: 24px 12px; text-align: center; color: var(--text-faint); font-size: 13px; }
+.notif-item {
+  display: block;
+  width: 100%;
+  text-align: left;
+  padding: 9px 12px;
+  border: 0;
+  border-bottom: 1px solid var(--border);
+  background: transparent;
+  color: var(--text);
+  cursor: pointer;
+  font-size: 13px;
+}
+.notif-item:hover { background: var(--bg-hover); }
+/* An unread row carries an accent bar; colour alone would not survive a
+   greyscale display or many kinds of colour blindness. */
+.notif-item.unread { box-shadow: inset 3px 0 0 var(--accent); font-weight: 550; }

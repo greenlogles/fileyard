@@ -2,8 +2,12 @@ package httpapi
 
 import (
 	"net/http"
+	"strconv"
 	"time"
 
+	"github.com/greenlogles/dormer/internal/auth"
+
+	"github.com/greenlogles/dormer/internal/notify"
 	"github.com/greenlogles/dormer/internal/share"
 	"github.com/greenlogles/dormer/internal/space"
 )
@@ -148,6 +152,19 @@ func (s *Server) handleAddMember(w http.ResponseWriter, r *http.Request) {
 		s.writeServiceErr(w, r, err)
 		return
 	}
+
+	sp, _ := s.spaces.Get(r.Context(), spaceID)
+	spaceName := spaceID
+	if sp != nil {
+		spaceName = sp.Name
+	}
+	s.notify.Notify(r.Context(), notify.Event{
+		UserID: target.ID, Kind: notify.KindShareSpace,
+		ActorID: u.ID, ActorName: displayOf(u),
+		SpaceID: spaceID, SpaceName: spaceName,
+		Detail: string(req.Role), Email: target.Email,
+	})
+
 	writeJSON(w, http.StatusCreated, map[string]any{"userId": target.ID, "role": req.Role})
 }
 
@@ -227,6 +244,17 @@ func (s *Server) handleAddGrant(w http.ResponseWriter, r *http.Request) {
 		s.writeServiceErr(w, r, err)
 		return
 	}
+
+	// One notification for the share itself. Sharing a folder of 50 files must
+	// not produce 50 notifications, which is why this fires here and never on
+	// the files underneath.
+	s.notify.Notify(r.Context(), notify.Event{
+		UserID: target.ID, Kind: notify.KindShareGrant,
+		ActorID: u.ID, ActorName: displayOf(u),
+		SpaceID: g.SpaceID, SpaceName: g.SpaceName, Path: g.Path,
+		Detail: string(g.Role), Email: target.Email,
+	})
+
 	writeJSON(w, http.StatusCreated, g)
 }
 
@@ -377,4 +405,57 @@ func (s *Server) publicURL(r *http.Request, token string) string {
 		base = scheme + "://" + r.Host
 	}
 	return base + "/s/" + token
+}
+
+// ---------------------------------------------------------------- notifications
+
+func (s *Server) handleListNotifications(w http.ResponseWriter, r *http.Request) {
+	u := userFrom(r.Context())
+	limit, _ := strconv.Atoi(r.URL.Query().Get("limit"))
+	items, err := s.notify.List(r.Context(), u.ID, limit)
+	if err != nil {
+		s.writeServiceErr(w, r, err)
+		return
+	}
+	unread, err := s.notify.UnreadCount(r.Context(), u.ID)
+	if err != nil {
+		s.writeServiceErr(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"notifications": items, "unread": unread})
+}
+
+// handleUnreadCount is the endpoint the badge polls, kept separate from the list
+// so a background poll is one indexed count rather than fifty rows of JSON.
+func (s *Server) handleUnreadCount(w http.ResponseWriter, r *http.Request) {
+	u := userFrom(r.Context())
+	n, err := s.notify.UnreadCount(r.Context(), u.ID)
+	if err != nil {
+		s.writeServiceErr(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"unread": n})
+}
+
+func (s *Server) handleMarkRead(w http.ResponseWriter, r *http.Request) {
+	u := userFrom(r.Context())
+	var req struct {
+		ID string `json:"id"` // empty marks everything read
+	}
+	decodeJSON(r, &req)
+
+	if err := s.notify.MarkRead(r.Context(), u.ID, req.ID); err != nil {
+		s.writeServiceErr(w, r, err)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+// displayOf names a user for a notification, preferring their display name and
+// falling back to the email so a notification never says "Someone".
+func displayOf(u *auth.User) string {
+	if u.DisplayName != "" {
+		return u.DisplayName
+	}
+	return u.Email
 }

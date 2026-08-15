@@ -24,7 +24,7 @@ func TestMigrateCreatesSchema(t *testing.T) {
 	want := []string{
 		"users", "sessions", "invites", "spaces", "space_members", "grants",
 		"public_links", "files", "files_fts", "trash", "uploads",
-		"login_attempts", "audit_log", "schema_migrations",
+		"login_attempts", "audit_log", "notifications", "schema_migrations",
 	}
 	for _, table := range want {
 		var name string
@@ -40,16 +40,26 @@ func TestMigrateIsIdempotent(t *testing.T) {
 	ctx := context.Background()
 	d := openTest(t)
 
+	// Count what the first Open applied rather than hardcoding a number, so
+	// adding a migration does not break this test.
+	var before int
+	if err := d.QueryRowContext(ctx, `SELECT count(*) FROM schema_migrations`).Scan(&before); err != nil {
+		t.Fatal(err)
+	}
+	if before == 0 {
+		t.Fatal("no migrations were applied at all")
+	}
+
 	// Running again must be a no-op, not a duplicate-table error.
 	if err := d.Migrate(ctx); err != nil {
 		t.Fatalf("second Migrate: %v", err)
 	}
-	var count int
-	if err := d.QueryRowContext(ctx, `SELECT count(*) FROM schema_migrations`).Scan(&count); err != nil {
+	var after int
+	if err := d.QueryRowContext(ctx, `SELECT count(*) FROM schema_migrations`).Scan(&after); err != nil {
 		t.Fatal(err)
 	}
-	if count != 1 {
-		t.Errorf("schema_migrations has %d rows, want 1", count)
+	if after != before {
+		t.Errorf("re-running migrations changed the applied count from %d to %d", before, after)
 	}
 }
 

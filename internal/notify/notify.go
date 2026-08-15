@@ -1,0 +1,259 @@
+// Package notify records in-app notifications and, when configured, mirrors
+// them to email.
+//
+// Two rules shape everything here:
+//
+//   - Notifying must never break the thing that triggered it. A share that
+//     succeeded must not report failure because a notification row could not be
+//     written or an SMTP server was unreachable.
+//   - One action produces one notification. Sharing a folder of 50 files
+//     notifies about the folder, not about 50 files.
+package notify
+
+import (
+	"context"
+	"database/sql"
+	"fmt"
+	"log/slog"
+	"time"
+
+	"github.com/greenlogles/dormer/internal/auth"
+	"github.com/greenlogles/dormer/internal/db"
+)
+
+type Kind string
+
+const (
+	KindShareGrant     Kind = "share_grant"     // someone shared a folder with you
+	KindShareSpace     Kind = "share_space"     // someone added you to a space
+	KindDropUpload     Kind = "drop_upload"     // someone uploaded via your file-drop link
+	KindInviteAccepted Kind = "invite_accepted" // someone you invited signed up
+)
+
+type Notification struct {
+	ID        string     `json:"id"`
+	Kind      Kind       `json:"kind"`
+	ActorName string     `json:"actorName"`
+	SpaceID   string     `json:"spaceId,omitempty"`
+	SpaceName string     `json:"spaceName,omitempty"`
+	Path      string     `json:"path,omitempty"`
+	Detail    string     `json:"detail,omitempty"`
+	ReadAt    *time.Time `json:"readAt,omitempty"`
+	CreatedAt time.Time  `json:"createdAt"`
+}
+
+// Mailer delivers a notification by email. Implementations must be safe to call
+// from a goroutine and must not block for long.
+type Mailer interface {
+	// Send delivers to one address. An error is logged by the caller and
+	// otherwise ignored: email is an enhancement, never a precondition.
+	Send(ctx context.Context, to, subject, body string) error
+	// Enabled reports whether a real transport is configured.
+	Enabled() bool
+}
+
+type Service struct {
+	db     *db.DB
+	log    *slog.Logger
+	mailer Mailer
+	// baseURL is used to build links in emails. Empty means links are omitted
+	// rather than rendered as a broken relative path.
+	baseURL string
+}
+
+func NewService(database *db.DB, mailer Mailer, baseURL string, log *slog.Logger) *Service {
+	return &Service{db: database, log: log, mailer: mailer, baseURL: baseURL}
+}
+
+// Event describes something worth telling a user about.
+type Event struct {
+	UserID    string // recipient
+	Kind      Kind
+	ActorID   string
+	ActorName string
+	SpaceID   string
+	SpaceName string
+	Path      string
+	Detail    string
+	// Email, when set, is the recipient's address for the optional email copy.
+	Email string
+}
+
+// Notify records the notification and, if a mailer is configured, sends an
+// email copy in the background.
+//
+// Errors are logged, never returned: every caller is in the middle of an action
+// that has already succeeded, and failing it because of a notification would be
+// the wrong trade.
+func (s *Service) Notify(ctx context.Context, e Event) {
+	if e.UserID == "" {
+		return
+	}
+	// Never notify someone about their own action. Sharing a folder with
+	// yourself, or accepting your own invite, should be silent.
+	if e.ActorID != "" && e.ActorID == e.UserID {
+		return
+	}
+
+	var actorID any
+	if e.ActorID != "" {
+		actorID = e.ActorID
+	}
+	var spaceID any
+	if e.SpaceID != "" {
+		spaceID = e.SpaceID
+	}
+
+	_, err := s.db.ExecContext(ctx, `
+		INSERT INTO notifications
+			(id, user_id, kind, actor_id, actor_name, space_id, space_name, path, detail, created_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		auth.NewID(), e.UserID, string(e.Kind), actorID, e.ActorName,
+		spaceID, e.SpaceName, e.Path, e.Detail, db.Now())
+	if err != nil {
+		s.log.Error("could not record notification",
+			"kind", e.Kind, "user", e.UserID, "error", err)
+	}
+
+	if s.mailer != nil && s.mailer.Enabled() && e.Email != "" {
+		go s.email(e)
+	}
+}
+
+// email sends the copy on its own goroutine with an independent timeout, so a
+// slow or dead SMTP server cannot hold up a request.
+func (s *Service) email(e Event) {
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+
+	subject, body := render(e, s.baseURL)
+	if err := s.mailer.Send(ctx, e.Email, subject, body); err != nil {
+		// The in-app notification already landed, so the user is not left
+		// unaware. Homelab outbound mail fails often enough that this must not
+		// be alarming.
+		s.log.Warn("could not send notification email",
+			"to", e.Email, "kind", e.Kind, "error", err)
+	}
+}
+
+func render(e Event, baseURL string) (subject, body string) {
+	who := e.ActorName
+	if who == "" {
+		who = "Someone"
+	}
+	where := e.Path
+	if where == "" {
+		where = e.SpaceName
+	}
+
+	switch e.Kind {
+	case KindShareGrant:
+		subject = fmt.Sprintf("%s shared \"%s\" with you", who, where)
+		body = fmt.Sprintf("%s shared the folder \"%s\" in %s with you (%s access).",
+			who, where, e.SpaceName, e.Detail)
+	case KindShareSpace:
+		subject = fmt.Sprintf("%s added you to \"%s\"", who, e.SpaceName)
+		body = fmt.Sprintf("%s gave you %s access to the space \"%s\".",
+			who, e.Detail, e.SpaceName)
+	case KindDropUpload:
+		subject = fmt.Sprintf("New upload to \"%s\"", where)
+		body = fmt.Sprintf("Someone uploaded %s through your file-drop link for \"%s\".",
+			e.Detail, where)
+	case KindInviteAccepted:
+		subject = fmt.Sprintf("%s accepted your invitation", who)
+		body = fmt.Sprintf("%s has created an account.", who)
+	default:
+		subject = "Notification from Dormer"
+		body = e.Detail
+	}
+
+	if baseURL != "" {
+		body += "\n\nOpen Dormer: " + baseURL
+	}
+	body += "\n"
+	return subject, body
+}
+
+// List returns a user's notifications, newest first.
+func (s *Service) List(ctx context.Context, userID string, limit int) ([]Notification, error) {
+	if limit <= 0 || limit > 200 {
+		limit = 50
+	}
+	rows, err := s.db.QueryContext(ctx, `
+		SELECT id, kind, actor_name, coalesce(space_id, ''), space_name, path, detail, read_at, created_at
+		FROM notifications WHERE user_id = ?
+		ORDER BY created_at DESC LIMIT ?`, userID, limit)
+	if err != nil {
+		return nil, fmt.Errorf("list notifications: %w", err)
+	}
+	defer rows.Close()
+
+	var out []Notification
+	for rows.Next() {
+		var (
+			n         Notification
+			kind      string
+			readAt    sql.NullInt64
+			createdAt int64
+		)
+		if err := rows.Scan(&n.ID, &kind, &n.ActorName, &n.SpaceID, &n.SpaceName,
+			&n.Path, &n.Detail, &readAt, &createdAt); err != nil {
+			return nil, fmt.Errorf("scan notification: %w", err)
+		}
+		n.Kind = Kind(kind)
+		n.CreatedAt = db.ToTime(createdAt)
+		if readAt.Valid {
+			t := db.ToTime(readAt.Int64)
+			n.ReadAt = &t
+		}
+		out = append(out, n)
+	}
+	return out, rows.Err()
+}
+
+// UnreadCount powers the badge. Polled far more often than List is called,
+// which is why it is a single indexed count rather than a filter over the list.
+func (s *Service) UnreadCount(ctx context.Context, userID string) (int, error) {
+	var n int
+	err := s.db.QueryRowContext(ctx,
+		`SELECT count(*) FROM notifications WHERE user_id = ? AND read_at IS NULL`, userID).Scan(&n)
+	if err != nil {
+		return 0, fmt.Errorf("count unread notifications: %w", err)
+	}
+	return n, nil
+}
+
+// MarkRead marks one notification read, or all of them when id is empty.
+func (s *Service) MarkRead(ctx context.Context, userID, id string) error {
+	// Scoped to user_id in both branches: without it, a caller could mark
+	// someone else's notifications read by guessing an ID.
+	if id == "" {
+		_, err := s.db.ExecContext(ctx,
+			`UPDATE notifications SET read_at = ? WHERE user_id = ? AND read_at IS NULL`,
+			db.Now(), userID)
+		if err != nil {
+			return fmt.Errorf("mark all read: %w", err)
+		}
+		return nil
+	}
+	_, err := s.db.ExecContext(ctx,
+		`UPDATE notifications SET read_at = ? WHERE id = ? AND user_id = ? AND read_at IS NULL`,
+		db.Now(), id, userID)
+	if err != nil {
+		return fmt.Errorf("mark read: %w", err)
+	}
+	return nil
+}
+
+// PurgeOld trims read notifications past a retention window so the table does
+// not grow without bound on a long-lived install.
+func (s *Service) PurgeOld(ctx context.Context, keep time.Duration) (int, error) {
+	res, err := s.db.ExecContext(ctx,
+		`DELETE FROM notifications WHERE read_at IS NOT NULL AND created_at < ?`,
+		db.Now()-keep.Milliseconds())
+	if err != nil {
+		return 0, fmt.Errorf("purge notifications: %w", err)
+	}
+	n, _ := res.RowsAffected()
+	return int(n), nil
+}

@@ -10,6 +10,7 @@ import (
 
 	"github.com/greenlogles/dormer/internal/auth"
 	"github.com/greenlogles/dormer/internal/files"
+	"github.com/greenlogles/dormer/internal/notify"
 	"github.com/greenlogles/dormer/internal/share"
 	"github.com/greenlogles/dormer/internal/vfs"
 )
@@ -266,6 +267,16 @@ func (s *Server) handlePublicUpload(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		s.writeServiceErr(w, r, err)
 		return
+	}
+
+	// Tell the person who created the drop link that something arrived. The
+	// contributor is anonymous by design, so there is no actor.
+	if owner, err := s.auth.GetUser(r.Context(), link.CreatedBy); err == nil {
+		s.notify.Notify(r.Context(), notify.Event{
+			UserID: owner.ID, Kind: notify.KindDropUpload,
+			SpaceID: link.SpaceID, Path: link.Path,
+			Detail: entry.Name, Email: owner.Email,
+		})
 	}
 
 	// Report only the name back. Echoing the full path would tell a contributor

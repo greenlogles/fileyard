@@ -16,6 +16,7 @@ import (
 	"github.com/greenlogles/dormer/internal/config"
 	"github.com/greenlogles/dormer/internal/files"
 	"github.com/greenlogles/dormer/internal/index"
+	"github.com/greenlogles/dormer/internal/notify"
 	"github.com/greenlogles/dormer/internal/share"
 	"github.com/greenlogles/dormer/internal/space"
 	"github.com/greenlogles/dormer/internal/thumb"
@@ -38,6 +39,7 @@ type Server struct {
 	idx     *index.Scanner
 	links   *share.Service
 	thumbs  *thumb.Generator
+	notify  *notify.Service
 	ui      http.Handler
 }
 
@@ -52,6 +54,7 @@ type Deps struct {
 	Index   *index.Scanner
 	Links   *share.Service
 	Thumbs  *thumb.Generator
+	Notify  *notify.Service
 	UI      http.Handler
 }
 
@@ -59,7 +62,8 @@ func New(d Deps) *Server {
 	return &Server{
 		cfg: d.Config, log: d.Log, auth: d.Auth, spaces: d.Spaces,
 		files: d.Files, trash: d.Trash, uploads: d.Uploads,
-		idx: d.Index, links: d.Links, thumbs: d.Thumbs, ui: d.UI,
+		idx: d.Index, links: d.Links, thumbs: d.Thumbs,
+		notify: d.Notify, ui: d.UI,
 	}
 }
 
@@ -121,6 +125,10 @@ func (s *Server) Handler() http.Handler {
 	authed.HandleFunc("POST /api/spaces/{id}/trash/{itemId}/restore", s.handleRestore)
 	authed.HandleFunc("DELETE /api/spaces/{id}/trash/{itemId}", s.handlePurgeTrashItem)
 	authed.HandleFunc("DELETE /api/spaces/{id}/trash", s.handleEmptyTrash)
+
+	authed.HandleFunc("GET /api/notifications", s.handleListNotifications)
+	authed.HandleFunc("GET /api/notifications/count", s.handleUnreadCount)
+	authed.HandleFunc("POST /api/notifications/read", s.handleMarkRead)
 
 	authed.HandleFunc("GET /api/search", s.handleSearch)
 	authed.HandleFunc("GET /api/shared", s.handleSharedWithMe)

@@ -90,6 +90,18 @@ export interface SearchHit extends Entry {
   spaceName: string;
 }
 
+export interface Notification {
+  id: string;
+  kind: "share_grant" | "share_space" | "drop_upload" | "invite_accepted";
+  actorName: string;
+  spaceId?: string;
+  spaceName?: string;
+  path?: string;
+  detail?: string;
+  readAt?: string;
+  createdAt: string;
+}
+
 export interface Invite {
   ID: string;
   Email: string;
@@ -247,6 +259,14 @@ export const api = {
       spaces: { id: string; name: string; slug: string; bytes: number; scannedAt?: string }[];
     }>("GET", "/api/admin/stats"),
   adminScanAll: () => request<{ results: unknown[] }>("POST", "/api/admin/scan"),
+
+  // --- notifications
+  listNotifications: () =>
+    request<{ notifications: Notification[] | null; unread: number }>("GET", "/api/notifications"),
+  // Polled on an interval, so it is a single count rather than the whole list.
+  unreadCount: () => request<{ unread: number }>("GET", "/api/notifications/count"),
+  markNotificationsRead: (id?: string) =>
+    request<void>("POST", "/api/notifications/read", { id: id ?? "" }),
 
   // --- outgoing shares (account-level, "things I have shared")
   mySharedGrants: () => request<{ grants: Grant[] | null }>("GET", "/api/shares/grants"),

@@ -19,6 +19,8 @@ import (
 	"github.com/greenlogles/dormer/internal/files"
 	"github.com/greenlogles/dormer/internal/httpapi"
 	"github.com/greenlogles/dormer/internal/index"
+	"github.com/greenlogles/dormer/internal/mail"
+	"github.com/greenlogles/dormer/internal/notify"
 	"github.com/greenlogles/dormer/internal/share"
 	"github.com/greenlogles/dormer/internal/space"
 	"github.com/greenlogles/dormer/internal/thumb"
@@ -71,6 +73,20 @@ func run() error {
 	linkSvc := share.NewService(database)
 	thumbGen := thumb.NewGenerator(cfg.ThumbWorkers, cfg.ThumbMaxPixels, log)
 
+	// A Sender with no host configured reports itself disabled, so notify needs
+	// no nil checks and email silently stays off -- the common homelab case.
+	var mailer notify.Mailer = mail.Disabled{}
+	if cfg.SMTPHost != "" && cfg.SMTPFrom != "" {
+		mailer = mail.New(mail.Config{
+			Host: cfg.SMTPHost, Port: cfg.SMTPPort,
+			User: cfg.SMTPUser, Pass: cfg.SMTPPass, From: cfg.SMTPFrom,
+		})
+		log.Info("smtp configured", "host", cfg.SMTPHost, "port", cfg.SMTPPort, "from", cfg.SMTPFrom)
+	} else {
+		log.Info("smtp not configured; invites are copy-paste links and notifications stay in-app")
+	}
+	notifier := notify.NewService(database, mailer, cfg.BaseURL, log)
+
 	if err := bootstrapAdmin(ctx, cfg, authSvc, spaceSvc, log); err != nil {
 		return err
 	}
@@ -87,12 +103,13 @@ func run() error {
 		}()
 	}
 
-	go runJanitor(ctx, cfg, authSvc, trashSvc, uploadSvc, linkSvc, log)
+	go runJanitor(ctx, cfg, authSvc, trashSvc, uploadSvc, linkSvc, notifier, log)
 
 	srv := httpapi.New(httpapi.Deps{
 		Config: cfg, Log: log, Auth: authSvc, Spaces: spaceSvc,
 		Files: fileSvc, Trash: trashSvc, Uploads: uploadSvc,
-		Index: idx, Links: linkSvc, Thumbs: thumbGen, UI: webui.Handler(),
+		Index: idx, Links: linkSvc, Thumbs: thumbGen,
+		Notify: notifier, UI: webui.Handler(),
 	})
 
 	httpServer := &http.Server{
@@ -166,7 +183,7 @@ func bootstrapAdmin(ctx context.Context, cfg config.Config, authSvc *auth.Servic
 // trash never empties.
 func runJanitor(ctx context.Context, cfg config.Config, authSvc *auth.Service,
 	trashSvc *files.TrashService, uploadSvc *files.UploadService,
-	linkSvc *share.Service, log *slog.Logger) {
+	linkSvc *share.Service, notifier *notify.Service, log *slog.Logger) {
 
 	// Once at startup, then hourly. A homelab server is often powered off
 	// overnight, so waiting a full interval before the first sweep would mean it
@@ -191,6 +208,13 @@ func runJanitor(ctx context.Context, cfg config.Config, authSvc *auth.Service,
 			log.Warn("purge expired links failed", "error", err)
 		} else if n > 0 {
 			log.Info("purged expired share links", "links", n)
+		}
+		// Read notifications older than 90 days are of no further use and would
+		// otherwise accumulate forever on a long-lived install.
+		if n, err := notifier.PurgeOld(ctx, 90*24*time.Hour); err != nil {
+			log.Warn("purge old notifications failed", "error", err)
+		} else if n > 0 {
+			log.Info("purged read notifications", "count", n)
 		}
 	}
 
