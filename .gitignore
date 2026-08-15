@@ -4,6 +4,7 @@
 /dist/
 web/dist/
 web/node_modules/
+web/tsconfig.tsbuildinfo
 internal/webui/dist/
 
 # data + local state
