@@ -35,14 +35,32 @@ var (
 )
 
 func main() {
-	if err := run(); err != nil {
+	// A leading subcommand selects maintenance work; anything else, including
+	// no arguments at all, runs the server. Existing invocations such as
+	// `dormer --data /srv` therefore keep their meaning.
+	args := os.Args[1:]
+	if len(args) > 0 {
+		handled, err := runCommand(args[0], args[1:])
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "dormer %s: %v\n", args[0], err)
+			os.Exit(1)
+		}
+		if handled {
+			return
+		}
+		if args[0] == "serve" {
+			args = args[1:]
+		}
+	}
+
+	if err := run(args); err != nil {
 		fmt.Fprintf(os.Stderr, "dormer: %v\n", err)
 		os.Exit(1)
 	}
 }
 
-func run() error {
-	cfg, err := config.Load(os.Args[1:])
+func run(args []string) error {
+	cfg, err := config.Load(args)
 	if err != nil {
 		return err
 	}
@@ -65,7 +83,7 @@ func run() error {
 	}
 	defer database.Close()
 
-	authSvc := auth.NewService(database)
+	authSvc := auth.NewService(database).WithLogger(log)
 	spaceSvc := space.NewService(database, cfg.SpacesDir())
 	idx := index.NewScanner(database, spaceSvc, log)
 	fileSvc := files.NewService(spaceSvc, idx, cfg.MaxUploadBytes)

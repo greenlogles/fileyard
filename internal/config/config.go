@@ -91,6 +91,16 @@ func Default() Config {
 // Load resolves configuration. Flags win over environment, environment wins over
 // defaults. Every flag has a DORMER_-prefixed environment equivalent.
 func Load(args []string) (Config, error) {
+	return LoadWith(args, nil)
+}
+
+// LoadWith is Load plus a hook to register extra flags on the same FlagSet.
+//
+// Subcommands use this so that `dormer backup --data /srv --out f.db` parses in
+// one pass. Giving a subcommand its own FlagSet does not work: Go's flag package
+// stops at the first flag it does not recognise, so --data would be rejected
+// before the shared loader ever saw it.
+func LoadWith(args []string, register func(*flag.FlagSet)) (Config, error) {
 	c := Default()
 
 	// Environment first so flags can override it.
@@ -131,6 +141,10 @@ func Load(args []string) (Config, error) {
 	fs.IntVar(&c.ThumbMaxPixels, "thumb-max-pixels", c.ThumbMaxPixels, "reject images above this pixel count")
 	fs.DurationVar(&c.TrashRetention, "trash-retention", c.TrashRetention, "how long trashed files survive")
 	fs.Int64Var(&c.MaxUploadBytes, "max-upload-bytes", c.MaxUploadBytes, "per-file upload cap, 0 for unlimited")
+
+	if register != nil {
+		register(fs)
+	}
 
 	if err := fs.Parse(args); err != nil {
 		return c, err

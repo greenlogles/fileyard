@@ -138,6 +138,74 @@ registry change; `rclone mount` is the better experience there. Folder shares
 that were granted to you do not appear over WebDAV — only spaces you are a
 member of — so use the web UI for those.
 
+## Backup
+
+Your files are plain files, so restic, borg, kopia, rclone, rsync, and
+`zfs send` all work on `/data` with no integration at all. Dormer does not try
+to reimplement any of that.
+
+The one thing an external tool **cannot** do correctly is copy a live SQLite
+database: with WAL enabled, `dormer.db` on disk is not self-contained, and
+copying it mid-write can produce a torn file that will not open. So take a
+snapshot first:
+
+```bash
+dormer backup --data /srv/files
+#  -> /srv/files/backup/dormer-20260815-093759.db
+
+# in Docker:
+docker compose exec dormer dormer backup --data /data
+```
+
+That runs `VACUUM INTO` against the live database, so **the server keeps
+serving** and the result is one compacted, self-contained file. Then back up the
+tree and the snapshot with whatever you already use:
+
+```bash
+restic backup /srv/files
+rsync -a --delete /srv/files/ backup-host:/srv/dormer/
+```
+
+If you would rather copy `/data` as-is, fold the write-ahead log in first so the
+directory is self-consistent:
+
+```bash
+dormer checkpoint --data /srv/files
+```
+
+On Postgres, `pg_dump` is already consistent against a running server and no
+checkpoint step is needed:
+
+```bash
+docker compose exec postgres pg_dump -U dormer --format=custom dormer > dormer.dump
+```
+
+`dormer backup-help` prints the exact commands for your install.
+
+**The file tree and the database are two halves of one backup.** Restoring one
+without the other leaves shares pointing at files that are not there, or files
+no account can reach. A rescan rebuilds the file index, but not users, spaces,
+grants, or links.
+
+## Moving between SQLite and Postgres
+
+```bash
+dormer export --data /srv/files --out dump.json
+dormer import --data /srv/files --db-driver postgres \
+  --db-dsn 'postgres://dormer:dormer@localhost:5432/dormer?sslmode=disable' \
+  --in dump.json
+```
+
+The dump carries users, spaces, memberships, grants, public links, invites, app
+tokens, trash, and notifications — everything that cannot be recovered from
+disk. The file index is deliberately excluded and rebuilt by the first scan.
+Password and token hashes move verbatim, so **everyone keeps their existing
+password** and every device token keeps working. Import refuses a database that
+already has users.
+
+The dump contains those hashes, so treat the file as being as sensitive as the
+database itself; `--out` writes it 0600.
+
 ## On-disk layout
 
 ```

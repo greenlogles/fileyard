@@ -79,6 +79,8 @@ internal/httpapi/    handlers and middleware
 internal/dav/        WebDAV: user-scoped FileSystem + Basic/token auth
 internal/notify/     in-app notifications, optional email copies
 internal/mail/       SMTP sender, disabled when unconfigured
+internal/maint/      backup snapshots, export/import for a backend migration
+internal/dbtest/     opens SQLite or Postgres for the shared test suite
 internal/webui/      embed shim for the built UI
 web/                 React + TypeScript + Vite
 ```

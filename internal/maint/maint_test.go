@@ -1,0 +1,179 @@
+package maint
+
+import (
+	"bytes"
+	"context"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/greenlogles/dormer/internal/db"
+	"github.com/greenlogles/dormer/internal/dbtest"
+)
+
+func seed(t *testing.T, d *db.DB) {
+	t.Helper()
+	ctx := context.Background()
+	exec := func(q string, args ...any) {
+		t.Helper()
+		if _, err := d.ExecContext(ctx, q, args...); err != nil {
+			t.Fatalf("seed: %v", err)
+		}
+	}
+	exec(`INSERT INTO users (id, email, email_lower, display_name, password_hash, is_admin, created_at, updated_at)
+	      VALUES (?, ?, ?, ?, ?, 1, ?, ?)`, "u1", "A@b.com", "a@b.com", "Alice", "$argon2id$fake", 1700000000000, 1700000000000)
+	exec(`INSERT INTO spaces (id, slug, name, owner_id, is_personal, created_at, updated_at)
+	      VALUES (?, ?, ?, ?, 1, ?, ?)`, "sp1", "alice", "Alice", "u1", 1700000000000, 1700000000000)
+	exec(`INSERT INTO space_members (space_id, user_id, role, created_at) VALUES (?, ?, ?, ?)`,
+		"sp1", "u1", "manager", 1700000000000)
+	exec(`INSERT INTO grants (id, space_id, path, user_id, role, created_by, created_at)
+	      VALUES (?, ?, ?, ?, ?, ?, ?)`, "g1", "sp1", "Docs", "u1", "viewer", "u1", 1700000000000)
+	exec(`INSERT INTO public_links (id, token_hash, space_id, path, mode, created_by, created_at)
+	      VALUES (?, ?, ?, ?, ?, ?, ?)`, "l1", "hash1", "sp1", "Docs/a.txt", "read", "u1", 1700000000000)
+	exec(`INSERT INTO app_tokens (id, user_id, name, token_hash, created_at)
+	      VALUES (?, ?, ?, ?, ?)`, "t1", "u1", "laptop", "hash2", 1700000000000)
+	// A file row, to prove the index is deliberately not carried.
+	exec(`INSERT INTO files (id, space_id, path, parent, name, name_lower, mtime, indexed_at)
+	      VALUES (?, ?, ?, '', ?, ?, 0, 0)`, "f1", "sp1", "Docs/a.txt", "a.txt", "a.txt")
+}
+
+func TestExportImportRoundTrip(t *testing.T) {
+	ctx := context.Background()
+	src := dbtest.Open(t)
+	seed(t, src)
+
+	var buf bytes.Buffer
+	dump, err := Export(ctx, src, &buf)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(dump.Users) != 1 || len(dump.Spaces) != 1 || len(dump.Grants) != 1 {
+		t.Fatalf("dump is missing rows: %+v", dump)
+	}
+
+	// The file index is rebuildable from disk and is by far the largest table,
+	// so carrying it would bloat a dump for no benefit.
+	if strings.Contains(buf.String(), `"files"`) {
+		t.Error("dump carries the file index, which should be rebuilt by a scan")
+	}
+
+	dst := dbtest.Open(t)
+	res, err := Import(ctx, dst, bytes.NewReader(buf.Bytes()))
+	if err != nil {
+		t.Fatalf("import: %v", err)
+	}
+	if res.Counts["users"] != 1 || res.Counts["grants"] != 1 {
+		t.Errorf("import counts wrong: %+v", res.Counts)
+	}
+
+	// Values must survive exactly. JSON has one number type, so an integer
+	// timestamp arriving as float64 and going back as a float would corrupt
+	// every date silently.
+	var (
+		email     string
+		isAdmin   int
+		createdAt int64
+	)
+	if err := dst.QueryRowContext(ctx,
+		`SELECT email, is_admin, created_at FROM users WHERE id = ?`, "u1").
+		Scan(&email, &isAdmin, &createdAt); err != nil {
+		t.Fatal(err)
+	}
+	if email != "A@b.com" {
+		t.Errorf("email = %q, want the original casing preserved", email)
+	}
+	if isAdmin != 1 {
+		t.Error("admin flag was lost")
+	}
+	if createdAt != 1700000000000 {
+		t.Errorf("created_at = %d, want 1700000000000 (integer precision lost?)", createdAt)
+	}
+
+	// Hashes must survive verbatim, or every password and token breaks.
+	var hash string
+	dst.QueryRowContext(ctx, `SELECT password_hash FROM users WHERE id = ?`, "u1").Scan(&hash)
+	if hash != "$argon2id$fake" {
+		t.Errorf("password hash = %q, want it byte-identical", hash)
+	}
+}
+
+// Importing over a populated install would need a conflict policy that does not
+// exist, so it must refuse rather than silently merge or overwrite.
+func TestImportRefusesPopulatedDatabase(t *testing.T) {
+	ctx := context.Background()
+	src := dbtest.Open(t)
+	seed(t, src)
+
+	var buf bytes.Buffer
+	if _, err := Export(ctx, src, &buf); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := Import(ctx, src, bytes.NewReader(buf.Bytes())); err == nil {
+		t.Fatal("import into a populated database succeeded")
+	} else if !strings.Contains(err.Error(), "empty install") {
+		t.Errorf("unhelpful refusal: %v", err)
+	}
+}
+
+func TestImportRejectsWrongVersion(t *testing.T) {
+	ctx := context.Background()
+	d := dbtest.Open(t)
+	bad := `{"version": 999, "users": []}`
+	if _, err := Import(ctx, d, strings.NewReader(bad)); err == nil {
+		t.Fatal("a future dump version was accepted")
+	}
+}
+
+func TestSnapshotSQLite(t *testing.T) {
+	if dbtest.IsPostgres() {
+		t.Skip("VACUUM INTO is sqlite-only; postgres uses pg_dump")
+	}
+	ctx := context.Background()
+	d := dbtest.Open(t)
+	seed(t, d)
+
+	out := filepath.Join(t.TempDir(), "snap.db")
+	res, err := SnapshotSQLite(ctx, d, out)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Bytes == 0 {
+		t.Error("snapshot is empty")
+	}
+
+	// The snapshot must be a complete database on its own, with no WAL sidecar
+	// -- that is the entire reason this command exists.
+	snap, err := db.Open(ctx, "sqlite", out)
+	if err != nil {
+		t.Fatalf("snapshot does not open as a database: %v", err)
+	}
+	defer snap.Close()
+	var n int
+	if err := snap.QueryRowContext(ctx, `SELECT count(*) FROM users`).Scan(&n); err != nil {
+		t.Fatal(err)
+	}
+	if n != 1 {
+		t.Errorf("snapshot has %d users, want 1", n)
+	}
+
+	// Refusing to overwrite protects an existing backup from a repeated run.
+	if _, err := SnapshotSQLite(ctx, d, out); err == nil {
+		t.Error("snapshot overwrote an existing file")
+	}
+}
+
+func TestBackupAdviceMatchesBackend(t *testing.T) {
+	d := dbtest.Open(t)
+	advice := BackupAdvice(d, "/data", "dsn")
+	if advice == "" {
+		t.Fatal("no advice produced")
+	}
+	if dbtest.IsPostgres() {
+		if !strings.Contains(advice, "pg_dump") {
+			t.Error("postgres advice does not mention pg_dump")
+		}
+	} else if !strings.Contains(advice, "dormer backup") {
+		t.Error("sqlite advice does not mention the snapshot command")
+	}
+}
