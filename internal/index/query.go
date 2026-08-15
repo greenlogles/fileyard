@@ -6,10 +6,12 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"unicode"
 
 	"github.com/greenlogles/dormer/internal/auth"
 	"github.com/greenlogles/dormer/internal/db"
 	"github.com/greenlogles/dormer/internal/vfs"
+	"golang.org/x/text/unicode/norm"
 )
 
 var ErrNotFound = errors.New("file not found in index")
@@ -47,6 +49,32 @@ func (s *Scanner) List(ctx context.Context, spaceID, dir string) ([]Entry, error
 	return scanEntries(rows)
 }
 
+// FoldSearchText produces the accent-folded, lowercased text the Postgres
+// trigram index searches.
+//
+// Folding in Go rather than with Postgres's unaccent extension is deliberate:
+// CREATE EXTENSION needs privileges a managed or locked-down server may not
+// grant, and this keeps behaviour identical to SQLite's FTS5 tokenizer, which
+// already strips diacritics (remove_diacritics 2).
+func FoldSearchText(name, path string) string {
+	return foldAccents(strings.ToLower(name + " " + path))
+}
+
+// foldAccents decomposes to NFD and drops combining marks, so "café" and "cafe"
+// compare equal.
+func foldAccents(s string) string {
+	decomposed := norm.NFD.String(s)
+	var b strings.Builder
+	b.Grow(len(decomposed))
+	for _, r := range decomposed {
+		if unicode.Is(unicode.Mn, r) { // Mn = nonspacing combining mark
+			continue
+		}
+		b.WriteRune(r)
+	}
+	return b.String()
+}
+
 // Search finds files by name and path across the given spaces.
 //
 // Restricted to spaces the caller can already see: the space list is computed
@@ -62,31 +90,70 @@ func (s *Scanner) Search(ctx context.Context, spaceIDs []string, query string, l
 		limit = 200
 	}
 
-	match := toFTSQuery(query)
-	if match == "" {
-		return nil, nil
-	}
-
 	placeholders := strings.TrimSuffix(strings.Repeat("?,", len(spaceIDs)), ",")
-	args := make([]any, 0, len(spaceIDs)+2)
-	args = append(args, match)
-	for _, id := range spaceIDs {
-		args = append(args, id)
-	}
-	args = append(args, limit)
 
-	// bm25 ranks name matches above path matches: someone searching "invoice"
-	// wants the file called invoice, not everything inside a folder named
-	// Invoices.
-	rows, err := s.db.QueryContext(ctx, `
-		SELECT f.id, f.space_id, f.path, f.parent, f.name, f.ext, f.size, f.mtime, f.is_dir, f.etag, sp.name
-		FROM files_fts
-		JOIN files f ON f.rowid = files_fts.rowid
-		JOIN spaces sp ON sp.id = f.space_id
-		WHERE files_fts MATCH ?
-		  AND f.space_id IN (`+placeholders+`)
-		ORDER BY bm25(files_fts, 10.0, 1.0)
-		LIMIT ?`, args...)
+	var (
+		sqlText string
+		args    []any
+	)
+	if s.db.IsPostgres() {
+		// Trigram index over the folded text. An unanchored ILIKE would be a
+		// sequential scan without gin_trgm_ops; with it, this is the closest
+		// practical equivalent to FTS5 for filename search.
+		//
+		// Ranking puts name matches first, mirroring the bm25 weighting on the
+		// SQLite side: someone searching "invoice" wants the file called
+		// invoice, not everything inside a folder named Invoices.
+		terms := searchTerms(query)
+		if len(terms) == 0 {
+			return nil, nil
+		}
+		var where strings.Builder
+		args = make([]any, 0, len(spaceIDs)+len(terms)+2)
+		for _, id := range spaceIDs {
+			args = append(args, id)
+		}
+		for _, t := range terms {
+			where.WriteString(" AND f.search_text LIKE ?")
+			args = append(args, "%"+t+"%")
+		}
+		// Rank rows whose *name* contains the first term above those matching
+		// only on path.
+		args = append(args, "%"+terms[0]+"%")
+		args = append(args, limit)
+
+		sqlText = `
+			SELECT f.id, f.space_id, f.path, f.parent, f.name, f.ext, f.size, f.mtime, f.is_dir, f.etag, sp.name
+			FROM files f
+			JOIN spaces sp ON sp.id = f.space_id
+			WHERE f.space_id IN (` + placeholders + `)` + where.String() + `
+			ORDER BY (CASE WHEN lower(f.name) LIKE ? THEN 0 ELSE 1 END), f.name_lower
+			LIMIT ?`
+	} else {
+		match := toFTSQuery(query)
+		if match == "" {
+			return nil, nil
+		}
+		args = make([]any, 0, len(spaceIDs)+2)
+		args = append(args, match)
+		for _, id := range spaceIDs {
+			args = append(args, id)
+		}
+		args = append(args, limit)
+
+		// bm25 ranks name matches above path matches.
+		sqlText = `
+			SELECT f.id, f.space_id, f.path, f.parent, f.name, f.ext, f.size, f.mtime, f.is_dir, f.etag, sp.name
+			FROM files_fts
+			JOIN files f ON f.rowid = files_fts.rowid
+			JOIN spaces sp ON sp.id = f.space_id
+			WHERE files_fts MATCH ?
+			  AND f.space_id IN (` + placeholders + `)
+			ORDER BY bm25(files_fts, 10.0, 1.0)
+			LIMIT ?`
+	}
+
+	rows, err := s.db.QueryContext(ctx, sqlText, args...)
 	if err != nil {
 		return nil, fmt.Errorf("search: %w", err)
 	}
@@ -108,6 +175,22 @@ func (s *Scanner) Search(ctx context.Context, spaceIDs []string, query string, l
 		out = append(out, h)
 	}
 	return out, rows.Err()
+}
+
+// searchTerms splits user input into folded terms for the Postgres path. Every
+// term must match, which mirrors FTS5's implicit AND between bare terms.
+func searchTerms(q string) []string {
+	fields := strings.Fields(foldAccents(strings.ToLower(q)))
+	out := make([]string, 0, len(fields))
+	for _, f := range fields {
+		// LIKE wildcards in user input would otherwise widen the search
+		// silently: a query of "%" would match everything.
+		f = strings.NewReplacer(`\`, `\\`, "%", "", "_", "").Replace(f)
+		if f != "" {
+			out = append(out, f)
+		}
+	}
+	return out
 }
 
 // toFTSQuery turns user input into an FTS5 MATCH expression.
@@ -145,7 +228,7 @@ func (s *Scanner) Upsert(ctx context.Context, e Entry) error {
 	if e.ID == "" {
 		e.ID = auth.NewID()
 	}
-	return s.db.Tx(ctx, func(tx *sql.Tx) error {
+	return s.db.Tx(ctx, func(tx *db.Tx) error {
 		return insertEntries(ctx, tx, []Entry{e})
 	})
 }

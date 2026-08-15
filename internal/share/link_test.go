@@ -3,22 +3,18 @@ package share
 import (
 	"context"
 	"errors"
-	"path/filepath"
 	"sync"
 	"testing"
 	"time"
 
 	"github.com/greenlogles/dormer/internal/db"
+	"github.com/greenlogles/dormer/internal/dbtest"
 )
 
 func newTestService(t *testing.T) *Service {
 	t.Helper()
 	ctx := context.Background()
-	d, err := db.Open(ctx, "sqlite", filepath.Join(t.TempDir(), "share.db"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { d.Close() })
+	d := dbtest.Open(t)
 
 	// Minimal rows to satisfy the foreign keys.
 	if _, err := d.ExecContext(ctx, `

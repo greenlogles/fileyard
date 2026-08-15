@@ -1,7 +1,8 @@
 # Dormer
 
 A fast, self-hosted file server for homelabs. One Go binary, an embedded web UI,
-SQLite by default — no PHP, no Redis, no separate worker process.
+SQLite by default (Postgres optional) — no PHP, no Redis, no separate worker
+process.
 
 Your files are stored as **plain files in a mirrored directory tree**. If Dormer
 disappears tomorrow, `/data` is still an ordinary folder you can open with `ls`,
@@ -69,7 +70,6 @@ Stated plainly so nothing here is a surprise:
 
 | Not built | Notes |
 |---|---|
-| **Postgres** | The compose profile exists but the server refuses the driver — only SQLite has migrations. |
 | **Live file watching** | `--watch` is accepted but nothing watches. Startup scan and manual rescan only. |
 | **Email invites** | Notification emails work when SMTP is set. Invites are still links you copy and send yourself. |
 | **HEIC / camera RAW thumbnails** | Needs libvips or ffmpeg, which would end the static single binary. **iPhone photos will not get thumbnails.** |
@@ -100,6 +100,27 @@ Every flag has a `DORMER_`-prefixed environment variable.
 Behind a reverse proxy, set `--base-url` so share links are correct, and do not
 impose a request timeout on `/api/spaces/*/zip` or file downloads — they are
 legitimately long-lived.
+
+## Choosing a database
+
+SQLite is the default and is genuinely the better choice for a single-node
+homelab: no extra process, no tuning, and the whole database is one file you can
+copy. Postgres is supported for people who already run one.
+
+```bash
+DORMER_DB_DRIVER=postgres \
+DORMER_DB_DSN='postgres://dormer:dormer@localhost:5432/dormer?sslmode=disable' \
+  dormer --data /srv/files
+```
+
+Both backends run the same test suite, so the schemas do not drift. The
+connection pool is deliberately small (4–16) — a homelab box runs many things,
+and each Postgres connection costs a backend process.
+
+Search differs slightly under the hood: SQLite uses FTS5, Postgres uses a
+trigram index over an accent-folded column. Folding happens in Go, so no
+`unaccent` extension is needed; `pg_trgm` is created by the migration and ships
+with the standard contrib set.
 
 ## Mounting over WebDAV
 

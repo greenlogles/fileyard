@@ -7,7 +7,6 @@ package index
 
 import (
 	"context"
-	"database/sql"
 	"fmt"
 	"log/slog"
 	"path"
@@ -175,7 +174,7 @@ func (s *Scanner) ScanSpace(ctx context.Context, spaceID string) (*ScanResult, e
 
 	// One transaction for the whole reconcile: a partial apply would leave the
 	// index describing a tree that never existed.
-	err = s.db.Tx(ctx, func(tx *sql.Tx) error {
+	err = s.db.Tx(ctx, func(tx *db.Tx) error {
 		if err := insertEntries(ctx, tx, toInsert); err != nil {
 			return err
 		}
@@ -219,16 +218,16 @@ func (s *Scanner) loadIndex(ctx context.Context, spaceID string) (map[string]Ent
 	return out, rows.Err()
 }
 
-func insertEntries(ctx context.Context, tx *sql.Tx, entries []Entry) error {
+func insertEntries(ctx context.Context, tx *db.Tx, entries []Entry) error {
 	if len(entries) == 0 {
 		return nil
 	}
 	stmt, err := tx.PrepareContext(ctx, `
-		INSERT INTO files (id, space_id, path, parent, name, name_lower, ext, size, mtime, is_dir, etag, indexed_at)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+		INSERT INTO files (id, space_id, path, parent, name, name_lower, ext, size, mtime, is_dir, etag, indexed_at, search_text)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT (space_id, path) DO UPDATE SET
 			size = excluded.size, mtime = excluded.mtime, etag = excluded.etag,
-			indexed_at = excluded.indexed_at`)
+			indexed_at = excluded.indexed_at, search_text = excluded.search_text`)
 	if err != nil {
 		return fmt.Errorf("prepare insert: %w", err)
 	}
@@ -238,14 +237,14 @@ func insertEntries(ctx context.Context, tx *sql.Tx, entries []Entry) error {
 	for _, e := range entries {
 		if _, err := stmt.ExecContext(ctx, e.ID, e.SpaceID, e.Path, e.Parent, e.Name,
 			strings.ToLower(e.Name), e.Ext, e.Size, e.ModTime.UnixMilli(),
-			boolInt(e.IsDir), e.ETag, now); err != nil {
+			boolInt(e.IsDir), e.ETag, now, FoldSearchText(e.Name, e.Path)); err != nil {
 			return fmt.Errorf("insert %q: %w", e.Path, err)
 		}
 	}
 	return nil
 }
 
-func updateEntries(ctx context.Context, tx *sql.Tx, entries []Entry) error {
+func updateEntries(ctx context.Context, tx *db.Tx, entries []Entry) error {
 	if len(entries) == 0 {
 		return nil
 	}
@@ -265,7 +264,7 @@ func updateEntries(ctx context.Context, tx *sql.Tx, entries []Entry) error {
 	return nil
 }
 
-func deleteEntries(ctx context.Context, tx *sql.Tx, ids []string) error {
+func deleteEntries(ctx context.Context, tx *db.Tx, ids []string) error {
 	if len(ids) == 0 {
 		return nil
 	}

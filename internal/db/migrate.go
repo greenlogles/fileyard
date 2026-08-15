@@ -2,7 +2,6 @@ package db
 
 import (
 	"context"
-	"database/sql"
 	"embed"
 	"fmt"
 	"io/fs"
@@ -26,11 +25,18 @@ type migration struct {
 // Migrations are append-only and never edited once committed, so the version
 // number alone determines what has run.
 func (d *DB) Migrate(ctx context.Context) error {
+	// INTEGER is 32-bit in Postgres, and timestamps here are Unix milliseconds,
+	// which passed 2^31 in 1970+24 days. SQLite's INTEGER is 64-bit so it never
+	// noticed; Postgres rejects the insert outright.
+	appliedAtType := "INTEGER"
+	if d.driver == Postgres {
+		appliedAtType = "BIGINT"
+	}
 	if _, err := d.ExecContext(ctx, `
 		CREATE TABLE IF NOT EXISTS schema_migrations (
 			version    INTEGER PRIMARY KEY,
 			name       TEXT NOT NULL,
-			applied_at INTEGER NOT NULL
+			applied_at `+appliedAtType+` NOT NULL
 		)`); err != nil {
 		return fmt.Errorf("create schema_migrations: %w", err)
 	}
@@ -51,7 +57,7 @@ func (d *DB) Migrate(ctx context.Context) error {
 		}
 		// Each migration is its own transaction: a failure leaves the database
 		// at the last good version rather than half-migrated.
-		err := d.Tx(ctx, func(tx *sql.Tx) error {
+		err := d.Tx(ctx, func(tx *Tx) error {
 			for _, stmt := range splitStatements(m.sql) {
 				if _, err := tx.ExecContext(ctx, stmt); err != nil {
 					return fmt.Errorf("statement %q: %w", firstLine(stmt), err)

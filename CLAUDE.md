@@ -83,6 +83,35 @@ internal/webui/      embed shim for the built UI
 web/                 React + TypeScript + Vite
 ```
 
+## Two database backends
+
+Queries are written **once**, in SQLite's `?` placeholder style. `internal/db`
+rewrites them to `$N` for Postgres, so never write dialect-specific placeholders
+and never reach past `*db.DB` / `*db.Tx` to the embedded `*sql.DB`, which would
+bypass the rewrite.
+
+Every schema change needs a migration in **both** `migrations/sqlite/` and
+`migrations/postgres/`, with the same table and column names. Timestamps are
+BIGINT milliseconds and booleans are 0/1 integers on both, so the same Go
+scanning code works either way.
+
+Run the suite against Postgres before claiming a schema change works:
+
+```bash
+docker run -d --name pg -e POSTGRES_PASSWORD=dormer -e POSTGRES_USER=dormer \
+  -e POSTGRES_DB=dormer -p 55432:5432 postgres:17-alpine
+DORMER_TEST_POSTGRES_DSN='postgres://dormer:dormer@127.0.0.1:55432/dormer?sslmode=disable' \
+  go test ./...
+```
+
+Dialect traps already hit once each, so they are worth knowing:
+
+- `INTEGER` is 32-bit in Postgres. A Unix-millisecond timestamp overflows it;
+  use `BIGINT`.
+- `ON CONFLICT DO UPDATE SET x = x + 1` is ambiguous in Postgres. Qualify it:
+  `SET x = tablename.x + 1`. SQLite accepts either, so this fails only on
+  Postgres — and silently, if the caller swallows the error.
+
 ## Conventions
 
 - Errors wrap with `%w` and context: `fmt.Errorf("scan %s: %w", path, err)`
@@ -124,7 +153,6 @@ web/                 React + TypeScript + Vite
 
 These are real and currently unfinished. Do not describe them as working.
 
-- **Postgres**: `db.Open` rejects it explicitly. Only SQLite has migrations.
 - **fsnotify watcher**: `--watch` is accepted and documented but nothing watches
   yet. Reconciliation happens at startup and on an explicit rescan.
 - **SMTP**: config fields exist and are unused. Invites are copy-paste links.

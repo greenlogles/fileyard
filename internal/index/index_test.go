@@ -9,7 +9,7 @@ import (
 	"testing"
 
 	"github.com/greenlogles/dormer/internal/auth"
-	"github.com/greenlogles/dormer/internal/db"
+	"github.com/greenlogles/dormer/internal/dbtest"
 	"github.com/greenlogles/dormer/internal/space"
 	"github.com/greenlogles/dormer/internal/storage"
 )
@@ -26,11 +26,7 @@ func newFixture(t *testing.T) *fixture {
 	ctx := context.Background()
 	dir := t.TempDir()
 
-	d, err := db.Open(ctx, "sqlite", filepath.Join(dir, "test.db"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { d.Close() })
+	d := dbtest.Open(t)
 
 	as := auth.NewService(d)
 	user, err := as.CreateUser(ctx, "alice@example.com", "password123", "Alice", false)

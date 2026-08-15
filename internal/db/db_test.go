@@ -192,7 +192,7 @@ func TestTxRollsBack(t *testing.T) {
 	seedSpace(t, d)
 
 	wantErr := sql.ErrNoRows
-	err := d.Tx(ctx, func(tx *sql.Tx) error {
+	err := d.Tx(ctx, func(tx *Tx) error {
 		if _, err := tx.ExecContext(ctx, `UPDATE spaces SET name = 'changed' WHERE id = 'sp1'`); err != nil {
 			return err
 		}
@@ -258,15 +258,43 @@ func seedSpace(t *testing.T, d *DB) {
 	}
 }
 
-func TestPostgresIsRejectedClearly(t *testing.T) {
-	// The compose file advertises a postgres profile but no postgres migrations
-	// exist. Failing at Open with an explicit message beats connecting fine and
-	// then erroring on every query with "no such table".
-	_, err := Open(context.Background(), "postgres", "postgres://x/y")
+func TestUnknownDriverIsRejected(t *testing.T) {
+	_, err := Open(context.Background(), "mysql", "whatever")
 	if err == nil {
-		t.Fatal("postgres Open succeeded, but no postgres migrations exist")
+		t.Fatal("an unknown driver was accepted")
 	}
-	if !contains(err.Error(), "not implemented") {
-		t.Errorf("error should say postgres is unimplemented, got: %v", err)
+	if !contains(err.Error(), "unknown database driver") {
+		t.Errorf("unhelpful error for an unknown driver: %v", err)
+	}
+}
+
+// Every query is written with SQLite's ? placeholders and rewritten for
+// Postgres. A mistake here shifts every argument by one and is not something a
+// type checker can catch.
+func TestRebind(t *testing.T) {
+	tests := []struct{ in, want string }{
+		{"SELECT 1", "SELECT 1"},
+		{"SELECT * FROM t WHERE a = ?", "SELECT * FROM t WHERE a = $1"},
+		{"INSERT INTO t VALUES (?, ?, ?)", "INSERT INTO t VALUES ($1, $2, $3)"},
+		{"WHERE a = ? AND b IN (?,?,?)", "WHERE a = $1 AND b IN ($2,$3,$4)"},
+		// A ? inside a string literal is data, not a placeholder. Rewriting it
+		// would corrupt the literal and renumber everything after it.
+		{"WHERE name = 'why?' AND a = ?", "WHERE name = 'why?' AND a = $1"},
+		{`WHERE p LIKE ? ESCAPE '\'`, `WHERE p LIKE $1 ESCAPE '\'`},
+		// A doubled quote escapes a quote and keeps the literal open.
+		{"WHERE a = 'it''s ? here' AND b = ?", "WHERE a = 'it''s ? here' AND b = $1"},
+		{`WHERE "odd?col" = ?`, `WHERE "odd?col" = $1`},
+	}
+	for _, tt := range tests {
+		if got := rebind(tt.in); got != tt.want {
+			t.Errorf("rebind(%q)\n got %q\nwant %q", tt.in, got, tt.want)
+		}
+	}
+
+	// The cache must return the same answer, not a doubly-rewritten one.
+	q := "SELECT ? , ?"
+	first := rebind(q)
+	if second := rebind(q); second != first {
+		t.Errorf("cached rebind diverged: %q then %q", first, second)
 	}
 }

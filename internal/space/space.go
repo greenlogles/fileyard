@@ -140,7 +140,7 @@ func (s *Service) Create(ctx context.Context, name, ownerID string, isPersonal b
 		return nil, fmt.Errorf("create space directory: %w", err)
 	}
 
-	err = s.db.Tx(ctx, func(tx *sql.Tx) error {
+	err = s.db.Tx(ctx, func(tx *db.Tx) error {
 		if _, err := tx.ExecContext(ctx, `
 			INSERT INTO spaces (id, slug, name, owner_id, is_personal, created_at, updated_at)
 			VALUES (?, ?, ?, ?, ?, ?, ?)`,

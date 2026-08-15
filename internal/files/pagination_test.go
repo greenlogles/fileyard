@@ -9,7 +9,7 @@ import (
 	"testing"
 
 	"github.com/greenlogles/dormer/internal/auth"
-	"github.com/greenlogles/dormer/internal/db"
+	"github.com/greenlogles/dormer/internal/dbtest"
 	"github.com/greenlogles/dormer/internal/index"
 	"github.com/greenlogles/dormer/internal/space"
 )
@@ -19,11 +19,7 @@ func newPageFixture(t *testing.T) (*Service, string) {
 	ctx := context.Background()
 	dir := t.TempDir()
 
-	d, err := db.Open(ctx, "sqlite", filepath.Join(dir, "t.db"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { d.Close() })
+	d := dbtest.Open(t)
 
 	as := auth.NewService(d)
 	u, err := as.CreateUser(ctx, "a@example.com", "password123", "A", false)

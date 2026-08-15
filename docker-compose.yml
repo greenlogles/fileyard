@@ -15,10 +15,12 @@ services:
     environment:
       DORMER_DATA: /data
       DORMER_ADDR: ":8080"
-      # SQLite by default. For Postgres, set:
-      #   DORMER_DB_DRIVER: postgres
-      #   DORMER_DB_DSN: postgres://dormer:dormer@postgres:5432/dormer?sslmode=disable
+      # SQLite by default. For Postgres:
+      #   docker compose --profile postgres up
+      #   DORMER_DB_DRIVER=postgres \
+      #   DORMER_DB_DSN=postgres://dormer:dormer@postgres:5432/dormer?sslmode=disable
       DORMER_DB_DRIVER: ${DORMER_DB_DRIVER:-sqlite}
+      DORMER_DB_DSN: ${DORMER_DB_DSN:-}
       DORMER_LOG_LEVEL: ${DORMER_LOG_LEVEL:-info}
       # bootstrap the first admin on an empty database
       DORMER_ADMIN_EMAIL: ${DORMER_ADMIN_EMAIL:-}
@@ -34,7 +36,10 @@ services:
     volumes:
       - go-mod-cache:/go/pkg/mod
 
-  # optional Postgres backend: docker compose --profile postgres up
+  # Optional Postgres backend. SQLite remains the default and is the right
+  # choice for a single-node homelab; Postgres is here for people who already
+  # run one and would rather have everything in it.
+  #   docker compose --profile postgres up
   postgres:
     image: postgres:17-alpine
     profiles: ["postgres"]

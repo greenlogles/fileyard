@@ -3,21 +3,16 @@ package auth
 import (
 	"context"
 	"errors"
-	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
 
-	"github.com/greenlogles/dormer/internal/db"
+	"github.com/greenlogles/dormer/internal/dbtest"
 )
 
 func newTestService(t *testing.T) *Service {
 	t.Helper()
-	d, err := db.Open(context.Background(), "sqlite", filepath.Join(t.TempDir(), "auth.db"))
-	if err != nil {
-		t.Fatalf("open db: %v", err)
-	}
-	t.Cleanup(func() { d.Close() })
+	d := dbtest.Open(t)
 	s := NewService(d)
 	// Tests run the KDF many times; the production cost would make this suite
 	// take minutes without changing what is being verified.

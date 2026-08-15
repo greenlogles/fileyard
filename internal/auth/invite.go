@@ -148,7 +148,7 @@ func (s *Service) AcceptInvite(ctx context.Context, token, email, password, disp
 		CreatedAt:   db.ToTime(now),
 	}
 
-	err = s.db.Tx(ctx, func(tx *sql.Tx) error {
+	err = s.db.Tx(ctx, func(tx *db.Tx) error {
 		// The user must exist before the invite can point at it: accepted_by is
 		// a foreign key into users.
 		_, err := tx.ExecContext(ctx, `

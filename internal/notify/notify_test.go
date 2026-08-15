@@ -4,12 +4,12 @@ import (
 	"context"
 	"io"
 	"log/slog"
-	"path/filepath"
 	"sync"
 	"testing"
 	"time"
 
 	"github.com/greenlogles/dormer/internal/db"
+	"github.com/greenlogles/dormer/internal/dbtest"
 )
 
 type fakeMailer struct {
@@ -35,11 +35,7 @@ func (f *fakeMailer) count() int {
 func newTest(t *testing.T, mailer Mailer) (*Service, *db.DB) {
 	t.Helper()
 	ctx := context.Background()
-	d, err := db.Open(ctx, "sqlite", filepath.Join(t.TempDir(), "n.db"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { d.Close() })
+	d := dbtest.Open(t)
 
 	for _, id := range []string{"u1", "u2"} {
 		if _, err := d.ExecContext(ctx, `
