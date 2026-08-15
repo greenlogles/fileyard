@@ -53,7 +53,18 @@ RUN mkdir -p internal/webui/dist && touch internal/webui/dist/index.html
 CMD ["go", "test", "./...", "-count=1"]
 
 
-# ---- stage 4: runtime ------------------------------------------------------
+# ---- stage 4: binary export target ----------------------------------------
+# Extracts just the binary, without a container around it:
+#   docker buildx build --target export -o type=local,dest=./dist .
+#
+# Deliberately NOT the final stage: `docker build .` with no --target builds the
+# LAST stage, and a scratch image with no entrypoint fails at `docker run` with
+# a bare "no command specified". The runnable image must come last.
+FROM scratch AS export
+COPY --from=go-builder /out/dormer /dormer
+
+
+# ---- stage 5: runtime (default target) -------------------------------------
 FROM alpine:3.21 AS runtime
 
 RUN apk add --no-cache ca-certificates tzdata wget && \
@@ -74,10 +85,3 @@ HEALTHCHECK --interval=30s --timeout=3s --start-period=5s --retries=3 \
     CMD wget -qO- http://127.0.0.1:8080/healthz || exit 1
 
 ENTRYPOINT ["/usr/local/bin/dormer"]
-
-
-# ---- stage 5: binary export target ----------------------------------------
-# Cross-compiled binaries for release, without a container around them:
-#   docker buildx build --target export -o type=local,dest=./dist .
-FROM scratch AS export
-COPY --from=go-builder /out/dormer /dormer
