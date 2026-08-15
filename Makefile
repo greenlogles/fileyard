@@ -10,6 +10,9 @@ help:
 
 web: ## build the React UI into the embed directory
 	cd web && npm install && npm run build
+	# The Go binary embeds internal/webui/dist; vite writes web/dist.
+	rm -rf internal/webui/dist
+	cp -r web/dist internal/webui/dist
 
 build: web ## build the local binary with the UI embedded
 	CGO_ENABLED=0 go build -trimpath -ldflags="$(LDFLAGS)" -o bin/dormer ./cmd/dormer

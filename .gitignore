@@ -22,3 +22,5 @@ internal/webui/dist/
 .idea/
 .vscode/
 *.swp
+
+# vite build output is copied into internal/webui/dist at build time

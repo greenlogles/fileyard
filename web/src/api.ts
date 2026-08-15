@@ -1,0 +1,391 @@
+// Typed client for the Dormer API.
+//
+// The CSRF token is held in module scope and attached to every unsafe request.
+// It is deliberately not persisted: it lives as long as the tab, and a reload
+// re-fetches it from /api/me alongside the session check.
+
+export type Role = "viewer" | "editor" | "manager";
+
+export interface User {
+  id: string;
+  email: string;
+  displayName: string;
+  isAdmin: boolean;
+  disabled?: boolean;
+}
+
+export interface Space {
+  id: string;
+  slug: string;
+  name: string;
+  ownerId: string;
+  isPersonal: boolean;
+  createdAt: string;
+  scannedAt?: string;
+  role?: Role;
+}
+
+export interface Entry {
+  path: string;
+  name: string;
+  size: number;
+  modTime: string;
+  isDir: boolean;
+  etag: string;
+  ext?: string;
+  mimeType?: string;
+  preview?: "image" | "video" | "audio" | "pdf" | "text" | "";
+  warning?: string;
+}
+
+export interface TrashItem {
+  id: string;
+  spaceId: string;
+  origPath: string;
+  name: string;
+  size: number;
+  isDir: boolean;
+  deletedAt: string;
+  purgeAt: string;
+}
+
+export interface Grant {
+  id: string;
+  spaceId: string;
+  spaceName: string;
+  path: string;
+  userId: string;
+  role: Role;
+  createdAt: string;
+}
+
+export interface Member {
+  userId: string;
+  email: string;
+  displayName: string;
+  role: Role;
+  isOwner: boolean;
+}
+
+export interface ShareLink {
+  id: string;
+  spaceId: string;
+  path: string;
+  mode: "read" | "drop";
+  hasPassword: boolean;
+  expiresAt?: string;
+  maxDownloads?: number;
+  downloadCount: number;
+  createdAt: string;
+  revokedAt?: string;
+}
+
+export interface SearchHit extends Entry {
+  spaceId: string;
+  spaceName: string;
+}
+
+export interface Invite {
+  ID: string;
+  Email: string;
+  IsAdmin: boolean;
+  CreatedAt: string;
+  ExpiresAt: string;
+  AcceptedAt?: string;
+}
+
+let csrfToken = "";
+
+export function setCSRF(token: string) {
+  csrfToken = token;
+}
+
+export class ApiError extends Error {
+  constructor(
+    public status: number,
+    message: string,
+    public body?: any,
+  ) {
+    super(message);
+  }
+}
+
+async function request<T>(method: string, url: string, body?: unknown, extraHeaders?: Record<string, string>): Promise<T> {
+  const headers: Record<string, string> = { ...extraHeaders };
+  if (body !== undefined && !(body instanceof Blob) && !(body instanceof ArrayBuffer)) {
+    headers["Content-Type"] = "application/json";
+  }
+  if (method !== "GET" && method !== "HEAD") {
+    headers["X-CSRF-Token"] = csrfToken;
+  }
+
+  const res = await fetch(url, {
+    method,
+    headers,
+    credentials: "same-origin",
+    body:
+      body === undefined
+        ? undefined
+        : body instanceof Blob || body instanceof ArrayBuffer
+          ? (body as BodyInit)
+          : JSON.stringify(body),
+  });
+
+  if (res.status === 204) return undefined as T;
+
+  const text = await res.text();
+  let parsed: any = undefined;
+  if (text) {
+    try {
+      parsed = JSON.parse(text);
+    } catch {
+      parsed = text;
+    }
+  }
+
+  if (!res.ok) {
+    throw new ApiError(res.status, parsed?.error ?? res.statusText, parsed);
+  }
+  return parsed as T;
+}
+
+export const api = {
+  // --- auth
+  setupStatus: () => request<{ needsSetup: boolean; appName: string }>("GET", "/api/auth/setup"),
+  setup: (email: string, password: string, displayName: string) =>
+    request<{ user: User; csrfToken: string }>("POST", "/api/auth/setup", { email, password, displayName }),
+  login: (email: string, password: string) =>
+    request<{ user: User; csrfToken: string }>("POST", "/api/auth/login", { email, password }),
+  logout: () => request<void>("POST", "/api/auth/logout"),
+  me: () => request<{ user: User; csrfToken: string }>("GET", "/api/me"),
+  changePassword: (current: string, next: string) =>
+    request<void>("POST", "/api/me/password", { current, new: next }),
+  lookupInvite: (token: string) =>
+    request<{ email: string; isAdmin: boolean; expiresAt: string }>("GET", `/api/auth/invite/${token}`),
+  acceptInvite: (token: string, email: string, password: string, displayName: string) =>
+    request<{ user: User; csrfToken: string }>("POST", `/api/auth/invite/${token}`, {
+      email,
+      password,
+      displayName,
+    }),
+
+  // --- spaces
+  listSpaces: () => request<{ spaces: Space[] }>("GET", "/api/spaces"),
+  createSpace: (name: string) => request<Space>("POST", "/api/spaces", { name }),
+  renameSpace: (id: string, name: string) => request<Space>("PATCH", `/api/spaces/${id}`, { name }),
+  deleteSpace: (id: string) => request<{ note: string }>("DELETE", `/api/spaces/${id}`),
+  scanSpace: (id: string) =>
+    request<{ added: number; updated: number; removed: number }>("POST", `/api/spaces/${id}/scan`),
+  listMembers: (id: string) => request<{ members: Member[] }>("GET", `/api/spaces/${id}/members`),
+  addMember: (id: string, email: string, role: Role) =>
+    request<void>("POST", `/api/spaces/${id}/members`, { email, role }),
+  removeMember: (id: string, userId: string) =>
+    request<void>("DELETE", `/api/spaces/${id}/members/${userId}`),
+
+  // --- files
+  list: (spaceId: string, path: string) =>
+    request<{ path: string; entries: Entry[] }>("GET", `/api/spaces/${spaceId}/files?path=${encodeURIComponent(path)}`),
+  mkdir: (spaceId: string, path: string) =>
+    request<Entry>("POST", `/api/spaces/${spaceId}/folder?path=${encodeURIComponent(path)}`),
+  move: (spaceId: string, from: string, to: string) =>
+    request<Entry>("POST", `/api/spaces/${spaceId}/move`, { from, to }),
+  copy: (spaceId: string, from: string, to: string) =>
+    request<Entry>("POST", `/api/spaces/${spaceId}/copy`, { from, to }),
+  remove: (spaceId: string, path: string) =>
+    request<TrashItem>("DELETE", `/api/spaces/${spaceId}/file?path=${encodeURIComponent(path)}`),
+
+  downloadURL: (spaceId: string, path: string, inline = false) =>
+    `/api/spaces/${spaceId}/file?path=${encodeURIComponent(path)}${inline ? "&inline=1" : ""}`,
+  thumbURL: (spaceId: string, path: string, size: "small" | "large" = "small") =>
+    `/api/spaces/${spaceId}/thumb?path=${encodeURIComponent(path)}&size=${size}`,
+
+  // --- trash
+  listTrash: (spaceId: string) => request<{ items: TrashItem[] }>("GET", `/api/spaces/${spaceId}/trash`),
+  restore: (spaceId: string, itemId: string) =>
+    request<Entry>("POST", `/api/spaces/${spaceId}/trash/${itemId}/restore`),
+  purgeTrashItem: (spaceId: string, itemId: string) =>
+    request<void>("DELETE", `/api/spaces/${spaceId}/trash/${itemId}`),
+  emptyTrash: (spaceId: string) => request<void>("DELETE", `/api/spaces/${spaceId}/trash`),
+
+  // --- search & sharing
+  search: (q: string) => request<{ hits: SearchHit[] | null }>("GET", `/api/search?q=${encodeURIComponent(q)}`),
+  sharedWithMe: () => request<{ grants: Grant[] | null }>("GET", "/api/shared"),
+  listGrants: (spaceId: string) => request<{ grants: Grant[] | null }>("GET", `/api/spaces/${spaceId}/grants`),
+  addGrant: (spaceId: string, path: string, email: string, role: Role) =>
+    request<Grant>("POST", `/api/spaces/${spaceId}/grants`, { path, email, role }),
+  removeGrant: (grantId: string) => request<void>("DELETE", `/api/grants/${grantId}`),
+
+  listLinks: (spaceId: string) => request<{ links: ShareLink[] | null }>("GET", `/api/spaces/${spaceId}/links`),
+  createLink: (
+    spaceId: string,
+    opts: { path: string; mode?: "read" | "drop"; password?: string; expiresAt?: string | null; maxDownloads?: number | null },
+  ) => request<{ link: ShareLink; url: string }>("POST", `/api/spaces/${spaceId}/links`, opts),
+  deleteLink: (linkId: string) => request<void>("DELETE", `/api/links/${linkId}`),
+
+  // --- admin
+  adminUsers: () => request<{ users: User[] }>("GET", "/api/admin/users"),
+  adminSetDisabled: (userId: string, disabled: boolean) =>
+    request<void>("POST", `/api/admin/users/${userId}/disabled`, { disabled }),
+  adminSetAdmin: (userId: string, isAdmin: boolean) =>
+    request<void>("POST", `/api/admin/users/${userId}/admin`, { isAdmin }),
+  adminDeleteUser: (userId: string) => request<void>("DELETE", `/api/admin/users/${userId}`),
+  adminInvites: () => request<{ invites: Invite[] | null }>("GET", "/api/admin/invites"),
+  adminCreateInvite: (email: string, isAdmin: boolean) =>
+    request<{ url: string; note: string }>("POST", "/api/admin/invites", { email, isAdmin }),
+  adminRevokeInvite: (id: string) => request<void>("DELETE", `/api/admin/invites/${id}`),
+  adminStats: () =>
+    request<{
+      appName: string;
+      userCount: number;
+      spaceCount: number;
+      totalBytes: number;
+      spaces: { id: string; name: string; slug: string; bytes: number; scannedAt?: string }[];
+    }>("GET", "/api/admin/stats"),
+  adminScanAll: () => request<{ results: unknown[] }>("POST", "/api/admin/scan"),
+
+  // --- public share links
+  publicInfo: (token: string, password?: string) =>
+    request<any>("POST", `/api/public/${token}`, { password: password ?? "" }),
+  publicList: (token: string, path: string, password?: string) =>
+    request<{ path: string; entries: Entry[] }>("POST", `/api/public/${token}/list`, {
+      path,
+      password: password ?? "",
+    }),
+  publicDownloadURL: (token: string, path: string, password?: string, inline = false) => {
+    const p = new URLSearchParams();
+    if (path) p.set("path", path);
+    if (password) p.set("password", password);
+    if (inline) p.set("inline", "1");
+    return `/api/public/${token}/download?${p}`;
+  },
+  publicZipURL: (token: string, path: string, password?: string) => {
+    const p = new URLSearchParams();
+    if (path) p.set("path", path);
+    if (password) p.set("password", password);
+    return `/api/public/${token}/zip?${p}`;
+  },
+};
+
+// downloadZip posts a selection and hands the browser the resulting stream.
+//
+// A plain link cannot be used: the request needs a CSRF header and a JSON body.
+// The blob is materialized in memory, which is the accepted cost of not being
+// able to authenticate a bare <a href>.
+export async function downloadZip(spaceId: string, paths: string[]) {
+  const res = await fetch(`/api/spaces/${spaceId}/zip`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json", "X-CSRF-Token": csrfToken },
+    credentials: "same-origin",
+    body: JSON.stringify({ paths }),
+  });
+  if (!res.ok) throw new ApiError(res.status, "could not build the archive");
+
+  const disposition = res.headers.get("Content-Disposition") ?? "";
+  const match = /filename="([^"]+)"/.exec(disposition);
+  const filename = match ? match[1] : "download.zip";
+
+  const blob = await res.blob();
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = filename;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  URL.revokeObjectURL(url);
+}
+
+// uploadFile sends one file through the resumable endpoints.
+//
+// Chunked rather than a single PUT so a dropped connection resumes instead of
+// restarting, which is what makes a multi-gigabyte upload survivable on home
+// Wi-Fi. onProgress reports bytes accepted by the server, not bytes buffered
+// locally, so the bar reflects real progress.
+export async function uploadFile(
+  spaceId: string,
+  path: string,
+  file: File,
+  onProgress?: (sent: number, total: number) => void,
+  signal?: AbortSignal,
+): Promise<Entry> {
+  const CHUNK = 8 * 1024 * 1024;
+
+  // Small files are not worth three round trips.
+  if (file.size <= CHUNK) {
+    const res = await fetch(`/api/spaces/${spaceId}/file?path=${encodeURIComponent(path)}`, {
+      method: "PUT",
+      headers: { "X-CSRF-Token": csrfToken },
+      credentials: "same-origin",
+      body: file,
+      signal,
+    });
+    if (!res.ok) {
+      const body = await res.json().catch(() => ({}));
+      throw new ApiError(res.status, body.error ?? "upload failed");
+    }
+    onProgress?.(file.size, file.size);
+    return res.json();
+  }
+
+  const session = await request<{ id: string }>("POST", `/api/spaces/${spaceId}/uploads`, {
+    path,
+    size: file.size,
+  });
+
+  let offset = 0;
+  while (offset < file.size) {
+    const end = Math.min(offset + CHUNK, file.size);
+    const res = await fetch(`/api/uploads/${session.id}`, {
+      method: "PATCH",
+      headers: { "X-CSRF-Token": csrfToken, "Upload-Offset": String(offset) },
+      credentials: "same-origin",
+      body: file.slice(offset, end),
+      signal,
+    });
+    if (!res.ok) {
+      const body = await res.json().catch(() => ({}));
+      throw new ApiError(res.status, body.error ?? "chunk upload failed");
+    }
+    // Trust the server's offset rather than the local counter: it is the side
+    // that knows how much actually landed.
+    const accepted = Number(res.headers.get("Upload-Offset") ?? end);
+    offset = accepted;
+    onProgress?.(offset, file.size);
+  }
+
+  return request<Entry>("POST", `/api/uploads/${session.id}/complete`);
+}
+
+export function formatBytes(n: number): string {
+  if (n < 1024) return `${n} B`;
+  const units = ["KB", "MB", "GB", "TB", "PB"];
+  let v = n / 1024;
+  let i = 0;
+  while (v >= 1024 && i < units.length - 1) {
+    v /= 1024;
+    i++;
+  }
+  return `${v < 10 ? v.toFixed(1) : Math.round(v)} ${units[i]}`;
+}
+
+export function formatDate(iso: string): string {
+  const d = new Date(iso);
+  const now = new Date();
+  const sameYear = d.getFullYear() === now.getFullYear();
+  return d.toLocaleDateString(undefined, {
+    year: sameYear ? undefined : "numeric",
+    month: "short",
+    day: "numeric",
+    hour: "2-digit",
+    minute: "2-digit",
+  });
+}
+
+export function parentPath(p: string): string {
+  const i = p.lastIndexOf("/");
+  return i < 0 ? "" : p.slice(0, i);
+}
+
+export function joinPath(dir: string, name: string): string {
+  return dir ? `${dir}/${name}` : name;
+}
