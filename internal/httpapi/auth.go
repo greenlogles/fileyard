@@ -1,0 +1,223 @@
+package httpapi
+
+import (
+	"errors"
+	"net/http"
+
+	"github.com/greenlogles/dormer/internal/auth"
+	"github.com/greenlogles/dormer/internal/config"
+)
+
+type userDTO struct {
+	ID          string `json:"id"`
+	Email       string `json:"email"`
+	DisplayName string `json:"displayName"`
+	IsAdmin     bool   `json:"isAdmin"`
+	Disabled    bool   `json:"disabled,omitempty"`
+}
+
+func toUserDTO(u *auth.User) userDTO {
+	return userDTO{
+		ID: u.ID, Email: u.Email, DisplayName: u.DisplayName,
+		IsAdmin: u.IsAdmin, Disabled: u.Disabled,
+	}
+}
+
+type sessionDTO struct {
+	User      userDTO `json:"user"`
+	CSRFToken string  `json:"csrfToken"`
+}
+
+func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Email    string `json:"email"`
+		Password string `json:"password"`
+	}
+	if err := decodeJSON(r, &req); err != nil {
+		writeErr(w, http.StatusBadRequest, "invalid request body")
+		return
+	}
+
+	user, err := s.auth.Authenticate(r.Context(), req.Email, req.Password, s.clientIP(r))
+	if err != nil {
+		switch {
+		case errors.Is(err, auth.ErrRateLimited):
+			writeErr(w, http.StatusTooManyRequests, err.Error())
+		case errors.Is(err, auth.ErrAccountDisabled):
+			writeErr(w, http.StatusForbidden, "this account is disabled")
+		case errors.Is(err, auth.ErrBadCredentials):
+			// One message for both unknown-email and wrong-password, so the
+			// response does not confirm which accounts exist.
+			writeErr(w, http.StatusUnauthorized, "incorrect email or password")
+		default:
+			s.writeServiceErr(w, r, err)
+		}
+		return
+	}
+
+	token, sess, err := s.auth.CreateSession(r.Context(), user.ID, r.UserAgent(), s.clientIP(r))
+	if err != nil {
+		s.writeServiceErr(w, r, err)
+		return
+	}
+	s.setSessionCookie(w, token, sess.ExpiresAt)
+	writeJSON(w, http.StatusOK, sessionDTO{User: toUserDTO(user), CSRFToken: sess.CSRFToken})
+}
+
+func (s *Server) handleLogout(w http.ResponseWriter, r *http.Request) {
+	if c, err := r.Cookie(sessionCookie); err == nil && c.Value != "" {
+		s.auth.DeleteSession(r.Context(), c.Value)
+	}
+	s.clearSessionCookie(w)
+	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
+}
+
+func (s *Server) handleMe(w http.ResponseWriter, r *http.Request) {
+	u := userFrom(r.Context())
+	sess := sessionFrom(r.Context())
+	writeJSON(w, http.StatusOK, sessionDTO{User: toUserDTO(u), CSRFToken: sess.CSRFToken})
+}
+
+func (s *Server) handleChangePassword(w http.ResponseWriter, r *http.Request) {
+	u := userFrom(r.Context())
+	var req struct {
+		Current string `json:"current"`
+		New     string `json:"new"`
+	}
+	if err := decodeJSON(r, &req); err != nil {
+		writeErr(w, http.StatusBadRequest, "invalid request body")
+		return
+	}
+
+	// Re-verify the current password: a session hijacked through a borrowed
+	// laptop must not be enough to lock the owner out of their own account.
+	if _, err := s.auth.Authenticate(r.Context(), u.Email, req.Current, s.clientIP(r)); err != nil {
+		writeErr(w, http.StatusForbidden, "current password is incorrect")
+		return
+	}
+	if err := s.auth.ChangePassword(r.Context(), u.ID, req.New); err != nil {
+		s.writeServiceErr(w, r, err)
+		return
+	}
+
+	// Every other session for this user dies, which is the point of changing a
+	// password after a suspected compromise.
+	s.auth.DeleteUserSessions(r.Context(), u.ID)
+	s.clearSessionCookie(w)
+	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
+}
+
+// handleSetupStatus reports whether the install still needs its first admin, so
+// the UI can show a setup screen instead of a login form.
+func (s *Server) handleSetupStatus(w http.ResponseWriter, r *http.Request) {
+	n, err := s.auth.CountUsers(r.Context())
+	if err != nil {
+		s.writeServiceErr(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"needsSetup": n == 0,
+		"appName":    config.AppName,
+	})
+}
+
+// handleSetup creates the first admin. It is only available while the user
+// table is empty; afterwards it is closed permanently, so it cannot be used to
+// mint a second admin on a running install.
+func (s *Server) handleSetup(w http.ResponseWriter, r *http.Request) {
+	n, err := s.auth.CountUsers(r.Context())
+	if err != nil {
+		s.writeServiceErr(w, r, err)
+		return
+	}
+	if n > 0 {
+		writeErr(w, http.StatusForbidden, "setup has already been completed")
+		return
+	}
+
+	var req struct {
+		Email       string `json:"email"`
+		Password    string `json:"password"`
+		DisplayName string `json:"displayName"`
+	}
+	if err := decodeJSON(r, &req); err != nil {
+		writeErr(w, http.StatusBadRequest, "invalid request body")
+		return
+	}
+
+	user, err := s.auth.CreateUser(r.Context(), req.Email, req.Password, req.DisplayName, true)
+	if err != nil {
+		s.writeServiceErr(w, r, err)
+		return
+	}
+	if _, err := s.spaces.Create(r.Context(), displayNameFor(user), user.ID, true); err != nil {
+		s.writeServiceErr(w, r, err)
+		return
+	}
+
+	token, sess, err := s.auth.CreateSession(r.Context(), user.ID, r.UserAgent(), s.clientIP(r))
+	if err != nil {
+		s.writeServiceErr(w, r, err)
+		return
+	}
+	s.setSessionCookie(w, token, sess.ExpiresAt)
+	writeJSON(w, http.StatusCreated, sessionDTO{User: toUserDTO(user), CSRFToken: sess.CSRFToken})
+}
+
+func (s *Server) handleLookupInvite(w http.ResponseWriter, r *http.Request) {
+	inv, err := s.auth.LookupInvite(r.Context(), r.PathValue("token"))
+	if err != nil {
+		writeErr(w, http.StatusNotFound, "this invite is invalid, expired, or already used")
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"email":     inv.Email,
+		"isAdmin":   inv.IsAdmin,
+		"expiresAt": inv.ExpiresAt,
+	})
+}
+
+func (s *Server) handleAcceptInvite(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Email       string `json:"email"`
+		Password    string `json:"password"`
+		DisplayName string `json:"displayName"`
+	}
+	if err := decodeJSON(r, &req); err != nil {
+		writeErr(w, http.StatusBadRequest, "invalid request body")
+		return
+	}
+
+	user, err := s.auth.AcceptInvite(r.Context(), r.PathValue("token"),
+		req.Email, req.Password, req.DisplayName)
+	if err != nil {
+		if errors.Is(err, auth.ErrInviteInvalid) {
+			writeErr(w, http.StatusNotFound, "this invite is invalid, expired, or already used")
+			return
+		}
+		s.writeServiceErr(w, r, err)
+		return
+	}
+
+	// Every user gets a personal space, so there is never an account with
+	// nowhere to put files.
+	if _, err := s.spaces.Create(r.Context(), displayNameFor(user), user.ID, true); err != nil {
+		s.writeServiceErr(w, r, err)
+		return
+	}
+
+	token, sess, err := s.auth.CreateSession(r.Context(), user.ID, r.UserAgent(), s.clientIP(r))
+	if err != nil {
+		s.writeServiceErr(w, r, err)
+		return
+	}
+	s.setSessionCookie(w, token, sess.ExpiresAt)
+	writeJSON(w, http.StatusCreated, sessionDTO{User: toUserDTO(user), CSRFToken: sess.CSRFToken})
+}
+
+func displayNameFor(u *auth.User) string {
+	if u.DisplayName != "" {
+		return u.DisplayName + "'s Files"
+	}
+	return "My Files"
+}

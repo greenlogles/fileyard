@@ -24,16 +24,16 @@ import (
 
 // Entry is one indexed file or directory.
 type Entry struct {
-	ID      string
-	SpaceID string
-	Path    string
-	Parent  string
-	Name    string
-	Ext     string
-	Size    int64
-	ModTime time.Time
-	IsDir   bool
-	ETag    string
+	ID      string    `json:"id"`
+	SpaceID string    `json:"spaceId"`
+	Path    string    `json:"path"`
+	Parent  string    `json:"parent"`
+	Name    string    `json:"name"`
+	Ext     string    `json:"ext,omitempty"`
+	Size    int64     `json:"size"`
+	ModTime time.Time `json:"modTime"`
+	IsDir   bool      `json:"isDir"`
+	ETag    string    `json:"etag"`
 }
 
 type Scanner struct {
@@ -58,11 +58,11 @@ func NewScanner(database *db.DB, spaces *space.Service, log *slog.Logger) *Scann
 
 // ScanResult summarizes what a pass changed, for the admin panel and logs.
 type ScanResult struct {
-	SpaceID  string
-	Added    int
-	Updated  int
-	Removed  int
-	Duration time.Duration
+	SpaceID  string        `json:"spaceId"`
+	Added    int           `json:"added"`
+	Updated  int           `json:"updated"`
+	Removed  int           `json:"removed"`
+	Duration time.Duration `json:"durationNs"`
 }
 
 // ScanAll reconciles every space.

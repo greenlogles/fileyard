@@ -18,7 +18,7 @@ var ErrNotFound = errors.New("file not found in index")
 // match lives when searching across several spaces.
 type SearchHit struct {
 	Entry
-	SpaceName string
+	SpaceName string `json:"spaceName"`
 }
 
 // Get returns one indexed entry.

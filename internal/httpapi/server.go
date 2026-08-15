@@ -1,0 +1,413 @@
+// Package httpapi wires services to HTTP. Handlers stay thin: parse, call a
+// service, encode. Business logic belongs in internal/ (CLAUDE.md).
+package httpapi
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"log/slog"
+	"net"
+	"net/http"
+	"strings"
+	"time"
+
+	"github.com/greenlogles/dormer/internal/auth"
+	"github.com/greenlogles/dormer/internal/config"
+	"github.com/greenlogles/dormer/internal/files"
+	"github.com/greenlogles/dormer/internal/index"
+	"github.com/greenlogles/dormer/internal/share"
+	"github.com/greenlogles/dormer/internal/space"
+	"github.com/greenlogles/dormer/internal/thumb"
+	"github.com/greenlogles/dormer/internal/vfs"
+)
+
+const (
+	sessionCookie = "dormer_session"
+	csrfHeader    = "X-CSRF-Token"
+)
+
+type Server struct {
+	cfg     config.Config
+	log     *slog.Logger
+	auth    *auth.Service
+	spaces  *space.Service
+	files   *files.Service
+	trash   *files.TrashService
+	uploads *files.UploadService
+	idx     *index.Scanner
+	links   *share.Service
+	thumbs  *thumb.Generator
+	ui      http.Handler
+}
+
+type Deps struct {
+	Config  config.Config
+	Log     *slog.Logger
+	Auth    *auth.Service
+	Spaces  *space.Service
+	Files   *files.Service
+	Trash   *files.TrashService
+	Uploads *files.UploadService
+	Index   *index.Scanner
+	Links   *share.Service
+	Thumbs  *thumb.Generator
+	UI      http.Handler
+}
+
+func New(d Deps) *Server {
+	return &Server{
+		cfg: d.Config, log: d.Log, auth: d.Auth, spaces: d.Spaces,
+		files: d.Files, trash: d.Trash, uploads: d.Uploads,
+		idx: d.Index, links: d.Links, thumbs: d.Thumbs, ui: d.UI,
+	}
+}
+
+// Handler builds the router.
+func (s *Server) Handler() http.Handler {
+	mux := http.NewServeMux()
+
+	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusOK)
+		w.Write([]byte("ok"))
+	})
+
+	// --- public: no session required -------------------------------------
+	mux.HandleFunc("POST /api/auth/login", s.handleLogin)
+	mux.HandleFunc("POST /api/auth/logout", s.handleLogout)
+	mux.HandleFunc("GET /api/auth/invite/{token}", s.handleLookupInvite)
+	mux.HandleFunc("POST /api/auth/invite/{token}", s.handleAcceptInvite)
+	mux.HandleFunc("GET /api/auth/setup", s.handleSetupStatus)
+	mux.HandleFunc("POST /api/auth/setup", s.handleSetup)
+
+	// Public share links. Authenticated by token, never by session.
+	mux.HandleFunc("POST /api/public/{token}", s.handlePublicInfo)
+	mux.HandleFunc("POST /api/public/{token}/list", s.handlePublicList)
+	mux.HandleFunc("GET /api/public/{token}/download", s.handlePublicDownload)
+	mux.HandleFunc("GET /api/public/{token}/zip", s.handlePublicZip)
+	mux.HandleFunc("POST /api/public/{token}/upload", s.handlePublicUpload)
+
+	// --- authenticated ----------------------------------------------------
+	authed := http.NewServeMux()
+	authed.HandleFunc("GET /api/me", s.handleMe)
+	authed.HandleFunc("POST /api/me/password", s.handleChangePassword)
+
+	authed.HandleFunc("GET /api/spaces", s.handleListSpaces)
+	authed.HandleFunc("POST /api/spaces", s.handleCreateSpace)
+	authed.HandleFunc("PATCH /api/spaces/{id}", s.handleRenameSpace)
+	authed.HandleFunc("DELETE /api/spaces/{id}", s.handleDeleteSpace)
+	authed.HandleFunc("POST /api/spaces/{id}/scan", s.handleScanSpace)
+	authed.HandleFunc("GET /api/spaces/{id}/members", s.handleListMembers)
+	authed.HandleFunc("POST /api/spaces/{id}/members", s.handleAddMember)
+	authed.HandleFunc("DELETE /api/spaces/{id}/members/{userId}", s.handleRemoveMember)
+
+	authed.HandleFunc("GET /api/spaces/{id}/files", s.handleList)
+	authed.HandleFunc("GET /api/spaces/{id}/file", s.handleDownload)
+	authed.HandleFunc("PUT /api/spaces/{id}/file", s.handleUpload)
+	authed.HandleFunc("POST /api/spaces/{id}/folder", s.handleMkdir)
+	authed.HandleFunc("POST /api/spaces/{id}/move", s.handleMove)
+	authed.HandleFunc("POST /api/spaces/{id}/copy", s.handleCopy)
+	authed.HandleFunc("DELETE /api/spaces/{id}/file", s.handleDelete)
+	authed.HandleFunc("POST /api/spaces/{id}/zip", s.handleZip)
+	authed.HandleFunc("GET /api/spaces/{id}/thumb", s.handleThumb)
+
+	authed.HandleFunc("POST /api/spaces/{id}/uploads", s.handleCreateUpload)
+	authed.HandleFunc("GET /api/uploads/{uploadId}", s.handleGetUpload)
+	authed.HandleFunc("PATCH /api/uploads/{uploadId}", s.handleUploadChunk)
+	authed.HandleFunc("POST /api/uploads/{uploadId}/complete", s.handleCompleteUpload)
+	authed.HandleFunc("DELETE /api/uploads/{uploadId}", s.handleAbortUpload)
+
+	authed.HandleFunc("GET /api/spaces/{id}/trash", s.handleListTrash)
+	authed.HandleFunc("POST /api/spaces/{id}/trash/{itemId}/restore", s.handleRestore)
+	authed.HandleFunc("DELETE /api/spaces/{id}/trash/{itemId}", s.handlePurgeTrashItem)
+	authed.HandleFunc("DELETE /api/spaces/{id}/trash", s.handleEmptyTrash)
+
+	authed.HandleFunc("GET /api/search", s.handleSearch)
+	authed.HandleFunc("GET /api/shared", s.handleSharedWithMe)
+
+	authed.HandleFunc("GET /api/spaces/{id}/grants", s.handleListGrants)
+	authed.HandleFunc("POST /api/spaces/{id}/grants", s.handleAddGrant)
+	authed.HandleFunc("DELETE /api/grants/{grantId}", s.handleRemoveGrant)
+
+	authed.HandleFunc("GET /api/spaces/{id}/links", s.handleListLinks)
+	authed.HandleFunc("POST /api/spaces/{id}/links", s.handleCreateLink)
+	authed.HandleFunc("DELETE /api/links/{linkId}", s.handleDeleteLink)
+
+	authed.HandleFunc("GET /api/admin/users", s.requireAdmin(s.handleAdminListUsers))
+	authed.HandleFunc("POST /api/admin/users/{userId}/disabled", s.requireAdmin(s.handleAdminSetDisabled))
+	authed.HandleFunc("POST /api/admin/users/{userId}/admin", s.requireAdmin(s.handleAdminSetAdmin))
+	authed.HandleFunc("DELETE /api/admin/users/{userId}", s.requireAdmin(s.handleAdminDeleteUser))
+	authed.HandleFunc("GET /api/admin/invites", s.requireAdmin(s.handleAdminListInvites))
+	authed.HandleFunc("POST /api/admin/invites", s.requireAdmin(s.handleAdminCreateInvite))
+	authed.HandleFunc("DELETE /api/admin/invites/{inviteId}", s.requireAdmin(s.handleAdminRevokeInvite))
+	authed.HandleFunc("GET /api/admin/stats", s.requireAdmin(s.handleAdminStats))
+	authed.HandleFunc("POST /api/admin/scan", s.requireAdmin(s.handleAdminScanAll))
+
+	mux.Handle("/api/", s.requireSession(authed))
+
+	// Everything else is the single-page app.
+	mux.Handle("/", s.ui)
+
+	return s.recoverPanic(s.logRequests(s.securityHeaders(mux)))
+}
+
+// ---------------------------------------------------------------- middleware
+
+type ctxKey int
+
+const (
+	ctxUser ctxKey = iota
+	ctxSession
+)
+
+func userFrom(ctx context.Context) *auth.User {
+	u, _ := ctx.Value(ctxUser).(*auth.User)
+	return u
+}
+
+func sessionFrom(ctx context.Context) *auth.Session {
+	s, _ := ctx.Value(ctxSession).(*auth.Session)
+	return s
+}
+
+// requireSession authenticates from the session cookie and enforces CSRF on
+// state-changing methods.
+func (s *Server) requireSession(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		cookie, err := r.Cookie(sessionCookie)
+		if err != nil || cookie.Value == "" {
+			writeErr(w, http.StatusUnauthorized, "not signed in")
+			return
+		}
+
+		user, sess, err := s.auth.ValidateSession(r.Context(), cookie.Value)
+		if err != nil {
+			// Clear the cookie so the browser stops sending a dead session.
+			s.clearSessionCookie(w)
+			writeErr(w, http.StatusUnauthorized, "session expired")
+			return
+		}
+
+		// CSRF: a cookie alone must not authorize a state change, or any site
+		// can submit a form to this server on the user's behalf. Safe methods
+		// are exempt because they must not change state.
+		switch r.Method {
+		case http.MethodGet, http.MethodHead, http.MethodOptions:
+		default:
+			if r.Header.Get(csrfHeader) != sess.CSRFToken {
+				writeErr(w, http.StatusForbidden, "invalid CSRF token")
+				return
+			}
+		}
+
+		ctx := context.WithValue(r.Context(), ctxUser, user)
+		ctx = context.WithValue(ctx, ctxSession, sess)
+		next.ServeHTTP(w, r.WithContext(ctx))
+	})
+}
+
+func (s *Server) requireAdmin(next http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		u := userFrom(r.Context())
+		if u == nil || !u.IsAdmin {
+			// 404 rather than 403: a non-admin has no business learning which
+			// admin endpoints exist.
+			writeErr(w, http.StatusNotFound, "not found")
+			return
+		}
+		next(w, r)
+	}
+}
+
+func (s *Server) securityHeaders(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		h := w.Header()
+		h.Set("X-Content-Type-Options", "nosniff")
+		h.Set("X-Frame-Options", "DENY")
+		h.Set("Referrer-Policy", "same-origin")
+		// User-uploaded HTML and SVG are served from this origin. Without a
+		// restrictive CSP, an uploaded page could script against the session of
+		// anyone who opens it.
+		h.Set("Content-Security-Policy",
+			"default-src 'self'; img-src 'self' data: blob:; media-src 'self' blob:; "+
+				"style-src 'self' 'unsafe-inline'; script-src 'self'; "+
+				"frame-ancestors 'none'; object-src 'none'; base-uri 'none'")
+		next.ServeHTTP(w, r)
+	})
+}
+
+func (s *Server) logRequests(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		start := time.Now()
+		rec := &statusRecorder{ResponseWriter: w, status: http.StatusOK}
+		next.ServeHTTP(rec, r)
+
+		// Health checks every 30s would drown anything useful.
+		if r.URL.Path == "/healthz" {
+			return
+		}
+		s.log.Info("request",
+			"method", r.Method, "path", r.URL.Path, "status", rec.status,
+			"bytes", rec.written, "took", time.Since(start).Round(time.Millisecond),
+			"ip", s.clientIP(r))
+	})
+}
+
+func (s *Server) recoverPanic(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		defer func() {
+			if p := recover(); p != nil {
+				s.log.Error("panic serving request",
+					"method", r.Method, "path", r.URL.Path, "panic", p)
+				// The response may be partly written already; attempting a
+				// status here is harmless if it is.
+				writeErr(w, http.StatusInternalServerError, "internal error")
+			}
+		}()
+		next.ServeHTTP(w, r)
+	})
+}
+
+type statusRecorder struct {
+	http.ResponseWriter
+	status  int
+	written int64
+}
+
+func (r *statusRecorder) WriteHeader(code int) {
+	r.status = code
+	r.ResponseWriter.WriteHeader(code)
+}
+
+func (r *statusRecorder) Write(b []byte) (int, error) {
+	n, err := r.ResponseWriter.Write(b)
+	r.written += int64(n)
+	return n, err
+}
+
+// Flush lets streamed responses (zip downloads) reach the client promptly.
+func (r *statusRecorder) Flush() {
+	if f, ok := r.ResponseWriter.(http.Flusher); ok {
+		f.Flush()
+	}
+}
+
+// clientIP resolves the caller's address for throttling and audit logs.
+//
+// X-Forwarded-For is only trusted when explicitly configured: otherwise any
+// client can spoof its own address and bypass the login throttle entirely.
+func (s *Server) clientIP(r *http.Request) string {
+	if s.cfg.TrustProxy {
+		if xff := r.Header.Get("X-Forwarded-For"); xff != "" {
+			// Leftmost entry is the original client.
+			if i := strings.IndexByte(xff, ','); i > 0 {
+				return strings.TrimSpace(xff[:i])
+			}
+			return strings.TrimSpace(xff)
+		}
+		if xr := r.Header.Get("X-Real-IP"); xr != "" {
+			return strings.TrimSpace(xr)
+		}
+	}
+	host, _, err := net.SplitHostPort(r.RemoteAddr)
+	if err != nil {
+		return r.RemoteAddr
+	}
+	return host
+}
+
+// ---------------------------------------------------------------- helpers
+
+func (s *Server) setSessionCookie(w http.ResponseWriter, token string, expires time.Time) {
+	http.SetCookie(w, &http.Cookie{
+		Name:     sessionCookie,
+		Value:    token,
+		Path:     "/",
+		Expires:  expires,
+		HttpOnly: true, // unreadable from JavaScript, so XSS cannot exfiltrate it
+		Secure:   s.cfg.SecureCookies,
+		SameSite: http.SameSiteLaxMode,
+	})
+}
+
+func (s *Server) clearSessionCookie(w http.ResponseWriter) {
+	http.SetCookie(w, &http.Cookie{
+		Name:     sessionCookie,
+		Value:    "",
+		Path:     "/",
+		MaxAge:   -1,
+		HttpOnly: true,
+		Secure:   s.cfg.SecureCookies,
+		SameSite: http.SameSiteLaxMode,
+	})
+}
+
+func writeJSON(w http.ResponseWriter, status int, v any) {
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	w.WriteHeader(status)
+	if v != nil {
+		if err := json.NewEncoder(w).Encode(v); err != nil {
+			// The status is already sent; nothing useful remains to be done.
+			return
+		}
+	}
+}
+
+type errorBody struct {
+	Error string `json:"error"`
+}
+
+func writeErr(w http.ResponseWriter, status int, msg string) {
+	writeJSON(w, status, errorBody{Error: msg})
+}
+
+// writeServiceErr maps domain errors to status codes in one place, so a new
+// handler cannot accidentally return 500 for a permission failure or leak an
+// internal message to the client.
+func (s *Server) writeServiceErr(w http.ResponseWriter, r *http.Request, err error) {
+	switch {
+	case errors.Is(err, space.ErrForbidden):
+		writeErr(w, http.StatusForbidden, "you do not have permission to do that")
+	case errors.Is(err, files.ErrNotFound), errors.Is(err, space.ErrNotFound),
+		errors.Is(err, index.ErrNotFound), errors.Is(err, files.ErrTrashNotFound),
+		errors.Is(err, files.ErrUploadNotFound), errors.Is(err, share.ErrNotFound):
+		writeErr(w, http.StatusNotFound, "not found")
+	case errors.Is(err, files.ErrExists):
+		writeErr(w, http.StatusConflict, "something already exists at that path")
+	case errors.Is(err, files.ErrConflict):
+		writeErr(w, http.StatusPreconditionFailed, "the file changed since you loaded it")
+	case errors.Is(err, files.ErrOffsetMismatch):
+		writeErr(w, http.StatusConflict, err.Error())
+	case errors.Is(err, files.ErrTooLarge), errors.Is(err, thumb.ErrTooLarge):
+		writeErr(w, http.StatusRequestEntityTooLarge, "file is too large")
+	case errors.Is(err, files.ErrIsDir):
+		writeErr(w, http.StatusBadRequest, "that path is a directory")
+	case errors.Is(err, vfs.ErrTraversal), errors.Is(err, vfs.ErrControlChar),
+		errors.Is(err, vfs.ErrReservedName), errors.Is(err, vfs.ErrTrailingSpace),
+		errors.Is(err, vfs.ErrNameTooLong), errors.Is(err, vfs.ErrPathTooLong):
+		writeErr(w, http.StatusBadRequest, err.Error())
+	case errors.Is(err, auth.ErrWeakPassword), errors.Is(err, auth.ErrInvalidEmail),
+		errors.Is(err, space.ErrInvalidName):
+		writeErr(w, http.StatusBadRequest, err.Error())
+	case errors.Is(err, auth.ErrEmailTaken):
+		writeErr(w, http.StatusConflict, "that email is already registered")
+	case errors.Is(err, auth.ErrLastAdmin), errors.Is(err, space.ErrOwnerRemoval):
+		writeErr(w, http.StatusConflict, err.Error())
+	case errors.Is(err, thumb.ErrUnsupported):
+		writeErr(w, http.StatusUnsupportedMediaType, "no preview available for this format")
+	default:
+		// Log the detail, tell the client nothing: internal errors often carry
+		// filesystem paths and SQL fragments.
+		s.log.Error("request failed",
+			"method", r.Method, "path", r.URL.Path, "error", err)
+		writeErr(w, http.StatusInternalServerError, "internal error")
+	}
+}
+
+func decodeJSON(r *http.Request, dst any) error {
+	// Bounded so a malicious client cannot force unbounded allocation on a
+	// small JSON endpoint.
+	dec := json.NewDecoder(http.MaxBytesReader(nil, r.Body, 1<<20))
+	dec.DisallowUnknownFields()
+	return dec.Decode(dst)
+}

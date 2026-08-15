@@ -97,7 +97,7 @@ func TestCleanPathNeverEscapes(t *testing.T) {
 // macOS transmits decomposed Unicode; the server stores composed. Both spellings
 // of the same name must land on one path or clients create invisible duplicates.
 func TestCleanPathNormalizesUnicode(t *testing.T) {
-	composed := "café/résumé.pdf"   // é as one rune
+	composed := "café/résumé.pdf"      // é as one rune
 	decomposed := "café/résumé.pdf" // e + combining acute
 
 	gotC, err := CleanPath(composed)
@@ -156,8 +156,8 @@ func TestJoin(t *testing.T) {
 		{"a/b", "c.txt", "a/b/c.txt", false},
 		{"Photos", "..", "", true},
 		{"Photos", "../escape", "", true},
-		{"Photos", "a/b", "", true},   // child must be a single component
-		{"Photos", `a\b`, "", true},   // including with a backslash
+		{"Photos", "a/b", "", true}, // child must be a single component
+		{"Photos", `a\b`, "", true}, // including with a backslash
 		{"Photos", ".yf", "", true},
 	}
 	for _, tt := range tests {

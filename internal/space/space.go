@@ -50,38 +50,38 @@ func (r Role) Valid() bool { return rank[r] > 0 }
 func (r Role) Satisfies(need Role) bool { return rank[r] >= rank[need] }
 
 type Space struct {
-	ID         string
-	Slug       string
-	Name       string
-	OwnerID    string
-	IsPersonal bool
-	CreatedAt  time.Time
-	ScannedAt  *time.Time
+	ID         string     `json:"id"`
+	Slug       string     `json:"slug"`
+	Name       string     `json:"name"`
+	OwnerID    string     `json:"ownerId"`
+	IsPersonal bool       `json:"isPersonal"`
+	CreatedAt  time.Time  `json:"createdAt"`
+	ScannedAt  *time.Time `json:"scannedAt,omitempty"`
 	// Role is the requesting user's effective role, filled by ListForUser and
 	// Get. Empty when resolved without a user (admin listings, scans).
-	Role Role
+	Role Role `json:"role,omitempty"`
 }
 
 // Member is a user with whole-space access.
 type Member struct {
-	UserID      string
-	Email       string
-	DisplayName string
-	Role        Role
-	IsOwner     bool
-	CreatedAt   time.Time
+	UserID      string    `json:"userId"`
+	Email       string    `json:"email"`
+	DisplayName string    `json:"displayName"`
+	Role        Role      `json:"role"`
+	IsOwner     bool      `json:"isOwner"`
+	CreatedAt   time.Time `json:"createdAt"`
 }
 
 // Grant is a share of one folder inside a space with one user.
 type Grant struct {
-	ID        string
-	SpaceID   string
-	SpaceName string
-	Path      string
-	UserID    string
-	Role      Role
-	CreatedBy string
-	CreatedAt time.Time
+	ID        string    `json:"id"`
+	SpaceID   string    `json:"spaceId"`
+	SpaceName string    `json:"spaceName"`
+	Path      string    `json:"path"`
+	UserID    string    `json:"userId"`
+	Role      Role      `json:"role"`
+	CreatedBy string    `json:"createdBy"`
+	CreatedAt time.Time `json:"createdAt"`
 }
 
 type Service struct {

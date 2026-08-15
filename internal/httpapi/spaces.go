@@ -1,0 +1,319 @@
+package httpapi
+
+import (
+	"net/http"
+	"time"
+
+	"github.com/greenlogles/dormer/internal/share"
+	"github.com/greenlogles/dormer/internal/space"
+)
+
+func (s *Server) handleListSpaces(w http.ResponseWriter, r *http.Request) {
+	u := userFrom(r.Context())
+	spaces, err := s.spaces.ListForUser(r.Context(), u.ID)
+	if err != nil {
+		s.writeServiceErr(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"spaces": spaces})
+}
+
+func (s *Server) handleCreateSpace(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Name string `json:"name"`
+	}
+	if err := decodeJSON(r, &req); err != nil {
+		writeErr(w, http.StatusBadRequest, "invalid request body")
+		return
+	}
+	u := userFrom(r.Context())
+	sp, err := s.spaces.Create(r.Context(), req.Name, u.ID, false)
+	if err != nil {
+		s.writeServiceErr(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusCreated, sp)
+}
+
+func (s *Server) handleRenameSpace(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Name string `json:"name"`
+	}
+	if err := decodeJSON(r, &req); err != nil {
+		writeErr(w, http.StatusBadRequest, "invalid request body")
+		return
+	}
+	u := userFrom(r.Context())
+	spaceID := r.PathValue("id")
+	if _, err := s.spaces.Require(r.Context(), u.ID, spaceID, "", space.RoleManager); err != nil {
+		s.writeServiceErr(w, r, err)
+		return
+	}
+	if err := s.spaces.Rename(r.Context(), spaceID, req.Name); err != nil {
+		s.writeServiceErr(w, r, err)
+		return
+	}
+	sp, err := s.spaces.Get(r.Context(), spaceID)
+	if err != nil {
+		s.writeServiceErr(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, sp)
+}
+
+func (s *Server) handleDeleteSpace(w http.ResponseWriter, r *http.Request) {
+	u := userFrom(r.Context())
+	spaceID := r.PathValue("id")
+
+	sp, err := s.spaces.Get(r.Context(), spaceID)
+	if err != nil {
+		s.writeServiceErr(w, r, err)
+		return
+	}
+	// Only the owner may remove a space, not merely a manager: a manager was
+	// invited to help run it, not to dispose of it.
+	if sp.OwnerID != u.ID {
+		writeErr(w, http.StatusForbidden, "only the owner can delete a space")
+		return
+	}
+	// A personal space is where an account's files live; removing it would
+	// leave the user with nowhere to put anything.
+	if sp.IsPersonal {
+		writeErr(w, http.StatusConflict, "a personal space cannot be deleted")
+		return
+	}
+	if err := s.spaces.Delete(r.Context(), spaceID); err != nil {
+		s.writeServiceErr(w, r, err)
+		return
+	}
+	// The files stay on disk by design; tell the client so the UI can say so.
+	writeJSON(w, http.StatusOK, map[string]any{
+		"deleted": true,
+		"note":    "The space was removed from Dormer. Its files remain on disk at " + sp.Slug + ".",
+	})
+}
+
+func (s *Server) handleScanSpace(w http.ResponseWriter, r *http.Request) {
+	u := userFrom(r.Context())
+	spaceID := r.PathValue("id")
+	if _, err := s.spaces.Require(r.Context(), u.ID, spaceID, "", space.RoleManager); err != nil {
+		s.writeServiceErr(w, r, err)
+		return
+	}
+	res, err := s.idx.ScanSpace(r.Context(), spaceID)
+	if err != nil {
+		s.writeServiceErr(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, res)
+}
+
+func (s *Server) handleListMembers(w http.ResponseWriter, r *http.Request) {
+	u := userFrom(r.Context())
+	spaceID := r.PathValue("id")
+	if _, err := s.spaces.Require(r.Context(), u.ID, spaceID, "", space.RoleViewer); err != nil {
+		s.writeServiceErr(w, r, err)
+		return
+	}
+	members, err := s.spaces.ListMembers(r.Context(), spaceID)
+	if err != nil {
+		s.writeServiceErr(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"members": members})
+}
+
+func (s *Server) handleAddMember(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Email string     `json:"email"`
+		Role  space.Role `json:"role"`
+	}
+	if err := decodeJSON(r, &req); err != nil {
+		writeErr(w, http.StatusBadRequest, "invalid request body")
+		return
+	}
+	u := userFrom(r.Context())
+	spaceID := r.PathValue("id")
+	if _, err := s.spaces.Require(r.Context(), u.ID, spaceID, "", space.RoleManager); err != nil {
+		s.writeServiceErr(w, r, err)
+		return
+	}
+
+	target, err := s.auth.GetUserByEmail(r.Context(), req.Email)
+	if err != nil {
+		writeErr(w, http.StatusNotFound, "no user with that email")
+		return
+	}
+	if err := s.spaces.AddMember(r.Context(), spaceID, target.ID, req.Role); err != nil {
+		s.writeServiceErr(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusCreated, map[string]any{"userId": target.ID, "role": req.Role})
+}
+
+func (s *Server) handleRemoveMember(w http.ResponseWriter, r *http.Request) {
+	u := userFrom(r.Context())
+	spaceID := r.PathValue("id")
+	if _, err := s.spaces.Require(r.Context(), u.ID, spaceID, "", space.RoleManager); err != nil {
+		s.writeServiceErr(w, r, err)
+		return
+	}
+	if err := s.spaces.RemoveMember(r.Context(), spaceID, r.PathValue("userId")); err != nil {
+		s.writeServiceErr(w, r, err)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+// ---------------------------------------------------------------- grants
+
+func (s *Server) handleSharedWithMe(w http.ResponseWriter, r *http.Request) {
+	u := userFrom(r.Context())
+	grants, err := s.spaces.ListGrantsForUser(r.Context(), u.ID)
+	if err != nil {
+		s.writeServiceErr(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"grants": grants})
+}
+
+func (s *Server) handleListGrants(w http.ResponseWriter, r *http.Request) {
+	u := userFrom(r.Context())
+	spaceID := r.PathValue("id")
+	if _, err := s.spaces.Require(r.Context(), u.ID, spaceID, "", space.RoleManager); err != nil {
+		s.writeServiceErr(w, r, err)
+		return
+	}
+	grants, err := s.spaces.ListGrantsInSpace(r.Context(), spaceID)
+	if err != nil {
+		s.writeServiceErr(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"grants": grants})
+}
+
+func (s *Server) handleAddGrant(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Path  string     `json:"path"`
+		Email string     `json:"email"`
+		Role  space.Role `json:"role"`
+	}
+	if err := decodeJSON(r, &req); err != nil {
+		writeErr(w, http.StatusBadRequest, "invalid request body")
+		return
+	}
+	u := userFrom(r.Context())
+	spaceID := r.PathValue("id")
+
+	// Sharing a folder requires managing that folder, not just editing it:
+	// otherwise an editor could widen access beyond what they were given.
+	if _, err := s.spaces.Require(r.Context(), u.ID, spaceID, req.Path, space.RoleManager); err != nil {
+		s.writeServiceErr(w, r, err)
+		return
+	}
+
+	target, err := s.auth.GetUserByEmail(r.Context(), req.Email)
+	if err != nil {
+		writeErr(w, http.StatusNotFound, "no user with that email")
+		return
+	}
+	if target.ID == u.ID {
+		writeErr(w, http.StatusBadRequest, "you already have access to this folder")
+		return
+	}
+
+	g, err := s.spaces.AddGrant(r.Context(), spaceID, req.Path, target.ID, req.Role, u.ID)
+	if err != nil {
+		s.writeServiceErr(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusCreated, g)
+}
+
+func (s *Server) handleRemoveGrant(w http.ResponseWriter, r *http.Request) {
+	if err := s.spaces.RemoveGrant(r.Context(), r.PathValue("grantId")); err != nil {
+		s.writeServiceErr(w, r, err)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+// ---------------------------------------------------------------- links
+
+func (s *Server) handleListLinks(w http.ResponseWriter, r *http.Request) {
+	u := userFrom(r.Context())
+	spaceID := r.PathValue("id")
+	if _, err := s.spaces.Require(r.Context(), u.ID, spaceID, "", space.RoleManager); err != nil {
+		s.writeServiceErr(w, r, err)
+		return
+	}
+	links, err := s.links.ListForSpace(r.Context(), spaceID)
+	if err != nil {
+		s.writeServiceErr(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"links": links})
+}
+
+func (s *Server) handleCreateLink(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Path         string     `json:"path"`
+		Mode         share.Mode `json:"mode"`
+		Password     string     `json:"password"`
+		ExpiresAt    *time.Time `json:"expiresAt"`
+		MaxDownloads *int       `json:"maxDownloads"`
+	}
+	if err := decodeJSON(r, &req); err != nil {
+		writeErr(w, http.StatusBadRequest, "invalid request body")
+		return
+	}
+	u := userFrom(r.Context())
+	spaceID := r.PathValue("id")
+
+	// Publishing to the world requires managing the folder. A drop link also
+	// writes into it, so both modes demand the same level.
+	if _, err := s.spaces.Require(r.Context(), u.ID, spaceID, req.Path, space.RoleManager); err != nil {
+		s.writeServiceErr(w, r, err)
+		return
+	}
+
+	link, err := s.links.Create(r.Context(), spaceID, req.Path, u.ID, share.Options{
+		Mode:         req.Mode,
+		Password:     req.Password,
+		ExpiresAt:    req.ExpiresAt,
+		MaxDownloads: req.MaxDownloads,
+	})
+	if err != nil {
+		s.writeServiceErr(w, r, err)
+		return
+	}
+
+	// The token is returned exactly once, here. It is stored hashed and cannot
+	// be shown again.
+	writeJSON(w, http.StatusCreated, map[string]any{
+		"link": link,
+		"url":  s.publicURL(r, link.Token),
+	})
+}
+
+func (s *Server) handleDeleteLink(w http.ResponseWriter, r *http.Request) {
+	if err := s.links.Delete(r.Context(), r.PathValue("linkId")); err != nil {
+		s.writeServiceErr(w, r, err)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+// publicURL builds the shareable address. BaseURL is preferred because deriving
+// the origin from the request is wrong behind two proxies.
+func (s *Server) publicURL(r *http.Request, token string) string {
+	base := s.cfg.BaseURL
+	if base == "" {
+		scheme := "http"
+		if r.TLS != nil || r.Header.Get("X-Forwarded-Proto") == "https" {
+			scheme = "https"
+		}
+		base = scheme + "://" + r.Host
+	}
+	return base + "/s/" + token
+}

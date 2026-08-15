@@ -1,0 +1,187 @@
+package httpapi
+
+import (
+	"net/http"
+
+	"github.com/greenlogles/dormer/internal/config"
+)
+
+func (s *Server) handleAdminListUsers(w http.ResponseWriter, r *http.Request) {
+	users, err := s.auth.ListUsers(r.Context())
+	if err != nil {
+		s.writeServiceErr(w, r, err)
+		return
+	}
+	out := make([]userDTO, 0, len(users))
+	for _, u := range users {
+		out = append(out, toUserDTO(&u))
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"users": out})
+}
+
+func (s *Server) handleAdminSetDisabled(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Disabled bool `json:"disabled"`
+	}
+	if err := decodeJSON(r, &req); err != nil {
+		writeErr(w, http.StatusBadRequest, "invalid request body")
+		return
+	}
+	target := r.PathValue("userId")
+
+	// Locking yourself out is not something to discover after the fact.
+	if u := userFrom(r.Context()); u.ID == target && req.Disabled {
+		writeErr(w, http.StatusConflict, "you cannot disable your own account")
+		return
+	}
+	if err := s.auth.SetDisabled(r.Context(), target, req.Disabled); err != nil {
+		s.writeServiceErr(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
+}
+
+func (s *Server) handleAdminSetAdmin(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		IsAdmin bool `json:"isAdmin"`
+	}
+	if err := decodeJSON(r, &req); err != nil {
+		writeErr(w, http.StatusBadRequest, "invalid request body")
+		return
+	}
+	target := r.PathValue("userId")
+	if u := userFrom(r.Context()); u.ID == target && !req.IsAdmin {
+		writeErr(w, http.StatusConflict, "you cannot remove your own admin rights")
+		return
+	}
+	if err := s.auth.SetAdmin(r.Context(), target, req.IsAdmin); err != nil {
+		s.writeServiceErr(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
+}
+
+func (s *Server) handleAdminDeleteUser(w http.ResponseWriter, r *http.Request) {
+	target := r.PathValue("userId")
+	if u := userFrom(r.Context()); u.ID == target {
+		writeErr(w, http.StatusConflict, "you cannot delete your own account")
+		return
+	}
+	if err := s.auth.DeleteUser(r.Context(), target); err != nil {
+		s.writeServiceErr(w, r, err)
+		return
+	}
+	// Their spaces cascade out of the database, but the files stay on disk, in
+	// keeping with never destroying data as a side effect of a row deletion.
+	w.WriteHeader(http.StatusNoContent)
+}
+
+func (s *Server) handleAdminListInvites(w http.ResponseWriter, r *http.Request) {
+	invites, err := s.auth.ListInvites(r.Context())
+	if err != nil {
+		s.writeServiceErr(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"invites": invites})
+}
+
+func (s *Server) handleAdminCreateInvite(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Email   string `json:"email"`
+		IsAdmin bool   `json:"isAdmin"`
+	}
+	if err := decodeJSON(r, &req); err != nil {
+		writeErr(w, http.StatusBadRequest, "invalid request body")
+		return
+	}
+	u := userFrom(r.Context())
+
+	inv, err := s.auth.CreateInvite(r.Context(), u.ID, req.Email, req.IsAdmin)
+	if err != nil {
+		s.writeServiceErr(w, r, err)
+		return
+	}
+
+	// The URL is returned exactly once. Only the hash is stored, so an admin
+	// who loses this must issue a new invite -- which is the correct tradeoff
+	// for a token that grants account creation.
+	writeJSON(w, http.StatusCreated, map[string]any{
+		"invite": inv,
+		"url":    s.inviteURL(r, inv.Token),
+		"note":   "Copy this link now. It cannot be shown again.",
+	})
+}
+
+func (s *Server) handleAdminRevokeInvite(w http.ResponseWriter, r *http.Request) {
+	if err := s.auth.RevokeInvite(r.Context(), r.PathValue("inviteId")); err != nil {
+		s.writeServiceErr(w, r, err)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+func (s *Server) handleAdminStats(w http.ResponseWriter, r *http.Request) {
+	users, err := s.auth.ListUsers(r.Context())
+	if err != nil {
+		s.writeServiceErr(w, r, err)
+		return
+	}
+	spaces, err := s.spaces.ListAll(r.Context())
+	if err != nil {
+		s.writeServiceErr(w, r, err)
+		return
+	}
+	usage, err := s.idx.UsageBySpace(r.Context())
+	if err != nil {
+		s.writeServiceErr(w, r, err)
+		return
+	}
+
+	type spaceStat struct {
+		ID        string `json:"id"`
+		Name      string `json:"name"`
+		Slug      string `json:"slug"`
+		OwnerID   string `json:"ownerId"`
+		Bytes     int64  `json:"bytes"`
+		ScannedAt any    `json:"scannedAt"`
+	}
+	stats := make([]spaceStat, 0, len(spaces))
+	var total int64
+	for _, sp := range spaces {
+		b := usage[sp.ID]
+		total += b
+		stats = append(stats, spaceStat{
+			ID: sp.ID, Name: sp.Name, Slug: sp.Slug,
+			OwnerID: sp.OwnerID, Bytes: b, ScannedAt: sp.ScannedAt,
+		})
+	}
+
+	writeJSON(w, http.StatusOK, map[string]any{
+		"appName":    config.AppName,
+		"userCount":  len(users),
+		"spaceCount": len(spaces),
+		"totalBytes": total,
+		"spaces":     stats,
+	})
+}
+
+func (s *Server) handleAdminScanAll(w http.ResponseWriter, r *http.Request) {
+	results, err := s.idx.ScanAll(r.Context())
+	if err != nil {
+		s.writeServiceErr(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"results": results})
+}
+
+func (s *Server) inviteURL(r *http.Request, token string) string {
+	base := s.cfg.BaseURL
+	if base == "" {
+		scheme := "http"
+		if r.TLS != nil || r.Header.Get("X-Forwarded-Proto") == "https" {
+			scheme = "https"
+		}
+		base = scheme + "://" + r.Host
+	}
+	return base + "/invite/" + token
+}
