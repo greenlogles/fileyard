@@ -64,29 +64,121 @@ type Entry struct {
 	Warning  string    `json:"warning,omitempty"` // portability warning, never blocking
 }
 
+// DefaultPageSize bounds a single listing response. A directory with 50k
+// entries would otherwise produce a very large JSON body and a page that
+// renders every row.
+const DefaultPageSize = 500
+
+// MaxPageSize caps what a client may ask for.
+const MaxPageSize = 2000
+
+// Page is one slice of a directory listing.
+type Page struct {
+	Entries []Entry `json:"entries"`
+	// Total is the number of entries in the directory, so the UI can say
+	// "showing 500 of 12,438" rather than leaving the user guessing.
+	Total int `json:"total"`
+	// NextCursor is empty when this is the last page.
+	NextCursor string `json:"nextCursor,omitempty"`
+}
+
 // List returns a directory's contents, read from disk rather than the index.
 //
 // Reading from disk keeps a listing correct even when the index is stale, which
 // it always is for a moment after an out-of-band change. The index exists for
 // search, not for listing.
 func (s *Service) List(ctx context.Context, spaceID, dir string) ([]Entry, error) {
+	page, err := s.ListPage(ctx, spaceID, dir, "", MaxPageSize)
+	if err != nil {
+		return nil, err
+	}
+	return page.Entries, nil
+}
+
+// ListPage returns one page of a directory.
+//
+// The cursor is the last entry seen, encoded as "d|name" or "f|name", rather
+// than a numeric offset. Offsets shift when a file is added or removed
+// mid-scroll and silently skip or repeat entries; a name cursor resumes at the
+// right place because the sort order is stable (directories first, then
+// case-insensitive name).
+func (s *Service) ListPage(ctx context.Context, spaceID, dir, cursor string, limit int) (*Page, error) {
+	if limit <= 0 {
+		limit = DefaultPageSize
+	}
+	if limit > MaxPageSize {
+		limit = MaxPageSize
+	}
+
 	backend, err := s.spaces.Backend(ctx, spaceID)
 	if err != nil {
 		return nil, err
 	}
+	// One ReadDir for the whole directory: the syscall is not the expensive
+	// part, and the backend already returns entries in the sorted order the
+	// cursor depends on.
 	infos, err := backend.List(ctx, dir)
 	if err != nil {
 		return nil, mapStorageErr(err)
 	}
 
-	out := make([]Entry, 0, len(infos))
+	all := make([]Entry, 0, len(infos))
 	for _, fi := range infos {
 		if !fi.IsDir && !fi.IsRegular() {
 			continue // sockets, FIFOs, devices are not downloadable
 		}
-		out = append(out, toEntry(fi))
+		all = append(all, toEntry(fi))
 	}
-	return out, nil
+
+	start := 0
+	if cursor != "" {
+		// Resume just past the cursor. If the entry it names has since been
+		// deleted, fall back to the first entry that sorts after it rather than
+		// restarting the listing from the top.
+		for i, e := range all {
+			if entryCursor(e) == cursor {
+				start = i + 1
+				break
+			}
+			if sortsAfter(e, cursor) {
+				start = i
+				break
+			}
+		}
+	}
+
+	end := min(start+limit, len(all))
+	if start > len(all) {
+		start = len(all)
+	}
+	page := &Page{Entries: all[start:end], Total: len(all)}
+	if end < len(all) {
+		page.NextCursor = entryCursor(all[end-1])
+	}
+	return page, nil
+}
+
+// entryCursor encodes an entry's position in the sort order. The directory flag
+// leads because directories sort before files.
+func entryCursor(e Entry) string {
+	if e.IsDir {
+		return "d|" + e.Name
+	}
+	return "f|" + e.Name
+}
+
+// sortsAfter reports whether e comes after the position a cursor names.
+func sortsAfter(e Entry, cursor string) bool {
+	kind, name, ok := strings.Cut(cursor, "|")
+	if !ok {
+		return false
+	}
+	cursorIsDir := kind == "d"
+	if e.IsDir != cursorIsDir {
+		// Files sort after directories.
+		return !e.IsDir
+	}
+	return strings.ToLower(e.Name) > strings.ToLower(name)
 }
 
 func (s *Service) Stat(ctx context.Context, spaceID, filePath string) (*Entry, error) {

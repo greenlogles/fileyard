@@ -48,9 +48,16 @@ export function Browser({
   onNavigate: (path: string) => void;
 }) {
   const [entries, setEntries] = useState<Entry[]>([]);
+  const [total, setTotal] = useState(0);
+  const [cursor, setCursor] = useState<string | undefined>(undefined);
+  const [loadingMore, setLoadingMore] = useState(false);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
   const [selected, setSelected] = useState<Set<string>>(new Set());
+  // Anchor for shift-click range selection, and the row the keyboard is on.
+  const [anchor, setAnchor] = useState<string | null>(null);
+  const [focusIdx, setFocusIdx] = useState(-1);
+  const [dragOver, setDragOver] = useState<string | null>(null);
   const [viewing, setViewing] = useState<Entry | null>(null);
   const [layout, setLayout] = useState<"list" | "grid">(() =>
     (localStorage.getItem("dormer.layout") as "list" | "grid") || "list",
@@ -69,6 +76,10 @@ export function Browser({
   const fileInput = useRef<HTMLInputElement>(null);
   const folderInput = useRef<HTMLInputElement>(null);
   const uploadSeq = useRef(0);
+  // The key handler is bound once; these refs let it read current state without
+  // tearing down and rebinding the listener on every render.
+  const sortedRef = useRef<Entry[]>([]);
+  const focusIdxRef = useRef(-1);
 
   const canWrite = !space || space.role !== "viewer";
   const canManage = !space || space.role === "manager";
@@ -79,14 +90,36 @@ export function Browser({
     try {
       const res = await api.list(spaceId, path);
       setEntries(res.entries ?? []);
+      setTotal(res.total ?? (res.entries ?? []).length);
+      setCursor(res.nextCursor);
       setSelected(new Set());
+      setAnchor(null);
+      setFocusIdx(-1);
     } catch (err: any) {
       setError(err.message || "Could not open this folder");
       setEntries([]);
+      setTotal(0);
+      setCursor(undefined);
     } finally {
       setLoading(false);
     }
   }, [spaceId, path]);
+
+  // Fetch the next page. The cursor names the last entry seen rather than an
+  // offset, so entries added or removed mid-scroll do not shift the window.
+  const loadMore = useCallback(async () => {
+    if (!cursor || loadingMore) return;
+    setLoadingMore(true);
+    try {
+      const res = await api.list(spaceId, path, cursor);
+      setEntries((prev) => [...prev, ...(res.entries ?? [])]);
+      setCursor(res.nextCursor);
+    } catch (err: any) {
+      setError(err.message || "Could not load more");
+    } finally {
+      setLoadingMore(false);
+    }
+  }, [spaceId, path, cursor, loadingMore]);
 
   useEffect(() => {
     void load();
@@ -95,6 +128,67 @@ export function Browser({
   useEffect(() => {
     localStorage.setItem("dormer.layout", layout);
   }, [layout]);
+
+  // Keyboard navigation. Bound to the window rather than a focused list so it
+  // works immediately on arrival, but it stands aside whenever a text field or
+  // a dialog has focus, so typing in a filename box still types.
+  useEffect(() => {
+    const onKey = (ev: KeyboardEvent) => {
+      const el = document.activeElement;
+      const typing = el instanceof HTMLInputElement || el instanceof HTMLTextAreaElement ||
+        el instanceof HTMLSelectElement || (el as HTMLElement | null)?.isContentEditable;
+      if (typing || viewing || renaming || sharing || newFolderOpen) return;
+      if (ev.metaKey || ev.ctrlKey || ev.altKey) return;
+
+      const list = sortedRef.current;
+      if (!list.length) return;
+
+      switch (ev.key) {
+        case "ArrowDown":
+          ev.preventDefault();
+          setFocusIdx((i) => Math.min(i + 1, list.length - 1));
+          break;
+        case "ArrowUp":
+          ev.preventDefault();
+          setFocusIdx((i) => Math.max(i - 1, 0));
+          break;
+        case "Home":
+          ev.preventDefault();
+          setFocusIdx(0);
+          break;
+        case "End":
+          ev.preventDefault();
+          setFocusIdx(list.length - 1);
+          break;
+        case "Enter": {
+          const e = list[focusIdxRef.current];
+          if (e) { ev.preventDefault(); open(e); }
+          break;
+        }
+        case " ": {
+          const e = list[focusIdxRef.current];
+          if (e) { ev.preventDefault(); toggleSelect(e.path, true); }
+          break;
+        }
+        case "Backspace":
+          if (path) { ev.preventDefault(); onNavigate(parentPath(path)); }
+          break;
+        case "Escape":
+          setSelected(new Set());
+          setFocusIdx(-1);
+          break;
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [viewing, renaming, sharing, newFolderOpen, path]);
+
+  // Keep the focused row on screen as the arrows move it.
+  useEffect(() => {
+    if (focusIdx < 0) return;
+    document.querySelector(`[data-row="${focusIdx}"]`)?.scrollIntoView({ block: "nearest" });
+  }, [focusIdx]);
 
   const sorted = [...entries].sort((a, b) => {
     // Directories always lead regardless of the active sort: mixing them into
@@ -106,6 +200,9 @@ export function Browser({
     else cmp = new Date(a.modTime).getTime() - new Date(b.modTime).getTime();
     return cmp * sort.dir;
   });
+
+  sortedRef.current = sorted;
+  focusIdxRef.current = focusIdx;
 
   const previewable = sorted.filter((e) => !e.isDir && e.preview);
 
@@ -120,6 +217,25 @@ export function Browser({
       else next.add(p);
       return next;
     });
+    setAnchor(p);
+  }
+
+  // Shift-click selects everything between the anchor and the clicked row, the
+  // behaviour every file manager has.
+  function selectRange(to: string) {
+    const from = anchor ?? sorted[0]?.path;
+    if (!from) return;
+    const a = sorted.findIndex((e) => e.path === from);
+    const b = sorted.findIndex((e) => e.path === to);
+    if (a < 0 || b < 0) return;
+    const [lo, hi] = a <= b ? [a, b] : [b, a];
+    setSelected(new Set(sorted.slice(lo, hi + 1).map((e) => e.path)));
+  }
+
+  function onRowClick(e: Entry, ev: { metaKey: boolean; ctrlKey: boolean; shiftKey: boolean }) {
+    if (ev.shiftKey) selectRange(e.path);
+    else if (ev.metaKey || ev.ctrlKey) toggleSelect(e.path, true);
+    else open(e);
   }
 
   function open(e: Entry) {
@@ -253,6 +369,38 @@ export function Browser({
     }
   }
 
+  // Move by dropping a selection onto a folder row.
+  async function moveInto(targetDir: string, paths: string[]) {
+    try {
+      for (const p of paths) {
+        const name = p.split("/").pop()!;
+        const dest = targetDir ? `${targetDir}/${name}` : name;
+        if (dest === p) continue;
+        await api.move(spaceId, p, dest);
+      }
+      setNotice(`Moved ${paths.length} item${paths.length > 1 ? "s" : ""} into ${targetDir || "the space root"}.`);
+      await load();
+    } catch (err: any) {
+      setError(err.message || "Could not move");
+    }
+  }
+
+  async function copySelected() {
+    const targets = Array.from(selected);
+    if (!targets.length) return;
+    try {
+      for (const p of targets) {
+        const ext = p.includes(".") ? p.slice(p.lastIndexOf(".")) : "";
+        const base = ext ? p.slice(0, -ext.length) : p;
+        await api.copy(spaceId, p, `${base} (copy)${ext}`);
+      }
+      setNotice(`Copied ${targets.length} item${targets.length > 1 ? "s" : ""}.`);
+      await load();
+    } catch (err: any) {
+      setError(err.message || "Could not copy");
+    }
+  }
+
   async function downloadSelected() {
     const targets = selected.size ? Array.from(selected) : entries.map((e) => e.path);
     if (!targets.length) return;
@@ -303,11 +451,17 @@ export function Browser({
 
         <div className="spacer" />
 
+        {total > entries.length && (
+          <span className="hint">showing {entries.length} of {total.toLocaleString()}</span>
+        )}
         {selected.size > 0 && (
           <>
             <span className="badge">{selected.size} selected</span>
             {canWrite && (
-              <button className="btn sm danger" onClick={deleteSelected}>Delete</button>
+              <>
+                <button className="btn sm" onClick={copySelected}>Copy</button>
+                <button className="btn sm danger" onClick={deleteSelected}>Delete</button>
+              </>
             )}
           </>
         )}
@@ -364,7 +518,7 @@ export function Browser({
               <div
                 key={e.path}
                 className={`tile${selected.has(e.path) ? " selected" : ""}`}
-                onClick={(ev) => (ev.metaKey || ev.ctrlKey ? toggleSelect(e.path, true) : open(e))}
+                onClick={(ev) => onRowClick(e, ev)}
               >
                 <div className="tile-media">
                   {!e.isDir && e.ext && canThumbnail.has(e.ext) ? (
@@ -389,8 +543,43 @@ export function Browser({
               </tr>
             </thead>
             <tbody>
-              {sorted.map((e) => (
-                <tr key={e.path} className={selected.has(e.path) ? "selected" : ""}>
+              {sorted.map((e, i) => (
+                <tr
+                  key={e.path}
+                  data-row={i}
+                  className={
+                    (selected.has(e.path) ? "selected" : "") +
+                    (focusIdx === i ? " focused" : "") +
+                    (dragOver === e.path ? " drop-target" : "")
+                  }
+                  draggable={canWrite}
+                  onDragStart={(ev) => {
+                    // Drag the whole selection when the dragged row is part of
+                    // it; otherwise drag just this row.
+                    const paths = selected.has(e.path) ? Array.from(selected) : [e.path];
+                    ev.dataTransfer.setData("application/x-dormer-paths", JSON.stringify(paths));
+                    ev.dataTransfer.effectAllowed = "move";
+                  }}
+                  onDragOver={(ev) => {
+                    if (!canWrite || !e.isDir) return;
+                    if (!ev.dataTransfer.types.includes("application/x-dormer-paths")) return;
+                    ev.preventDefault();
+                    ev.stopPropagation();
+                    setDragOver(e.path);
+                  }}
+                  onDragLeave={() => setDragOver((d) => (d === e.path ? null : d))}
+                  onDrop={(ev) => {
+                    const raw = ev.dataTransfer.getData("application/x-dormer-paths");
+                    if (!raw || !e.isDir) return;
+                    ev.preventDefault();
+                    ev.stopPropagation();
+                    setDragOver(null);
+                    setDragging(false);
+                    const paths: string[] = JSON.parse(raw);
+                    // Dropping a folder into itself would move it inside itself.
+                    void moveInto(e.path, paths.filter((p) => p !== e.path));
+                  }}
+                >
                   <td className="col-icon">
                     {!e.isDir && e.ext && canThumbnail.has(e.ext) ? (
                       <img className="thumb" src={api.thumbURL(spaceId, e.path)} alt="" loading="lazy" />
@@ -401,7 +590,7 @@ export function Browser({
                   <td>
                     <div
                       className="name-cell"
-                      onClick={(ev) => (ev.metaKey || ev.ctrlKey || ev.shiftKey ? toggleSelect(e.path, true) : open(e))}
+                      onClick={(ev) => { setFocusIdx(i); onRowClick(e, ev); }}
                     >
                       <span className="label" title={e.path}>{e.name}</span>
                       {e.warning && (
@@ -426,6 +615,14 @@ export function Browser({
               ))}
             </tbody>
           </table>
+        )}
+
+        {cursor && (
+          <div style={{ padding: 16, textAlign: "center" }}>
+            <button className="btn" onClick={loadMore} disabled={loadingMore}>
+              {loadingMore ? <span className="spin" /> : `Load more (${entries.length} of ${total.toLocaleString()})`}
+            </button>
+          </div>
         )}
       </div>
 

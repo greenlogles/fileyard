@@ -200,8 +200,13 @@ export const api = {
     request<void>("DELETE", `/api/spaces/${id}/members/${userId}`),
 
   // --- files
-  list: (spaceId: string, path: string) =>
-    request<{ path: string; entries: Entry[] }>("GET", `/api/spaces/${spaceId}/files?path=${encodeURIComponent(path)}`),
+  list: (spaceId: string, path: string, cursor?: string, limit?: number) => {
+    const q = new URLSearchParams({ path });
+    if (cursor) q.set("cursor", cursor);
+    if (limit) q.set("limit", String(limit));
+    return request<{ path: string; entries: Entry[]; total: number; nextCursor?: string }>(
+      "GET", `/api/spaces/${spaceId}/files?${q}`);
+  },
   mkdir: (spaceId: string, path: string) =>
     request<Entry>("POST", `/api/spaces/${spaceId}/folder?path=${encodeURIComponent(path)}`),
   move: (spaceId: string, from: string, to: string) =>

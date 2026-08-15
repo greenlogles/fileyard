@@ -571,3 +571,9 @@ a:hover { text-decoration: underline; }
 /* An unread row carries an accent bar; colour alone would not survive a
    greyscale display or many kinds of colour blindness. */
 .notif-item.unread { box-shadow: inset 3px 0 0 var(--accent); font-weight: 550; }
+
+/* Keyboard focus is a distinct state from selection: the arrows move focus,
+   space selects, so the two must be visually separable. */
+.files tr.focused td { box-shadow: inset 0 0 0 2px var(--accent); }
+.files tr.drop-target td { background: var(--bg-active); box-shadow: inset 0 0 0 2px var(--accent); }
+.files tr[draggable="true"] .name-cell { cursor: pointer; }

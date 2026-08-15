@@ -34,12 +34,18 @@ func (s *Server) handleList(w http.ResponseWriter, r *http.Request) {
 		s.writeServiceErr(w, r, err)
 		return
 	}
-	entries, err := s.files.List(r.Context(), spaceID, dir)
+	limit, _ := strconv.Atoi(r.URL.Query().Get("limit"))
+	page, err := s.files.ListPage(r.Context(), spaceID, dir, r.URL.Query().Get("cursor"), limit)
 	if err != nil {
 		s.writeServiceErr(w, r, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"path": dir, "entries": entries})
+	writeJSON(w, http.StatusOK, map[string]any{
+		"path":       dir,
+		"entries":    page.Entries,
+		"total":      page.Total,
+		"nextCursor": page.NextCursor,
+	})
 }
 
 func (s *Server) handleDownload(w http.ResponseWriter, r *http.Request) {
