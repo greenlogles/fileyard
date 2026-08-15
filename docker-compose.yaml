@@ -9,6 +9,29 @@ services:
   dormer:
     image: ${DORMER_IMAGE:-git.lagoland.xyz/greenlogles/dormer}:${DORMER_TAG:-latest}
     restart: unless-stopped
+
+    # --- Which user the server runs as ------------------------------------
+    #
+    # It never runs as root. By default it is uid/gid 1000, which matches the
+    # first login account on most Linux systems.
+    #
+    # If you bind-mount a host directory below, its files must be readable and
+    # writable by this id, or folders will simply look empty. Administration >
+    # Storage check reports exactly which paths are unreachable.
+    #
+    # Two ways to change it, and you want one or the other, not both:
+    #
+    #   1. This line -- Docker's own mechanism, and the better option, because
+    #      the container never starts as root at all:
+    user: "${DORMER_UID:-1000}:${DORMER_GID:-1000}"
+    #
+    #   2. PUID/PGID, for when the mounted directory's ownership cannot be
+    #      changed on the host. Comment out the `user:` line above, set
+    #      user: "0:0", and set PUID/PGID in the environment below; the
+    #      entrypoint adopts those ids and drops privileges before starting.
+    #
+    # To find the right values:  id -u && id -g
+
     ports:
       - "${DORMER_PORT:-8080}:8080"
     volumes:
@@ -78,6 +101,15 @@ services:
       # bootstrap the first admin on an empty database
       DORMER_ADMIN_EMAIL: ${DORMER_ADMIN_EMAIL:-}
       DORMER_ADMIN_PASSWORD: ${DORMER_ADMIN_PASSWORD:-}
+
+      # Only used when the container starts as root (see the note above).
+      # PUID: 1000
+      # PGID: 1000
+
+      # Keep previous copies of overwritten files. A version is normally a
+      # second name for the old file rather than a second copy, so this costs
+      # very little on most filesystems.
+      DORMER_VERSIONING: ${DORMER_VERSIONING:-false}
 
   # Optional Postgres backend. SQLite remains the default and is the right
   # choice for a single-node homelab; Postgres is here for people who already

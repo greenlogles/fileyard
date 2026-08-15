@@ -367,6 +367,12 @@ export const api = {
       retention: string; enabled: boolean;
     }>("GET", "/api/admin/audit/archives"),
   adminAuditArchiveURL: (name: string) => `/api/admin/audit/archives/${encodeURIComponent(name)}`,
+  adminSelfCheck: () =>
+    request<{
+      status: "ok" | "warning" | "error";
+      uid: number; gid: number; username?: string;
+      checks: { name: string; status: "ok" | "warning" | "error"; detail: string; fix?: string }[];
+    }>("POST", "/api/admin/selfcheck"),
   adminSettings: () =>
     request<{
       settings: {

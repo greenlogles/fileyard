@@ -1,0 +1,352 @@
+// Package selfcheck verifies that the server can actually reach and write the
+// files it is responsible for.
+//
+// This exists because the failure it detects is quiet. Dormer runs as one uid;
+// the files arrive from rsync, SMB, a restored backup, or another container
+// running as a different one. Nothing announces the mismatch. A folder simply
+// appears empty, an upload fails with a permission error the user cannot act
+// on, or a scan silently skips a subtree it could not read.
+//
+// The checks answer the operator's real question -- "is my install healthy" --
+// in terms they can fix, naming the uid, the path, and the mode.
+package selfcheck
+
+import (
+	"context"
+	"fmt"
+	"io/fs"
+	"os"
+	"os/user"
+	"path/filepath"
+	"strconv"
+	"syscall"
+	"time"
+
+	"github.com/greenlogles/dormer/internal/space"
+	"github.com/greenlogles/dormer/internal/vfs"
+)
+
+// Status grades a check.
+type Status string
+
+const (
+	StatusOK    Status = "ok"
+	StatusWarn  Status = "warning"
+	StatusError Status = "error"
+)
+
+// Check is one verified property of the install.
+type Check struct {
+	Name   string `json:"name"`
+	Status Status `json:"status"`
+	Detail string `json:"detail"`
+	// Fix is what the operator should do, present only when something is wrong.
+	Fix string `json:"fix,omitempty"`
+}
+
+// Report is the whole run.
+type Report struct {
+	Status   Status        `json:"status"`
+	RanAt    time.Time     `json:"ranAt"`
+	Duration time.Duration `json:"durationNs"`
+	UID      int           `json:"uid"`
+	GID      int           `json:"gid"`
+	Username string        `json:"username,omitempty"`
+	Checks   []Check       `json:"checks"`
+}
+
+// maxUnreadableListed bounds how many offending paths are named. A tree with a
+// systematic ownership problem has thousands, and a report that lists them all
+// is unreadable and slow to produce.
+const maxUnreadableListed = 10
+
+// Runner performs the checks.
+type Runner struct {
+	dataDir string
+	spaces  *space.Service
+}
+
+func New(dataDir string, spaces *space.Service) *Runner {
+	return &Runner{dataDir: dataDir, spaces: spaces}
+}
+
+// Run executes every check. It never returns an error: a check that cannot be
+// performed is itself a finding worth reporting.
+func (r *Runner) Run(ctx context.Context) *Report {
+	start := time.Now()
+	rep := &Report{
+		RanAt:    start,
+		UID:      os.Getuid(),
+		GID:      os.Getgid(),
+		Status:   StatusOK,
+		Username: currentUsername(),
+	}
+
+	rep.add(r.checkDataDir())
+	rep.add(r.checkAtomicWrite())
+	rep.add(r.checkFreeSpace())
+	for _, c := range r.checkSpaces(ctx) {
+		rep.add(c)
+	}
+
+	rep.Duration = time.Since(start)
+	return rep
+}
+
+func (rep *Report) add(c Check) {
+	rep.Checks = append(rep.Checks, c)
+	// The worst individual result becomes the overall one; a single unreadable
+	// space is not an install that "mostly works".
+	if c.Status == StatusError || (c.Status == StatusWarn && rep.Status == StatusOK) {
+		rep.Status = c.Status
+	}
+}
+
+func (r *Runner) checkDataDir() Check {
+	fi, err := os.Stat(r.dataDir)
+	if err != nil {
+		return Check{
+			Name: "Data directory", Status: StatusError,
+			Detail: fmt.Sprintf("%s cannot be read: %v", r.dataDir, err),
+			Fix:    "Check that the volume is mounted and that the path exists.",
+		}
+	}
+	if !fi.IsDir() {
+		return Check{
+			Name: "Data directory", Status: StatusError,
+			Detail: r.dataDir + " is not a directory",
+		}
+	}
+	if err := writable(r.dataDir); err != nil {
+		return Check{
+			Name: "Data directory", Status: StatusError,
+			Detail: fmt.Sprintf("%s is not writable by uid %d: %v", r.dataDir, os.Getuid(), err),
+			Fix:    fmt.Sprintf("chown -R %d:%d %s on the host, or set PUID/PGID to the owning uid.", os.Getuid(), os.Getgid(), r.dataDir),
+		}
+	}
+	return Check{
+		Name: "Data directory", Status: StatusOK,
+		Detail: fmt.Sprintf("%s is readable and writable (mode %s)", r.dataDir, fi.Mode().Perm()),
+	}
+}
+
+// checkAtomicWrite proves the invariant every write depends on: staging in the
+// sidecar and renaming into place. A cross-device rename fails, which is what
+// happens when someone mounts a second volume inside a space.
+func (r *Runner) checkAtomicWrite() Check {
+	dir := filepath.Join(r.dataDir, "spaces")
+	if err := os.MkdirAll(dir, 0o750); err != nil {
+		return Check{
+			Name: "Atomic writes", Status: StatusError,
+			Detail: fmt.Sprintf("cannot create %s: %v", dir, err),
+		}
+	}
+
+	tmp, err := os.CreateTemp(dir, ".selfcheck-*")
+	if err != nil {
+		return Check{
+			Name: "Atomic writes", Status: StatusError,
+			Detail: fmt.Sprintf("cannot stage a temporary file in %s: %v", dir, err),
+			Fix:    "The server needs write access to the data directory.",
+		}
+	}
+	name := tmp.Name()
+	tmp.Close()
+
+	dest := name + ".renamed"
+	if err := os.Rename(name, dest); err != nil {
+		os.Remove(name)
+		return Check{
+			Name: "Atomic writes", Status: StatusError,
+			Detail: fmt.Sprintf("rename failed in %s: %v", dir, err),
+			Fix:    "Every write finishes with rename(2). If a space spans two filesystems, uploads will fail.",
+		}
+	}
+	os.Remove(dest)
+
+	return Check{
+		Name: "Atomic writes", Status: StatusOK,
+		Detail: "staging and rename both work, so uploads publish atomically",
+	}
+}
+
+func (r *Runner) checkFreeSpace() Check {
+	var st syscall.Statfs_t
+	if err := syscall.Statfs(r.dataDir, &st); err != nil {
+		return Check{
+			Name: "Free space", Status: StatusWarn,
+			Detail: fmt.Sprintf("could not measure free space: %v", err),
+		}
+	}
+	free := int64(st.Bavail) * int64(st.Bsize)
+	total := int64(st.Blocks) * int64(st.Bsize)
+	if total == 0 {
+		return Check{Name: "Free space", Status: StatusWarn, Detail: "could not measure free space"}
+	}
+	pct := float64(free) / float64(total) * 100
+
+	c := Check{
+		Name:   "Free space",
+		Detail: fmt.Sprintf("%s free of %s (%.0f%%)", humanBytes(free), humanBytes(total), pct),
+	}
+	switch {
+	case free < 512<<20:
+		c.Status = StatusError
+		c.Fix = "SQLite needs room to write. Free space before uploading anything else."
+	case pct < 5:
+		c.Status = StatusWarn
+		c.Fix = "Under 5% free. Thumbnails, versions, and the trash all grow into this."
+	default:
+		c.Status = StatusOK
+	}
+	return c
+}
+
+// checkSpaces walks every space looking for entries the server cannot read.
+//
+// This is the check that matters most: a file owned by another uid without
+// group read is invisible to a listing and skipped by the scanner, and nothing
+// anywhere else says so.
+func (r *Runner) checkSpaces(ctx context.Context) []Check {
+	spaces, err := r.spaces.ListAll(ctx)
+	if err != nil {
+		return []Check{{
+			Name: "Spaces", Status: StatusError,
+			Detail: "could not list spaces: " + err.Error(),
+		}}
+	}
+	if len(spaces) == 0 {
+		return []Check{{Name: "Spaces", Status: StatusOK, Detail: "no spaces yet"}}
+	}
+
+	var out []Check
+	for _, sp := range spaces {
+		backend, err := r.spaces.Backend(ctx, sp.ID)
+		if err != nil {
+			out = append(out, Check{
+				Name: "Space: " + sp.Name, Status: StatusError,
+				Detail: "cannot open its storage: " + err.Error(),
+			})
+			continue
+		}
+		out = append(out, r.checkSpaceTree(ctx, sp.Name, backend.Root()))
+	}
+	return out
+}
+
+func (r *Runner) checkSpaceTree(ctx context.Context, name, root string) Check {
+	var (
+		unreadable []string
+		files      int
+		dirs       int
+		truncated  bool
+	)
+
+	err := filepath.WalkDir(root, func(p string, d fs.DirEntry, err error) error {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		if err != nil {
+			if len(unreadable) < maxUnreadableListed {
+				rel, _ := filepath.Rel(root, p)
+				unreadable = append(unreadable, rel)
+			} else {
+				truncated = true
+			}
+			if d != nil && d.IsDir() {
+				return filepath.SkipDir
+			}
+			return nil
+		}
+		// The sidecar is ours and is checked by the write test instead.
+		if d.IsDir() && d.Name() == vfs.SidecarDir {
+			return filepath.SkipDir
+		}
+		if d.IsDir() {
+			dirs++
+			return nil
+		}
+		files++
+
+		// A directory that walks fine can still hold files this uid cannot
+		// open, which is exactly the silent case.
+		if len(unreadable) < maxUnreadableListed {
+			f, oerr := os.Open(p)
+			if oerr != nil {
+				rel, _ := filepath.Rel(root, p)
+				unreadable = append(unreadable, rel)
+			} else {
+				f.Close()
+			}
+		}
+		return nil
+	})
+	if err != nil && ctx.Err() != nil {
+		return Check{
+			Name: "Space: " + name, Status: StatusWarn,
+			Detail: "the check was cancelled before it finished",
+		}
+	}
+
+	if err := writable(root); err != nil {
+		return Check{
+			Name: "Space: " + name, Status: StatusError,
+			Detail: fmt.Sprintf("%s is not writable by uid %d", root, os.Getuid()),
+			Fix:    fmt.Sprintf("chown -R %d:%d %s", os.Getuid(), os.Getgid(), root),
+		}
+	}
+
+	if len(unreadable) > 0 {
+		detail := fmt.Sprintf("%d files, %d folders; cannot read: %v", files, dirs, unreadable)
+		if truncated {
+			detail += " and more"
+		}
+		return Check{
+			Name: "Space: " + name, Status: StatusError, Detail: detail,
+			Fix: fmt.Sprintf("Those entries are not readable by uid %d. Fix ownership on the host, "+
+				"or run Dormer as the uid that owns them (PUID/PGID). They are invisible in "+
+				"listings and skipped by scans until then.", os.Getuid()),
+		}
+	}
+
+	return Check{
+		Name: "Space: " + name, Status: StatusOK,
+		Detail: fmt.Sprintf("%d files and %d folders, all readable and writable", files, dirs),
+	}
+}
+
+// writable confirms the process can actually create a file, rather than
+// inferring it from the mode bits -- which say nothing about ACLs, a read-only
+// mount, or a full disk.
+func writable(dir string) error {
+	f, err := os.CreateTemp(dir, ".dormer-write-test-*")
+	if err != nil {
+		return err
+	}
+	name := f.Name()
+	f.Close()
+	return os.Remove(name)
+}
+
+func currentUsername() string {
+	if u, err := user.Current(); err == nil {
+		if u.Username != "" {
+			return u.Username
+		}
+		return u.Uid
+	}
+	return strconv.Itoa(os.Getuid())
+}
+
+func humanBytes(n int64) string {
+	const unit = 1024
+	if n < unit {
+		return fmt.Sprintf("%d B", n)
+	}
+	div, exp := int64(unit), 0
+	for m := n / unit; m >= unit; m /= unit {
+		div *= unit
+		exp++
+	}
+	return fmt.Sprintf("%.1f %cB", float64(n)/float64(div), "KMGTPE"[exp])
+}

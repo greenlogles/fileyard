@@ -233,6 +233,8 @@ export function AdminView() {
           </table>
         )}
 
+        <StorageCheck />
+
         <AuditLog />
       </div>
     </div>
@@ -488,6 +490,74 @@ function AuditLog() {
                   <td><a href={api.adminAuditArchiveURL(a.name)}>{a.name}</a></td>
                   <td>{formatBytes(a.bytes)}</td>
                   <td>{formatDate(a.modTime)}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </>
+      )}
+    </>
+  );
+}
+
+
+// Verifies the server can actually reach the files it is responsible for.
+//
+// The failure this catches is silent: files owned by a different uid are simply
+// absent from listings and skipped by scans, with nothing anywhere saying why.
+// Run on demand rather than on a timer, because it walks every space.
+function StorageCheck() {
+  const [report, setReport] = useState<Awaited<ReturnType<typeof api.adminSelfCheck>> | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+
+  async function run() {
+    setBusy(true);
+    setError("");
+    try {
+      setReport(await api.adminSelfCheck());
+    } catch (err: any) {
+      setError(err.message || "The check could not be run");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  const mark = (s: string) => (s === "ok" ? "\u2713" : s === "warning" ? "!" : "\u2717");
+  const colour = (s: string) =>
+    s === "ok" ? "var(--ok, #2e7d32)" : s === "warning" ? "var(--warn, #b26a00)" : "var(--danger, #c62828)";
+
+  return (
+    <>
+      <h2>Storage check</h2>
+      <div style={{ display: "flex", gap: 10, alignItems: "center", marginBottom: 10, flexWrap: "wrap" }}>
+        <button className="btn" onClick={() => void run()} disabled={busy}>
+          {busy ? <span className="spin" /> : "Run check"}
+        </button>
+        <span className="hint">
+          Confirms every space is readable and writable by the account the server runs as.
+        </span>
+      </div>
+
+      {error && <div className="banner error">{error}</div>}
+
+      {report && (
+        <>
+          <p className="hint" style={{ marginBottom: 8 }}>
+            Running as <strong>{report.username || "?"}</strong> (uid {report.uid}, gid {report.gid}).
+          </p>
+          <table className="table">
+            <tbody>
+              {report.checks.map((c) => (
+                <tr key={c.name}>
+                  <td style={{ width: 24, color: colour(c.status), fontWeight: 700 }}>{mark(c.status)}</td>
+                  <td style={{ whiteSpace: "nowrap" }}>{c.name}</td>
+                  <td style={{ fontSize: 12.5 }}>
+                    {c.detail}
+                    {c.fix && (
+                      <div className="hint" style={{ marginTop: 3 }}>{c.fix}</div>
+                    )}
+                  </td>
                 </tr>
               ))}
             </tbody>

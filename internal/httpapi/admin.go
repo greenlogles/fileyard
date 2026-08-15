@@ -426,3 +426,16 @@ func (s *Server) handleAdminResetTwoFactor(w http.ResponseWriter, r *http.Reques
 	})
 	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
 }
+
+// handleAdminSelfCheck verifies the server can reach and write its own files.
+//
+// Deliberately admin-only and on demand rather than periodic: it walks every
+// space, which is real work on a large library, and the answer only changes
+// when someone changes ownership on the host.
+func (s *Server) handleAdminSelfCheck(w http.ResponseWriter, r *http.Request) {
+	if s.selfcheck == nil {
+		writeErr(w, http.StatusNotFound, "the storage check is not available")
+		return
+	}
+	writeJSON(w, http.StatusOK, s.selfcheck.Run(r.Context()))
+}

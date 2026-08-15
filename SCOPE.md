@@ -458,7 +458,29 @@ unconditionally, which a browser discards over plain HTTP -- every LAN install
 could sign in and then immediately could not.
 
 **Next, in order:** SFTP → quotas → S3 backend → mobile uploader. Versioning and
-OIDC are built. Two small gaps sit outside that list and are worth taking first:
+OIDC are built.
+
+### Backlog
+
+Raised and not yet built. Ordered roughly by how much they change the shape of
+the product.
+
+| Item | Notes |
+|---|---|
+| **S3 storage backend** | `storage.Backend` was designed for this, but the mirrored-tree promise does not survive it: an S3 space is not browsable with `ls`. Likely a per-space backend choice rather than a global one, so a local space keeps the guarantee. Also loses `rename(2)` atomicity, which several invariants lean on. |
+| **User quotas** | Needs a running total per user, which the index can supply, plus enforcement at the upload and WebDAV write paths. Versions and trash have to count against it or the number lies. |
+| **`.deb` package** | `make release` already cross-compiles the binaries; this is packaging, a systemd unit, and a postinst that creates the service user. |
+| **ARM builds** | Already done — CI publishes `linux/arm64`, and `make release` covers arm64 for Linux and macOS. Nothing outstanding unless 32-bit armv7 is wanted. |
+| **Public link that both lists and accepts uploads** | Today a link is read-only or a blind drop. A combined mode is a real gap, but it is also the one that most easily leaks a folder to the internet, so it wants a deliberate design. |
+| **Chunked WebDAV uploads** | A WebDAV `PUT` is a single request, so a large file fails behind a proxy with a request-size cap (Cloudflare's is 100 MB). The browser client already chunks at 8 MB and is unaffected. No clean fix inside WebDAV itself; document the proxy setting instead. |
+
+Verified while triaging this list, and *not* outstanding:
+
+- **Resumable uploads** exist. Files over 8 MB are chunked into 8 MB `PATCH`
+  requests that resume from the server's real offset, so a Cloudflare tunnel's
+  100 MB per-request cap is never approached from the browser.
+- **Read-only vs read-write sharing** exists: `viewer` / `editor` / `manager`
+  roles for user shares, and `read` / `drop` modes for public links. Two small gaps sit outside that list and are worth taking first:
 invite emails (SMTP is wired up, invites are still copy-paste) and a warning
 when the browser reaches the server on an origin other than the configured
 base URL.

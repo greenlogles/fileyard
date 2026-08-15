@@ -27,6 +27,7 @@ import (
 	"github.com/greenlogles/dormer/internal/notify"
 	"github.com/greenlogles/dormer/internal/oidc"
 	"github.com/greenlogles/dormer/internal/secret"
+	"github.com/greenlogles/dormer/internal/selfcheck"
 	"github.com/greenlogles/dormer/internal/settings"
 	"github.com/greenlogles/dormer/internal/share"
 	"github.com/greenlogles/dormer/internal/space"
@@ -188,12 +189,13 @@ func run(args []string) error {
 		Files: fileSvc, Trash: trashSvc, Uploads: uploadSvc,
 		Index: idx, Links: linkSvc, Thumbs: thumbGen,
 		Notify: notifier, TwoFA: twoFA, Audit: auditLog,
-		Watcher:  watcher,
-		Settings: settingsStore,
-		Versions: versionSvc,
-		OIDC:     oidcProvider,
-		OIDCLink: oidcLinker,
-		DAV:      davHandler, UI: webui.Handler(),
+		Watcher:   watcher,
+		Settings:  settingsStore,
+		Versions:  versionSvc,
+		SelfCheck: selfcheck.New(cfg.Data, spaceSvc),
+		OIDC:      oidcProvider,
+		OIDCLink:  oidcLinker,
+		DAV:       davHandler, UI: webui.Handler(),
 	})
 
 	httpServer := &http.Server{

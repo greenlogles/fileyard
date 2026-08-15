@@ -235,6 +235,15 @@ history copy failed trades the file they have for the one they used to have.
 Versions live under `.yf/`, so listings, search, zip and WebDAV exclude them
 through the existing `vfs.IsHidden` check rather than any new filtering.
 
+## The container is never root
+
+`docker-entrypoint.sh` runs as `dormer` (uid 1000) by default. `PUID`/`PGID` are
+honoured only when the container is started as root, and the script drops
+privileges with `su-exec` before exec'ing the server. It deliberately does not
+chown the tree recursively: on a large library that costs minutes at every
+start, and on a shared bind mount it would rewrite ownership the operator set on
+purpose. `internal/selfcheck` reports unreachable paths instead.
+
 ## Known gaps
 
 These are real and currently unfinished. Do not describe them as working.

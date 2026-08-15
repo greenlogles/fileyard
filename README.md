@@ -180,6 +180,36 @@ Two-factor authentication is not asked for on top of SSO: how strongly the
 person was authenticated is the provider's decision, and it already has that
 policy.
 
+## Running as the right user
+
+The container never runs as root. It defaults to uid/gid 1000, which matches the
+first login account on most Linux systems.
+
+If you bind-mount a host directory, its files must be readable and writable by
+that id — otherwise folders look empty and uploads fail. Two ways to change it:
+
+```yaml
+# Docker's own mechanism, and the better one: never starts as root at all.
+user: "1001:1001"
+```
+
+```yaml
+# For when the mounted directory's ownership cannot be changed on the host.
+user: "0:0"
+environment:
+  PUID: 1001
+  PGID: 1001
+```
+
+With `PUID`/`PGID` the entrypoint adopts those ids and drops privileges before
+starting the server, so the server itself is still not root. Use one mechanism
+or the other, not both. Find your ids with `id -u && id -g`.
+
+**Administration → Storage check** verifies this: it reports the uid the server
+runs as, whether every space is readable and writable, whether atomic writes
+work, and free space — naming the exact paths it cannot reach. It is the fastest
+way to diagnose a folder that looks empty.
+
 ## Choosing a database
 
 SQLite is the default and is genuinely the better choice for a single-node

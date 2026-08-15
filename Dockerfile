@@ -79,14 +79,22 @@ COPY --from=go-builder /out/dormer /dormer
 # ---- stage 5: runtime (default target) -------------------------------------
 FROM alpine:3.21 AS runtime
 
-RUN apk add --no-cache ca-certificates tzdata wget && \
+# su-exec drops privileges in the entrypoint when PUID/PGID are used. Everything
+# else is a runtime necessity, not a convenience.
+RUN apk add --no-cache ca-certificates tzdata wget su-exec && \
     adduser -D -u 1000 -h /data dormer
 
 COPY --from=go-builder /out/dormer /usr/local/bin/dormer
+COPY docker-entrypoint.sh /usr/local/bin/docker-entrypoint.sh
+RUN chmod +x /usr/local/bin/docker-entrypoint.sh
 
 # /data holds spaces/ and the SQLite database; mount a volume here
 VOLUME ["/data"]
 WORKDIR /data
+
+# Non-root by default. Override with `user:` in compose to run as another uid,
+# or start as root with PUID/PGID and the entrypoint will adopt those ids and
+# drop privileges before starting the server. The server never runs as root.
 USER dormer
 
 EXPOSE 8080
@@ -96,4 +104,4 @@ ENV DORMER_ADDR=":8080" \
 HEALTHCHECK --interval=30s --timeout=3s --start-period=5s --retries=3 \
     CMD wget -qO- http://127.0.0.1:8080/healthz || exit 1
 
-ENTRYPOINT ["/usr/local/bin/dormer"]
+ENTRYPOINT ["/usr/local/bin/docker-entrypoint.sh"]
