@@ -1,0 +1,327 @@
+// Package share implements public links: unlisted URLs that grant access to a
+// file or folder without an account.
+package share
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+	"fmt"
+	"time"
+
+	"github.com/greenlogles/dormer/internal/auth"
+	"github.com/greenlogles/dormer/internal/db"
+	"github.com/greenlogles/dormer/internal/vfs"
+)
+
+var (
+	ErrNotFound     = errors.New("link not found")
+	ErrExpired      = errors.New("link has expired")
+	ErrRevoked      = errors.New("link has been revoked")
+	ErrExhausted    = errors.New("link has reached its download limit")
+	ErrNeedPassword = errors.New("link requires a password")
+	ErrBadPassword  = errors.New("incorrect password")
+	ErrNotDropbox   = errors.New("link does not accept uploads")
+	ErrIsDropbox    = errors.New("link does not permit listing or download")
+)
+
+// Mode distinguishes a read link from a file drop.
+type Mode string
+
+const (
+	// ModeRead serves the file or folder behind the link.
+	ModeRead Mode = "read"
+	// ModeDrop accepts uploads and grants no listing at all, so a contributor
+	// cannot enumerate what others have submitted.
+	ModeDrop Mode = "drop"
+)
+
+func (m Mode) Valid() bool { return m == ModeRead || m == ModeDrop }
+
+type Link struct {
+	ID            string     `json:"id"`
+	SpaceID       string     `json:"spaceId"`
+	Path          string     `json:"path"`
+	Mode          Mode       `json:"mode"`
+	HasPassword   bool       `json:"hasPassword"`
+	ExpiresAt     *time.Time `json:"expiresAt,omitempty"`
+	MaxDownloads  *int       `json:"maxDownloads,omitempty"`
+	DownloadCount int        `json:"downloadCount"`
+	CreatedBy     string     `json:"createdBy"`
+	CreatedAt     time.Time  `json:"createdAt"`
+	RevokedAt     *time.Time `json:"revokedAt,omitempty"`
+	// Token is set only by Create, the one moment it exists in plaintext.
+	Token string `json:"token,omitempty"`
+}
+
+// Options configures a new link.
+type Options struct {
+	Mode         Mode
+	Password     string
+	ExpiresAt    *time.Time
+	MaxDownloads *int
+}
+
+type Service struct {
+	db *db.DB
+}
+
+func NewService(database *db.DB) *Service { return &Service{db: database} }
+
+// Create issues a link. Only the token hash is stored, so the URL must be copied
+// now; it cannot be recovered later.
+func (s *Service) Create(ctx context.Context, spaceID, filePath, createdBy string, opts Options) (*Link, error) {
+	clean, err := vfs.CleanPath(filePath)
+	if err != nil {
+		return nil, err
+	}
+	if opts.Mode == "" {
+		opts.Mode = ModeRead
+	}
+	if !opts.Mode.Valid() {
+		return nil, fmt.Errorf("unknown share mode %q", opts.Mode)
+	}
+	if opts.MaxDownloads != nil && *opts.MaxDownloads < 1 {
+		return nil, errors.New("download limit must be at least 1")
+	}
+	if opts.ExpiresAt != nil && opts.ExpiresAt.Before(time.Now()) {
+		return nil, errors.New("expiry is in the past")
+	}
+
+	token, err := auth.NewToken()
+	if err != nil {
+		return nil, err
+	}
+
+	passwordHash := ""
+	if opts.Password != "" {
+		// A share password is a second factor on an already-unguessable URL, not
+		// the only thing standing between an attacker and the data, so the
+		// argon2 cost here is the same as for accounts but the entropy
+		// requirement is deliberately not enforced.
+		passwordHash, err = auth.HashPassword(opts.Password, auth.DefaultParams())
+		if err != nil {
+			return nil, err
+		}
+	}
+
+	now := db.Now()
+	l := &Link{
+		ID:           auth.NewID(),
+		SpaceID:      spaceID,
+		Path:         clean,
+		Mode:         opts.Mode,
+		HasPassword:  passwordHash != "",
+		ExpiresAt:    opts.ExpiresAt,
+		MaxDownloads: opts.MaxDownloads,
+		CreatedBy:    createdBy,
+		CreatedAt:    db.ToTime(now),
+		Token:        token,
+	}
+
+	var expiresMs, maxDl any
+	if opts.ExpiresAt != nil {
+		expiresMs = opts.ExpiresAt.UnixMilli()
+	}
+	if opts.MaxDownloads != nil {
+		maxDl = *opts.MaxDownloads
+	}
+
+	_, err = s.db.ExecContext(ctx, `
+		INSERT INTO public_links
+			(id, token_hash, space_id, path, mode, password_hash, expires_at, max_downloads, created_by, created_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		l.ID, auth.HashToken(token), spaceID, clean, string(opts.Mode),
+		passwordHash, expiresMs, maxDl, createdBy, now)
+	if err != nil {
+		return nil, fmt.Errorf("create share link: %w", err)
+	}
+	return l, nil
+}
+
+// Resolve validates a token and returns the link.
+//
+// password may be empty; ErrNeedPassword tells the caller to prompt. Expiry,
+// revocation, and the download limit are all checked here so no caller can
+// forget one.
+func (s *Service) Resolve(ctx context.Context, token, password string) (*Link, error) {
+	var (
+		l            Link
+		mode         string
+		passwordHash string
+		expiresAt    sql.NullInt64
+		maxDownloads sql.NullInt64
+		createdAt    int64
+		revokedAt    sql.NullInt64
+	)
+	err := s.db.QueryRowContext(ctx, `
+		SELECT id, space_id, path, mode, password_hash, expires_at, max_downloads,
+		       download_count, created_by, created_at, revoked_at
+		FROM public_links WHERE token_hash = ?`, auth.HashToken(token)).
+		Scan(&l.ID, &l.SpaceID, &l.Path, &mode, &passwordHash, &expiresAt,
+			&maxDownloads, &l.DownloadCount, &l.CreatedBy, &createdAt, &revokedAt)
+
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, ErrNotFound
+	}
+	if err != nil {
+		return nil, fmt.Errorf("resolve share link: %w", err)
+	}
+
+	l.Mode = Mode(mode)
+	l.HasPassword = passwordHash != ""
+	l.CreatedAt = db.ToTime(createdAt)
+	if expiresAt.Valid {
+		t := db.ToTime(expiresAt.Int64)
+		l.ExpiresAt = &t
+	}
+	if maxDownloads.Valid {
+		n := int(maxDownloads.Int64)
+		l.MaxDownloads = &n
+	}
+	if revokedAt.Valid {
+		t := db.ToTime(revokedAt.Int64)
+		l.RevokedAt = &t
+		return nil, ErrRevoked
+	}
+
+	if l.ExpiresAt != nil && l.ExpiresAt.Before(time.Now()) {
+		return nil, ErrExpired
+	}
+	if l.MaxDownloads != nil && l.DownloadCount >= *l.MaxDownloads {
+		return nil, ErrExhausted
+	}
+
+	if passwordHash != "" {
+		if password == "" {
+			return nil, ErrNeedPassword
+		}
+		ok, err := auth.VerifyPassword(password, passwordHash)
+		if err != nil {
+			return nil, fmt.Errorf("verify share password: %w", err)
+		}
+		if !ok {
+			return nil, ErrBadPassword
+		}
+	}
+
+	l.Token = "" // never echo the token back
+	return &l, nil
+}
+
+// RecordDownload increments the counter, enforcing the limit atomically.
+//
+// The guard is in the UPDATE rather than a read-then-write, so concurrent
+// downloads of a one-shot link cannot both succeed.
+func (s *Service) RecordDownload(ctx context.Context, linkID string) error {
+	res, err := s.db.ExecContext(ctx, `
+		UPDATE public_links SET download_count = download_count + 1
+		WHERE id = ? AND revoked_at IS NULL
+		  AND (max_downloads IS NULL OR download_count < max_downloads)`, linkID)
+	if err != nil {
+		return fmt.Errorf("record download: %w", err)
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return ErrExhausted
+	}
+	return nil
+}
+
+func (s *Service) Revoke(ctx context.Context, linkID string) error {
+	res, err := s.db.ExecContext(ctx,
+		`UPDATE public_links SET revoked_at = ? WHERE id = ? AND revoked_at IS NULL`,
+		db.Now(), linkID)
+	if err != nil {
+		return fmt.Errorf("revoke link: %w", err)
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return ErrNotFound
+	}
+	return nil
+}
+
+func (s *Service) Delete(ctx context.Context, linkID string) error {
+	res, err := s.db.ExecContext(ctx, `DELETE FROM public_links WHERE id = ?`, linkID)
+	if err != nil {
+		return fmt.Errorf("delete link: %w", err)
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return ErrNotFound
+	}
+	return nil
+}
+
+// ListForSpace returns links in a space, for its sharing panel.
+func (s *Service) ListForSpace(ctx context.Context, spaceID string) ([]Link, error) {
+	rows, err := s.db.QueryContext(ctx, `
+		SELECT id, space_id, path, mode, password_hash, expires_at, max_downloads,
+		       download_count, created_by, created_at, revoked_at
+		FROM public_links WHERE space_id = ? ORDER BY created_at DESC`, spaceID)
+	if err != nil {
+		return nil, fmt.Errorf("list links: %w", err)
+	}
+	defer rows.Close()
+	return scanLinks(rows)
+}
+
+// ListForUser returns links a user created, for their "my shares" view.
+func (s *Service) ListForUser(ctx context.Context, userID string) ([]Link, error) {
+	rows, err := s.db.QueryContext(ctx, `
+		SELECT id, space_id, path, mode, password_hash, expires_at, max_downloads,
+		       download_count, created_by, created_at, revoked_at
+		FROM public_links WHERE created_by = ? ORDER BY created_at DESC`, userID)
+	if err != nil {
+		return nil, fmt.Errorf("list links: %w", err)
+	}
+	defer rows.Close()
+	return scanLinks(rows)
+}
+
+// PurgeExpired removes links that expired long enough ago to be uninteresting,
+// keeping the table from growing without bound.
+func (s *Service) PurgeExpired(ctx context.Context, grace time.Duration) (int, error) {
+	cutoff := db.Now() - grace.Milliseconds()
+	res, err := s.db.ExecContext(ctx,
+		`DELETE FROM public_links WHERE expires_at IS NOT NULL AND expires_at < ?`, cutoff)
+	if err != nil {
+		return 0, fmt.Errorf("purge expired links: %w", err)
+	}
+	n, _ := res.RowsAffected()
+	return int(n), nil
+}
+
+func scanLinks(rows *sql.Rows) ([]Link, error) {
+	var out []Link
+	for rows.Next() {
+		var (
+			l            Link
+			mode         string
+			passwordHash string
+			expiresAt    sql.NullInt64
+			maxDownloads sql.NullInt64
+			createdAt    int64
+			revokedAt    sql.NullInt64
+		)
+		if err := rows.Scan(&l.ID, &l.SpaceID, &l.Path, &mode, &passwordHash, &expiresAt,
+			&maxDownloads, &l.DownloadCount, &l.CreatedBy, &createdAt, &revokedAt); err != nil {
+			return nil, fmt.Errorf("scan link: %w", err)
+		}
+		l.Mode = Mode(mode)
+		l.HasPassword = passwordHash != ""
+		l.CreatedAt = db.ToTime(createdAt)
+		if expiresAt.Valid {
+			t := db.ToTime(expiresAt.Int64)
+			l.ExpiresAt = &t
+		}
+		if maxDownloads.Valid {
+			n := int(maxDownloads.Int64)
+			l.MaxDownloads = &n
+		}
+		if revokedAt.Valid {
+			t := db.ToTime(revokedAt.Int64)
+			l.RevokedAt = &t
+		}
+		out = append(out, l)
+	}
+	return out, rows.Err()
+}

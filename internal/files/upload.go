@@ -1,0 +1,269 @@
+package files
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+	"time"
+
+	"github.com/greenlogles/dormer/internal/auth"
+	"github.com/greenlogles/dormer/internal/db"
+	"github.com/greenlogles/dormer/internal/vfs"
+)
+
+var (
+	ErrUploadNotFound = errors.New("upload session not found")
+	ErrOffsetMismatch = errors.New("chunk offset does not match what the server has")
+)
+
+// UploadTTL bounds how long an abandoned upload occupies disk before the
+// janitor reclaims it.
+const UploadTTL = 24 * time.Hour
+
+// Upload is a resumable upload session.
+//
+// The design is deliberately close to tus: create a session declaring the total
+// size, then PATCH successive byte ranges at a known offset. A client that
+// reconnects asks for the current offset and continues, so a 20 GB transfer
+// survives flaky Wi-Fi and a server restart.
+type Upload struct {
+	ID       string    `json:"id"`
+	SpaceID  string    `json:"spaceId"`
+	Path     string    `json:"path"`
+	Size     int64     `json:"size"`
+	Received int64     `json:"received"`
+	Created  time.Time `json:"created"`
+}
+
+type UploadService struct {
+	files *Service
+	db    *db.DB
+}
+
+func NewUploadService(files *Service, database *db.DB) *UploadService {
+	return &UploadService{files: files, db: database}
+}
+
+// Create starts a session. The destination is validated now so a client does
+// not discover a bad path only after transferring gigabytes.
+func (u *UploadService) Create(ctx context.Context, spaceID, filePath, userID string, size int64) (*Upload, error) {
+	clean, err := vfs.CleanPath(filePath)
+	if err != nil {
+		return nil, err
+	}
+	if clean == "" {
+		return nil, fmt.Errorf("%w: cannot upload to the space root", ErrIsDir)
+	}
+	if size < 0 {
+		return nil, errors.New("declared size must not be negative")
+	}
+	if u.files.maxUpload > 0 && size > u.files.maxUpload {
+		return nil, fmt.Errorf("%w: declared %d bytes", ErrTooLarge, size)
+	}
+
+	backend, err := u.files.spaces.Backend(ctx, spaceID)
+	if err != nil {
+		return nil, err
+	}
+
+	id := auth.NewID()
+	tempName := "upload-" + id
+	tempPath := filepath.Join(backend.Root(), vfs.SidecarDir, "tmp", tempName)
+	if err := os.MkdirAll(filepath.Dir(tempPath), 0o750); err != nil {
+		return nil, fmt.Errorf("create staging dir: %w", err)
+	}
+	f, err := os.OpenFile(tempPath, os.O_CREATE|os.O_WRONLY|os.O_EXCL, 0o640)
+	if err != nil {
+		return nil, fmt.Errorf("create staging file: %w", err)
+	}
+	f.Close()
+
+	now := db.Now()
+	_, err = u.db.ExecContext(ctx, `
+		INSERT INTO uploads (id, space_id, path, size, received, temp_name, created_by, created_at, updated_at, expires_at)
+		VALUES (?, ?, ?, ?, 0, ?, ?, ?, ?, ?)`,
+		id, spaceID, clean, size, tempName, userID, now, now, now+UploadTTL.Milliseconds())
+	if err != nil {
+		os.Remove(tempPath)
+		return nil, fmt.Errorf("record upload session: %w", err)
+	}
+
+	return &Upload{ID: id, SpaceID: spaceID, Path: clean, Size: size, Created: db.ToTime(now)}, nil
+}
+
+// Get returns a session so a reconnecting client can learn the current offset.
+func (u *UploadService) Get(ctx context.Context, uploadID, userID string) (*Upload, error) {
+	var (
+		up      Upload
+		owner   string
+		created int64
+	)
+	err := u.db.QueryRowContext(ctx, `
+		SELECT id, space_id, path, size, received, created_by, created_at
+		FROM uploads WHERE id = ?`, uploadID).
+		Scan(&up.ID, &up.SpaceID, &up.Path, &up.Size, &up.Received, &owner, &created)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, ErrUploadNotFound
+	}
+	if err != nil {
+		return nil, fmt.Errorf("look up upload: %w", err)
+	}
+	// A session belongs to whoever created it. Without this check, knowing an
+	// upload ID would let one user append to another's transfer.
+	if owner != userID {
+		return nil, ErrUploadNotFound
+	}
+	up.Created = db.ToTime(created)
+	return &up, nil
+}
+
+// WriteChunk appends bytes at offset. The offset must match what the server
+// already holds, so a duplicated or out-of-order chunk is rejected rather than
+// silently corrupting the file.
+func (u *UploadService) WriteChunk(ctx context.Context, uploadID, userID string, offset int64, r io.Reader) (*Upload, error) {
+	up, err := u.Get(ctx, uploadID, userID)
+	if err != nil {
+		return nil, err
+	}
+	if offset != up.Received {
+		return nil, fmt.Errorf("%w: client says %d, server has %d", ErrOffsetMismatch, offset, up.Received)
+	}
+
+	backend, err := u.files.spaces.Backend(ctx, up.SpaceID)
+	if err != nil {
+		return nil, err
+	}
+	tempPath := filepath.Join(backend.Root(), vfs.SidecarDir, "tmp", "upload-"+uploadID)
+
+	f, err := os.OpenFile(tempPath, os.O_WRONLY, 0o640)
+	if err != nil {
+		if os.IsNotExist(err) {
+			u.db.ExecContext(ctx, `DELETE FROM uploads WHERE id = ?`, uploadID)
+			return nil, fmt.Errorf("%w: staged data is gone", ErrUploadNotFound)
+		}
+		return nil, fmt.Errorf("open staged upload: %w", err)
+	}
+	defer f.Close()
+
+	if _, err := f.Seek(offset, io.SeekStart); err != nil {
+		return nil, fmt.Errorf("seek staged upload: %w", err)
+	}
+
+	// Cap the read so a client cannot exceed the size it declared.
+	var src io.Reader = r
+	if up.Size > 0 {
+		remaining := up.Size - offset
+		src = io.LimitReader(r, remaining+1)
+	}
+	n, err := io.Copy(f, src)
+	if err != nil {
+		return nil, fmt.Errorf("write chunk: %w", err)
+	}
+	if up.Size > 0 && offset+n > up.Size {
+		return nil, fmt.Errorf("%w: exceeds the declared size", ErrTooLarge)
+	}
+
+	newReceived := offset + n
+	if _, err := u.db.ExecContext(ctx,
+		`UPDATE uploads SET received = ?, updated_at = ? WHERE id = ?`,
+		newReceived, db.Now(), uploadID); err != nil {
+		return nil, fmt.Errorf("update upload progress: %w", err)
+	}
+	up.Received = newReceived
+	return up, nil
+}
+
+// Complete publishes the staged bytes to their destination.
+func (u *UploadService) Complete(ctx context.Context, uploadID, userID string) (*Entry, error) {
+	up, err := u.Get(ctx, uploadID, userID)
+	if err != nil {
+		return nil, err
+	}
+	if up.Size > 0 && up.Received != up.Size {
+		return nil, fmt.Errorf("upload is incomplete: %d of %d bytes", up.Received, up.Size)
+	}
+
+	backend, err := u.files.spaces.Backend(ctx, up.SpaceID)
+	if err != nil {
+		return nil, err
+	}
+	tempPath := filepath.Join(backend.Root(), vfs.SidecarDir, "tmp", "upload-"+uploadID)
+
+	defer u.files.lock(up.SpaceID, up.Path)()
+
+	f, err := os.Open(tempPath)
+	if err != nil {
+		return nil, fmt.Errorf("open completed upload: %w", err)
+	}
+	// Sync before publishing: the same durability requirement as any other
+	// write, since the rename below makes these bytes the user's file.
+	if err := f.Sync(); err != nil {
+		f.Close()
+		return nil, fmt.Errorf("sync completed upload: %w", err)
+	}
+	f.Close()
+
+	dst := filepath.Join(backend.Root(), filepath.FromSlash(up.Path))
+	if err := os.MkdirAll(filepath.Dir(dst), 0o750); err != nil {
+		return nil, fmt.Errorf("create destination directory: %w", err)
+	}
+	if err := os.Rename(tempPath, dst); err != nil {
+		return nil, fmt.Errorf("publish upload to %q: %w", up.Path, err)
+	}
+
+	if _, err := u.db.ExecContext(ctx, `DELETE FROM uploads WHERE id = ?`, uploadID); err != nil {
+		return nil, fmt.Errorf("clear upload session: %w", err)
+	}
+	return u.files.reindex(ctx, up.SpaceID, up.Path)
+}
+
+// Abort discards a session and its staged bytes.
+func (u *UploadService) Abort(ctx context.Context, uploadID, userID string) error {
+	up, err := u.Get(ctx, uploadID, userID)
+	if err != nil {
+		return err
+	}
+	backend, err := u.files.spaces.Backend(ctx, up.SpaceID)
+	if err != nil {
+		return err
+	}
+	os.Remove(filepath.Join(backend.Root(), vfs.SidecarDir, "tmp", "upload-"+uploadID))
+	_, err = u.db.ExecContext(ctx, `DELETE FROM uploads WHERE id = ?`, uploadID)
+	return err
+}
+
+// PurgeExpired reclaims disk from abandoned uploads. Without this, every
+// cancelled transfer would occupy its full staged size forever.
+func (u *UploadService) PurgeExpired(ctx context.Context) (int, error) {
+	rows, err := u.db.QueryContext(ctx,
+		`SELECT id, space_id FROM uploads WHERE expires_at < ?`, db.Now())
+	if err != nil {
+		return 0, fmt.Errorf("find expired uploads: %w", err)
+	}
+	type target struct{ id, spaceID string }
+	var targets []target
+	for rows.Next() {
+		var t target
+		if err := rows.Scan(&t.id, &t.spaceID); err != nil {
+			rows.Close()
+			return 0, err
+		}
+		targets = append(targets, t)
+	}
+	rows.Close()
+
+	purged := 0
+	for _, t := range targets {
+		if backend, err := u.files.spaces.Backend(ctx, t.spaceID); err == nil {
+			os.Remove(filepath.Join(backend.Root(), vfs.SidecarDir, "tmp", "upload-"+t.id))
+		}
+		if _, err := u.db.ExecContext(ctx, `DELETE FROM uploads WHERE id = ?`, t.id); err == nil {
+			purged++
+		}
+	}
+	return purged, nil
+}
