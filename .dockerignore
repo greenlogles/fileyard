@@ -1,0 +1,12 @@
+.git
+.gitignore
+data/
+dist/
+bin/
+web/node_modules
+web/dist
+internal/webui/dist
+*.db
+*.db-shm
+*.db-wal
+.env

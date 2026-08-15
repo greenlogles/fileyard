@@ -1,0 +1,47 @@
+VERSION ?= dev
+COMMIT  ?= $(shell git rev-parse --short HEAD 2>/dev/null || echo unknown)
+LDFLAGS := -s -w -X main.version=$(VERSION) -X main.commit=$(COMMIT)
+PLATFORMS := linux/amd64 linux/arm64 darwin/amd64 darwin/arm64 windows/amd64
+
+.PHONY: help web build run test tidy fmt vet clean release docker
+
+help:
+	@grep -E '^[a-z-]+:.*?## ' $(MAKEFILE_LIST) | awk 'BEGIN{FS=":.*?## "}{printf "  %-12s %s\n", $$1, $$2}'
+
+web: ## build the React UI into the embed directory
+	cd web && npm install && npm run build
+
+build: web ## build the local binary with the UI embedded
+	CGO_ENABLED=0 go build -trimpath -ldflags="$(LDFLAGS)" -o bin/dormer ./cmd/dormer
+
+run: ## run against ./data without embedding a production UI build
+	go run ./cmd/dormer --data ./data
+
+test: ## run the Go test suite
+	go test ./... -count=1
+
+tidy: ## sync go.mod/go.sum
+	go mod tidy
+
+fmt: ## gofmt the tree
+	gofmt -w $(shell find . -name '*.go' -not -path './web/*')
+
+vet: ## go vet
+	go vet ./...
+
+clean: ## remove build output
+	rm -rf bin dist web/dist internal/webui/dist
+
+release: web ## cross-compile static binaries for all platforms into dist/
+	@mkdir -p dist
+	@for p in $(PLATFORMS); do \
+		os=$${p%/*}; arch=$${p#*/}; ext=""; \
+		[ "$$os" = "windows" ] && ext=".exe"; \
+		echo "  building dist/dormer-$$os-$$arch$$ext"; \
+		CGO_ENABLED=0 GOOS=$$os GOARCH=$$arch go build -trimpath \
+			-ldflags="$(LDFLAGS)" -o dist/dormer-$$os-$$arch$$ext ./cmd/dormer || exit 1; \
+	done
+	@echo "done:" && ls -lh dist/
+
+docker: ## build the runtime image
+	docker build --build-arg VERSION=$(VERSION) --build-arg COMMIT=$(COMMIT) -t dormer:$(VERSION) .
