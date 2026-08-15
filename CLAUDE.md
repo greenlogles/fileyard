@@ -85,7 +85,7 @@ internal/storage/    Backend interface + local mirrored-tree implementation
 internal/db/         schema, migrations, sqlite pragmas
 internal/auth/       argon2id, sessions, invites, login throttling
 internal/space/      spaces, membership, folder grants, role resolution
-internal/index/      filesystem scanner and FTS5 search
+internal/index/      filesystem scanner, fsnotify watcher, FTS5 search
 internal/files/      file ops, trash, streamed zip, resumable uploads, mime
 internal/share/      public links
 internal/thumb/      thumbnail generation and cache
@@ -144,8 +144,10 @@ Dialect traps already hit once each, so they are worth knowing:
 ## Security rules
 
 - Passwords: argon2id via `internal/auth`. Never add a second hashing path.
-- Sessions: httpOnly + Secure + SameSite cookies with CSRF tokens. Not JWTs in
-  localStorage.
+- Sessions: httpOnly + SameSite cookies with CSRF tokens. Not JWTs in
+  localStorage. `Secure` is per-request (`--secure-cookies=auto`), not
+  unconditional: a browser discards a Secure cookie sent over plain HTTP, which
+  breaks every LAN install while protecting nothing there.
 - Public share tokens: 128-bit from `crypto/rand`, compared with
   `subtle.ConstantTimeCompare`. Never a sequential ID or a hash of the path.
 - Decode image dimensions with `image.DecodeConfig` and reject oversized images
@@ -165,12 +167,22 @@ Dialect traps already hit once each, so they are worth knowing:
 - Generate thumbnails asynchronously with a bounded worker pool. Peak allocation is
   48-78 MB per PNG decode, so an unbounded pool will OOM a homelab box.
 
+## The watcher is not the correctness mechanism
+
+`internal/index/watch.go` exists for latency only. The periodic rescan
+(`--rescan-interval`, floored at 1m) is what guarantees the index matches disk,
+and it runs whether or not the watcher is up. Do not "optimize" it away when the
+watcher looks reliable: inotify drops events on queue overflow, runs out of
+descriptors against a host sysctl a container cannot raise, and on NFS/SMB/FUSE
+reports this machine's own writes while staying silent about every change made
+by another client. `DetectWatchSupport` handles that last case by filesystem
+type, deliberately not by a runtime probe -- a probe's own write generates a
+local event on NFS, so it would report success for exactly the case in doubt.
+
 ## Known gaps
 
 These are real and currently unfinished. Do not describe them as working.
 
-- **fsnotify watcher**: `--watch` is accepted and documented but nothing watches
-  yet. Reconciliation happens at startup and on an explicit rescan.
 - **SMTP**: config fields exist and are unused. Invites are copy-paste links.
 - **HEIC / camera RAW**: no thumbnails; needs libvips or ffmpeg, which breaks
   the static binary.

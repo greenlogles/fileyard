@@ -64,6 +64,8 @@ export function AdminView() {
           </div>
         )}
 
+        {stats && <WatcherPanel stats={stats} />}
+
         <h2>Invitations</h2>
         <p className="hint" style={{ marginBottom: 10 }}>
           Dormer does not send email unless SMTP is configured. Create an invite and
@@ -187,6 +189,58 @@ function Stat({ label, value }: { label: string; value: string }) {
     <div>
       <div style={{ fontSize: 22, fontWeight: 650 }}>{value}</div>
       <div className="hint">{label}</div>
+    </div>
+  );
+}
+
+type Stats = NonNullable<Awaited<ReturnType<typeof api.adminStats>>>;
+
+// How out-of-band changes reach the index, and what it costs.
+//
+// This is the one piece of operational state a user cannot infer from the file
+// listing: when the watcher is off, a file copied in over rsync is genuinely
+// absent from search and listings until the next scan, and without saying so
+// the app just looks broken.
+function WatcherPanel({ stats }: { stats: Stats }) {
+  const { watcher, rescanInterval, watchMode } = stats;
+
+  return (
+    <div style={{
+      border: "1px solid var(--border)", borderRadius: 8,
+      padding: "12px 14px", marginBottom: 16,
+    }}>
+      <h2 style={{ marginTop: 0 }}>Detecting files added outside Dormer</h2>
+
+      {watcher.running ? (
+        <p className="hint">
+          <strong>Live watching is on.</strong> Files copied in over rsync, SMB, or a
+          shell appear within a few seconds. Watching {watcher.watchDirs.toLocaleString()}{" "}
+          {watcher.watchDirs === 1 ? "folder" : "folders"}.
+        </p>
+      ) : (
+        <p className="hint">
+          <strong>Live watching is off{watchMode === "false" ? " (disabled in configuration)" : ""}.</strong>{" "}
+          {watcher.reason}
+          <br />
+          Changes made outside Dormer appear at the next scan — up to{" "}
+          <strong>{rescanInterval}</strong> later.
+        </p>
+      )}
+
+      <p className="hint">
+        A full rescan runs every <strong>{rescanInterval}</strong> regardless, because a
+        watcher can miss changes and the scan is what catches them. Shortening it
+        (<code>DORMER_RESCAN_INTERVAL</code>) makes new files appear sooner, at the cost
+        of walking the whole tree and checking every file that often.
+        {!watcher.running && (
+          <>
+            {" "}
+            On a network mount that walk goes over the network, so on a large tree a very
+            short interval can cost more than it gains — start around 5m and adjust.
+          </>
+        )}{" "}
+        “Rescan all spaces” below runs one immediately.
+      </p>
     </div>
   );
 }

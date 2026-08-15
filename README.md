@@ -62,7 +62,11 @@ client your account password: the password never reaches the client, and each
 device is revocable on its own.
 
 **Out-of-band changes** — drop files in over `rsync`, SMB, or `mv` and they show
-up. A scan runs at startup, and "Rescan" is a button.
+up within seconds, via a filesystem watcher that is on by default. On network
+storage (NFS, SMB, sshfs) the watcher turns itself off, because inotify there
+reports this machine's writes but not another client's; a periodic scan covers
+those, and its interval is yours to set. A scan also runs at startup, and
+"Rescan" is a button.
 
 ## What does not work yet
 
@@ -70,11 +74,11 @@ Stated plainly so nothing here is a surprise:
 
 | Not built | Notes |
 |---|---|
-| **Live file watching** | `--watch` is accepted but nothing watches. Startup scan and manual rescan only. |
 | **Email invites** | Notification emails work when SMTP is set. Invites are still links you copy and send yourself. |
 | **HEIC / camera RAW thumbnails** | Needs libvips or ffmpeg, which would end the static single binary. **iPhone photos will not get thumbnails.** |
 | **Video transcoding** | Direct play only: H.264/AAC in MP4, VP9/Opus in WebM. An MKV with DTS audio will download but not play. |
-| **Sync clients, versioning, quotas, 2FA, OIDC, S3** | Planned. See `SCOPE.md`. |
+| **2FA in the web UI** | The backend is complete and tested; the settings and login screens do not use it yet. |
+| **Sync clients, versioning, quotas, OIDC, S3** | Planned. See `SCOPE.md`. |
 
 A streamed ZIP also has no `Content-Length`, so your browser shows no progress
 bar while it downloads. That is inherent to generating it on the fly.
@@ -90,6 +94,8 @@ Every flag has a `DORMER_`-prefixed environment variable.
 | `--base-url` | `DORMER_BASE_URL` | derived | External origin for share and invite links |
 | `--trash-retention` | `DORMER_TRASH_RETENTION` | `720h` | How long deleted files survive |
 | `--max-upload-bytes` | `DORMER_MAX_UPLOAD_BYTES` | `0` | Per-file cap, 0 for unlimited |
+| `--watch` | `DORMER_WATCH` | `auto` | Filesystem watcher. `auto` disables it on NFS/SMB/FUSE, where inotify misses other machines' changes |
+| `--rescan-interval` | `DORMER_RESCAN_INTERVAL` | `1h` | Full reconcile with disk, regardless of the watcher. Minimum `1m` |
 | `--thumb-workers` | `DORMER_THUMB_WORKERS` | `min(NumCPU,4)` | Bounded: a PNG decode peaks at 48–78 MB |
 | `--thumb-max-pixels` | `DORMER_THUMB_MAX_PIXELS` | `104857600` | Rejects decompression bombs before decoding |
 | `--secure-cookies` | `DORMER_SECURE_COOKIES` | `auto` | `auto` sets `Secure` only when the request arrived over TLS, so a plain-HTTP LAN install still logs in. `true` forces it, `false` never sets it |

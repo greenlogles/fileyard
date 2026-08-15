@@ -27,6 +27,44 @@ services:
       DORMER_DB_DRIVER: ${DORMER_DB_DRIVER:-sqlite}
       DORMER_DB_DSN: ${DORMER_DB_DSN:-}
       DORMER_LOG_LEVEL: ${DORMER_LOG_LEVEL:-info}
+
+      # --- Seeing files that other machines put there -----------------------
+      #
+      # Dormer mirrors a real directory tree, so you can drop files in over
+      # rsync, SMB, or a shell. Two mechanisms make those files appear:
+      #
+      #   the watcher       inotify; near-instant, but only on local storage
+      #   the periodic scan walks the tree; always runs, catches everything
+      #
+      # auto (default) turns the watcher on for local disks and off for NFS,
+      # SMB, FUSE (sshfs, rclone, mergerfs) and similar, where inotify reports
+      # this machine's own writes but stays silent about changes made by other
+      # clients -- the case you actually want it for. `true` forces it on if
+      # the detection is wrong about your setup; `false` turns it off.
+      DORMER_WATCH: ${DORMER_WATCH:-auto}
+      #
+      # How often the tree is reconciled regardless of the watcher. This is the
+      # backstop, so it is never off; minimum 1m.
+      #
+      #   local disk with the watcher running   1h is plenty
+      #   NFS/SMB, or the watcher off           this is your only mechanism, so
+      #                                         lower it to taste
+      #
+      # Cost: a full walk plus a stat of every file. Cheap locally, real work
+      # over a network mount -- a large tree on NFS every minute will keep the
+      # link busy and can be slower than the interval itself. Start at 5m and
+      # watch the "periodic rescan updated the index" log line.
+      DORMER_RESCAN_INTERVAL: ${DORMER_RESCAN_INTERVAL:-1h}
+      #
+      # Both are visible in Administration, together with whether the watcher
+      # actually started. To force a reconcile right now, use the Rescan button
+      # there or:
+      #   docker compose exec dormer wget -qO- --post-data= \
+      #     --header "Cookie: ..." http://127.0.0.1:8080/api/admin/scan
+      #
+      # If the watcher reports "ran out of inotify watches", raise the limit on
+      # the *host* -- a container cannot change it:
+      #   sudo sysctl -w fs.inotify.max_user_watches=524288
       # Public origin, used for invite and share links. Set it when running
       # behind a reverse proxy, or those links point at the container.
       DORMER_BASE_URL: ${DORMER_BASE_URL:-}

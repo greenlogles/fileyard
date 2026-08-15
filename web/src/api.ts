@@ -278,6 +278,9 @@ export const api = {
       spaceCount: number;
       totalBytes: number;
       spaces: { id: string; name: string; slug: string; bytes: number; scannedAt?: string }[];
+      watcher: { running: boolean; degraded: boolean; reason?: string; watchDirs: number };
+      watchMode: string;
+      rescanInterval: string;
     }>("GET", "/api/admin/stats"),
   adminScanAll: () => request<{ results: unknown[] }>("POST", "/api/admin/scan"),
 
