@@ -3,6 +3,9 @@ package httpapi
 import (
 	"errors"
 	"net/http"
+	"time"
+
+	"github.com/greenlogles/dormer/internal/dav"
 
 	"github.com/greenlogles/dormer/internal/auth"
 	"github.com/greenlogles/dormer/internal/config"
@@ -102,8 +105,13 @@ func (s *Server) handleChangePassword(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// Every other session for this user dies, which is the point of changing a
-	// password after a suspected compromise.
+	// password after a suspected compromise. App tokens go with them: a
+	// compromise that justifies a new password justifies retiring every device
+	// credential too.
 	s.auth.DeleteUserSessions(r.Context(), u.ID)
+	if err := s.auth.RevokeAllAppTokens(r.Context(), u.ID); err != nil {
+		s.log.Warn("could not revoke app tokens after password change", "user", u.ID, "error", err)
+	}
 	s.clearSessionCookie(w)
 	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
 }
@@ -241,4 +249,69 @@ func displayNameFor(u *auth.User) string {
 		return u.DisplayName + "'s Files"
 	}
 	return "My Files"
+}
+
+// ---------------------------------------------------------------- app tokens
+
+func (s *Server) handleListAppTokens(w http.ResponseWriter, r *http.Request) {
+	u := userFrom(r.Context())
+	tokens, err := s.auth.ListAppTokens(r.Context(), u.ID)
+	if err != nil {
+		s.writeServiceErr(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"tokens": tokens})
+}
+
+func (s *Server) handleCreateAppToken(w http.ResponseWriter, r *http.Request) {
+	u := userFrom(r.Context())
+	var req struct {
+		Name string `json:"name"`
+		Days int    `json:"days"` // 0 means it does not expire
+	}
+	if err := decodeJSON(r, &req); err != nil {
+		writeErr(w, http.StatusBadRequest, "invalid request body")
+		return
+	}
+
+	var ttl time.Duration
+	if req.Days > 0 {
+		ttl = time.Duration(req.Days) * 24 * time.Hour
+	}
+
+	t, err := s.auth.CreateAppToken(r.Context(), u.ID, req.Name, ttl)
+	if err != nil {
+		s.writeServiceErr(w, r, err)
+		return
+	}
+
+	// Returned once, in plaintext, here and nowhere else.
+	writeJSON(w, http.StatusCreated, map[string]any{
+		"token":    t,
+		"username": u.Email,
+		"davURL":   s.davURL(r),
+		"note":     "Copy this token now. It is stored hashed and cannot be shown again.",
+	})
+}
+
+func (s *Server) handleRevokeAppToken(w http.ResponseWriter, r *http.Request) {
+	u := userFrom(r.Context())
+	if err := s.auth.RevokeAppToken(r.Context(), u.ID, r.PathValue("tokenId")); err != nil {
+		s.writeServiceErr(w, r, err)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+// davURL is what the user types into Finder or rclone.
+func (s *Server) davURL(r *http.Request) string {
+	base := s.cfg.BaseURL
+	if base == "" {
+		scheme := "http"
+		if r.TLS != nil || r.Header.Get("X-Forwarded-Proto") == "https" {
+			scheme = "https"
+		}
+		base = scheme + "://" + r.Host
+	}
+	return base + dav.Prefix + "/"
 }

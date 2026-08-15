@@ -48,7 +48,17 @@ expiry date, and download limit. "File drop" links accept uploads while showing
 contributors nothing about the folder's contents.
 
 **Multi-user** — email and password sign-in, admin-issued invite links, per-user
-personal spaces, an admin panel for users, invites, and storage usage.
+personal spaces, space membership with viewer/editor/manager roles, an admin
+panel for users, invites, and storage usage.
+
+**Notifications** — an in-app bell when someone shares with you, uploads through
+your file-drop link, or accepts your invite. Email copies go out too if SMTP is
+configured; nothing depends on it working.
+
+**WebDAV** — mount Dormer in Finder, Windows Explorer, the iOS Files app, or
+rclone at `/dav/`. Generate a per-device token in Settings rather than handing a
+client your account password: the password never reaches the client, and each
+device is revocable on its own.
 
 **Out-of-band changes** — drop files in over `rsync`, SMB, or `mv` and they show
 up. A scan runs at startup, and "Rescan" is a button.
@@ -64,7 +74,7 @@ Stated plainly so nothing here is a surprise:
 | **Email** | SMTP settings are ignored. Invites are links you copy and send yourself. |
 | **HEIC / camera RAW thumbnails** | Needs libvips or ffmpeg, which would end the static single binary. **iPhone photos will not get thumbnails.** |
 | **Video transcoding** | Direct play only: H.264/AAC in MP4, VP9/Opus in WebM. An MKV with DTS audio will download but not play. |
-| **WebDAV, sync clients, versioning, quotas, 2FA, OIDC, S3** | Planned. See `SCOPE.md`. |
+| **Sync clients, versioning, quotas, 2FA, OIDC, S3** | Planned. See `SCOPE.md`. |
 
 A streamed ZIP also has no `Content-Length`, so your browser shows no progress
 bar while it downloads. That is inherent to generating it on the fly.
@@ -126,6 +136,9 @@ make release    # static binaries for linux/darwin/windows into dist/
 - Uploaded HTML and SVG are served as `text/plain` under a restrictive CSP, so
   a file one user uploads cannot script against another user's session.
 - Symlinks inside a space that point outside it are refused, not followed.
+- WebDAV app tokens are stored hashed and verified without a KDF, so a busy
+  client is cheap while a leaked database still yields nothing usable. Changing
+  your password revokes every device token.
 - Server admins get no implicit access to other users' files. Administering the
   install is not entitlement to read everyone's documents.
 

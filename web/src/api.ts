@@ -90,6 +90,15 @@ export interface SearchHit extends Entry {
   spaceName: string;
 }
 
+export interface AppToken {
+  id: string;
+  name: string;
+  createdAt: string;
+  lastUsedAt?: string;
+  expiresAt?: string;
+  token?: string;
+}
+
 export interface Notification {
   id: string;
   kind: "share_grant" | "share_space" | "drop_upload" | "invite_accepted";
@@ -177,6 +186,13 @@ export const api = {
   me: () => request<{ user: User; csrfToken: string }>("GET", "/api/me"),
   changePassword: (current: string, next: string) =>
     request<void>("POST", "/api/me/password", { current, new: next }),
+
+  // --- app tokens for WebDAV and other non-browser clients
+  listAppTokens: () => request<{ tokens: AppToken[] | null }>("GET", "/api/me/tokens"),
+  createAppToken: (name: string, days: number) =>
+    request<{ token: AppToken; username: string; davURL: string; note: string }>(
+      "POST", "/api/me/tokens", { name, days }),
+  revokeAppToken: (id: string) => request<void>(`DELETE`, `/api/me/tokens/${id}`),
   lookupInvite: (token: string) =>
     request<{ email: string; isAdmin: boolean; expiresAt: string }>("GET", `/api/auth/invite/${token}`),
   acceptInvite: (token: string, email: string, password: string, displayName: string) =>

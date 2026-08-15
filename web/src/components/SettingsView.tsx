@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState, type FormEvent } from "react";
-import { api, formatDate, type Grant, type ShareLink, type User } from "../api";
+import { api, formatDate, type AppToken, type Grant, type ShareLink, type User } from "../api";
 
 // Account-level settings, including the one place that answers "what have I
 // shared, and with whom?" — folder grants and public links across every space,
@@ -10,6 +10,11 @@ export function SettingsView({ user, onSignOut }: { user: User; onSignOut: () =>
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
 
+  const [tokens, setTokens] = useState<AppToken[]>([]);
+  const [tokenName, setTokenName] = useState("");
+  const [tokenDays, setTokenDays] = useState("");
+  const [fresh, setFresh] = useState<{ token: string; username: string; davURL: string } | null>(null);
+
   const [current, setCurrent] = useState("");
   const [next, setNext] = useState("");
   const [confirm, setConfirm] = useState("");
@@ -17,9 +22,12 @@ export function SettingsView({ user, onSignOut }: { user: User; onSignOut: () =>
 
   const load = useCallback(async () => {
     try {
-      const [g, l] = await Promise.all([api.mySharedGrants(), api.mySharedLinks()]);
+      const [g, l, t] = await Promise.all([
+        api.mySharedGrants(), api.mySharedLinks(), api.listAppTokens(),
+      ]);
       setGrants(g.grants ?? []);
       setLinks((l.links ?? []).filter((x) => !x.revokedAt));
+      setTokens(t.tokens ?? []);
       setError("");
     } catch (err: any) {
       setError(err.message || "Could not load your shares");
@@ -92,10 +100,103 @@ export function SettingsView({ user, onSignOut }: { user: User; onSignOut: () =>
             {busy ? <span className="spin" /> : "Change password"}
           </button>
           <p className="hint" style={{ marginTop: 8 }}>
-            This signs you out everywhere, which is the point of changing it after
-            a suspected compromise.
+            This signs you out everywhere and revokes every device token, which is
+            the point of changing it after a suspected compromise.
           </p>
         </form>
+
+        <h2>Connect a device (WebDAV)</h2>
+        <p className="hint" style={{ marginBottom: 10 }}>
+          Mount your files in Finder, Windows Explorer, the iOS Files app, or
+          rclone. Generate a token per device rather than using your account
+          password: the password never reaches the client, and you can revoke one
+          device without disturbing the others.
+        </p>
+
+        <div style={{ display: "flex", gap: 6, marginBottom: 10, flexWrap: "wrap" }}>
+          <input className="input" style={{ flex: 1, minWidth: 180 }}
+            placeholder="Device name, e.g. MacBook Finder"
+            value={tokenName} onChange={(e) => setTokenName(e.target.value)} />
+          <input className="input" style={{ width: 130 }} type="number" min={1}
+            placeholder="Never expires"
+            value={tokenDays} onChange={(e) => setTokenDays(e.target.value)} />
+          <button className="btn primary" onClick={async () => {
+            try {
+              const res = await api.createAppToken(tokenName.trim(), Number(tokenDays) || 0);
+              setFresh({ token: res.token.token!, username: res.username, davURL: res.davURL });
+              setTokenName("");
+              setTokenDays("");
+              setError("");
+              await load();
+            } catch (err: any) {
+              setError(err.message || "Could not create a token");
+            }
+          }}>
+            Generate token
+          </button>
+        </div>
+
+        {fresh && (
+          <div style={{ marginBottom: 14 }}>
+            <div className="banner warn" style={{ margin: "0 0 8px" }}>
+              Copy this now &mdash; the token is stored hashed and cannot be shown again.
+            </div>
+            <table className="table">
+              <tbody>
+                <tr>
+                  <td style={{ width: 110, color: "var(--text-muted)" }}>Server URL</td>
+                  <td><div className="copy-row">
+                    <input className="input" readOnly value={fresh.davURL} onFocus={(e) => e.target.select()} />
+                    <button className="btn" onClick={() => navigator.clipboard?.writeText(fresh.davURL)}>Copy</button>
+                  </div></td>
+                </tr>
+                <tr>
+                  <td style={{ color: "var(--text-muted)" }}>Username</td>
+                  <td><div className="copy-row">
+                    <input className="input" readOnly value={fresh.username} onFocus={(e) => e.target.select()} />
+                    <button className="btn" onClick={() => navigator.clipboard?.writeText(fresh.username)}>Copy</button>
+                  </div></td>
+                </tr>
+                <tr>
+                  <td style={{ color: "var(--text-muted)" }}>Password</td>
+                  <td><div className="copy-row">
+                    <input className="input" readOnly value={fresh.token} onFocus={(e) => e.target.select()} />
+                    <button className="btn" onClick={() => navigator.clipboard?.writeText(fresh.token)}>Copy</button>
+                  </div></td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+        )}
+
+        {tokens.length > 0 && (
+          <table className="table">
+            <thead>
+              <tr><th>Device</th><th>Created</th><th>Last used</th><th>Expires</th><th></th></tr>
+            </thead>
+            <tbody>
+              {tokens.map((t) => (
+                <tr key={t.id}>
+                  <td>{t.name}</td>
+                  <td>{formatDate(t.createdAt)}</td>
+                  <td>{t.lastUsedAt ? formatDate(t.lastUsedAt) : <span className="hint">never</span>}</td>
+                  <td>{t.expiresAt ? formatDate(t.expiresAt) : <span className="hint">never</span>}</td>
+                  <td style={{ textAlign: "right" }}>
+                    <button className="btn sm danger" onClick={async () => {
+                      try {
+                        await api.revokeAppToken(t.id);
+                        setNotice(`"${t.name}" can no longer connect.`);
+                        await load();
+                      } catch (err: any) {
+                        setError(err.message || "Could not revoke");
+                      }
+                    }}>Revoke</button>
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        )}
 
         <h2>Folders you have shared</h2>
         {grants.length === 0 ? (

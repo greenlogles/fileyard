@@ -14,6 +14,7 @@ import (
 
 	"github.com/greenlogles/dormer/internal/auth"
 	"github.com/greenlogles/dormer/internal/config"
+	"github.com/greenlogles/dormer/internal/dav"
 	"github.com/greenlogles/dormer/internal/files"
 	"github.com/greenlogles/dormer/internal/index"
 	"github.com/greenlogles/dormer/internal/notify"
@@ -40,6 +41,7 @@ type Server struct {
 	links   *share.Service
 	thumbs  *thumb.Generator
 	notify  *notify.Service
+	dav     http.Handler
 	ui      http.Handler
 }
 
@@ -55,6 +57,7 @@ type Deps struct {
 	Links   *share.Service
 	Thumbs  *thumb.Generator
 	Notify  *notify.Service
+	DAV     http.Handler
 	UI      http.Handler
 }
 
@@ -63,7 +66,7 @@ func New(d Deps) *Server {
 		cfg: d.Config, log: d.Log, auth: d.Auth, spaces: d.Spaces,
 		files: d.Files, trash: d.Trash, uploads: d.Uploads,
 		idx: d.Index, links: d.Links, thumbs: d.Thumbs,
-		notify: d.Notify, ui: d.UI,
+		notify: d.Notify, dav: d.DAV, ui: d.UI,
 	}
 }
 
@@ -95,6 +98,9 @@ func (s *Server) Handler() http.Handler {
 	authed := http.NewServeMux()
 	authed.HandleFunc("GET /api/me", s.handleMe)
 	authed.HandleFunc("POST /api/me/password", s.handleChangePassword)
+	authed.HandleFunc("GET /api/me/tokens", s.handleListAppTokens)
+	authed.HandleFunc("POST /api/me/tokens", s.handleCreateAppToken)
+	authed.HandleFunc("DELETE /api/me/tokens/{tokenId}", s.handleRevokeAppToken)
 
 	authed.HandleFunc("GET /api/spaces", s.handleListSpaces)
 	authed.HandleFunc("POST /api/spaces", s.handleCreateSpace)
@@ -157,6 +163,13 @@ func (s *Server) Handler() http.Handler {
 	authed.HandleFunc("POST /api/admin/scan", s.requireAdmin(s.handleAdminScanAll))
 
 	mux.Handle("/api/", s.requireSession(authed))
+
+	// WebDAV authenticates with HTTP Basic on its own: clients do not carry
+	// session cookies, and CSRF has no meaning without them.
+	if s.dav != nil {
+		mux.Handle(dav.Prefix+"/", s.dav)
+		mux.Handle(dav.Prefix, s.dav)
+	}
 
 	// Everything else is the single-page app.
 	mux.Handle("/", s.ui)

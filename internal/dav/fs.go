@@ -1,0 +1,421 @@
+// Package dav exposes spaces over WebDAV so Finder, Windows drive mapping, the
+// iOS Files app, and rclone can mount Dormer without a native client.
+//
+// The virtual layout is one directory per space at the root:
+//
+//	/dav/                 -> the spaces this user is a member of
+//	/dav/my-files/        -> that space's tree
+//
+// Folder grants are deliberately not surfaced here. A grant covers a subtree of
+// someone else's space, and inventing a synthetic mount point for it would give
+// WebDAV a path shape the rest of the app does not have. Members see spaces;
+// grantees use the web UI.
+package dav
+
+import (
+	"context"
+	"errors"
+
+	"io"
+	"io/fs"
+	"log/slog"
+	"os"
+
+	"path/filepath"
+	"strings"
+	"time"
+
+	"github.com/greenlogles/dormer/internal/space"
+	"github.com/greenlogles/dormer/internal/vfs"
+	"golang.org/x/net/webdav"
+)
+
+// FileSystem is a webdav.FileSystem scoped to one user, built per request.
+type FileSystem struct {
+	spaces *space.Service
+	userID string
+	log    *slog.Logger
+}
+
+var _ webdav.FileSystem = (*FileSystem)(nil)
+
+func NewFileSystem(spaces *space.Service, userID string, log *slog.Logger) *FileSystem {
+	return &FileSystem{spaces: spaces, userID: userID, log: log}
+}
+
+// resolve splits a WebDAV path into the space it names and the path inside it,
+// then authorizes the user for the requested role.
+//
+// An empty slug means the synthetic root. Every operation goes through here, so
+// there is no path into the filesystem that skips the permission check.
+func (f *FileSystem) resolve(ctx context.Context, name string, need space.Role) (sp *space.Space, rel string, err error) {
+	trimmed := strings.Trim(strings.ReplaceAll(name, "\\", "/"), "/")
+	if trimmed == "" {
+		return nil, "", nil // the root
+	}
+
+	slug, rest, _ := strings.Cut(trimmed, "/")
+
+	spaces, err := f.spaces.ListForUser(ctx, f.userID)
+	if err != nil {
+		return nil, "", err
+	}
+	var found *space.Space
+	for i := range spaces {
+		if spaces[i].Slug == slug {
+			found = &spaces[i]
+			break
+		}
+	}
+	if found == nil {
+		// Indistinguishable from a space that does not exist, so probing cannot
+		// enumerate other people's spaces.
+		return nil, "", os.ErrNotExist
+	}
+
+	clean, err := vfs.CleanPath(rest)
+	if err != nil {
+		return nil, "", os.ErrInvalid
+	}
+	if _, err := f.spaces.Require(ctx, f.userID, found.ID, clean, need); err != nil {
+		return nil, "", os.ErrPermission
+	}
+	return found, clean, nil
+}
+
+func (f *FileSystem) realPath(ctx context.Context, sp *space.Space, rel string) (string, error) {
+	backend, err := f.spaces.Backend(ctx, sp.ID)
+	if err != nil {
+		return "", err
+	}
+	if rel == "" {
+		return backend.Root(), nil
+	}
+	return filepath.Join(backend.Root(), filepath.FromSlash(rel)), nil
+}
+
+func (f *FileSystem) Stat(ctx context.Context, name string) (os.FileInfo, error) {
+	sp, rel, err := f.resolve(ctx, name, space.RoleViewer)
+	if err != nil {
+		return nil, err
+	}
+	if sp == nil {
+		return rootInfo{}, nil
+	}
+	real, err := f.realPath(ctx, sp, rel)
+	if err != nil {
+		return nil, err
+	}
+	fi, err := os.Stat(real)
+	if err != nil {
+		return nil, err
+	}
+	// At a space root, report the slug as the name so a client sees the space
+	// directory rather than the on-disk directory name.
+	if rel == "" {
+		return renamed{FileInfo: fi, name: sp.Slug}, nil
+	}
+	return fi, nil
+}
+
+func (f *FileSystem) Mkdir(ctx context.Context, name string, perm os.FileMode) error {
+	sp, rel, err := f.resolve(ctx, name, space.RoleEditor)
+	if err != nil {
+		return err
+	}
+	if sp == nil || rel == "" {
+		// Spaces are created in the app, not by mkdir at the WebDAV root.
+		return os.ErrPermission
+	}
+	real, err := f.realPath(ctx, sp, rel)
+	if err != nil {
+		return err
+	}
+	return os.Mkdir(real, 0o750)
+}
+
+func (f *FileSystem) RemoveAll(ctx context.Context, name string) error {
+	sp, rel, err := f.resolve(ctx, name, space.RoleEditor)
+	if err != nil {
+		return err
+	}
+	if sp == nil || rel == "" {
+		// Deleting a whole space over WebDAV is too easy to do by accident.
+		return os.ErrPermission
+	}
+	real, err := f.realPath(ctx, sp, rel)
+	if err != nil {
+		return err
+	}
+	return os.RemoveAll(real)
+}
+
+func (f *FileSystem) Rename(ctx context.Context, oldName, newName string) error {
+	oldSp, oldRel, err := f.resolve(ctx, oldName, space.RoleEditor)
+	if err != nil {
+		return err
+	}
+	newSp, newRel, err := f.resolve(ctx, newName, space.RoleEditor)
+	if err != nil {
+		return err
+	}
+	if oldSp == nil || newSp == nil || oldRel == "" || newRel == "" {
+		return os.ErrPermission
+	}
+	// Cross-space renames would be a copy across two roots that may be on
+	// different filesystems; refuse rather than half-perform it.
+	if oldSp.ID != newSp.ID {
+		return os.ErrInvalid
+	}
+	oldReal, err := f.realPath(ctx, oldSp, oldRel)
+	if err != nil {
+		return err
+	}
+	newReal, err := f.realPath(ctx, newSp, newRel)
+	if err != nil {
+		return err
+	}
+	if err := os.MkdirAll(filepath.Dir(newReal), 0o750); err != nil {
+		return err
+	}
+	return os.Rename(oldReal, newReal)
+}
+
+func (f *FileSystem) OpenFile(ctx context.Context, name string, flag int, perm os.FileMode) (webdav.File, error) {
+	writing := flag&(os.O_WRONLY|os.O_RDWR|os.O_CREATE|os.O_TRUNC|os.O_APPEND) != 0
+
+	need := space.RoleViewer
+	if writing {
+		need = space.RoleEditor
+	}
+	sp, rel, err := f.resolve(ctx, name, need)
+	if err != nil {
+		return nil, err
+	}
+
+	// The synthetic root: a directory whose children are the user's spaces.
+	if sp == nil {
+		if writing {
+			return nil, os.ErrPermission
+		}
+		spaces, err := f.spaces.ListForUser(ctx, f.userID)
+		if err != nil {
+			return nil, err
+		}
+		infos := make([]fs.FileInfo, 0, len(spaces))
+		for _, s := range spaces {
+			infos = append(infos, spaceInfo{slug: s.Slug, mod: s.CreatedAt})
+		}
+		return &rootDir{infos: infos}, nil
+	}
+
+	real, err := f.realPath(ctx, sp, rel)
+	if err != nil {
+		return nil, err
+	}
+
+	if !writing {
+		file, err := os.Open(real)
+		if err != nil {
+			return nil, err
+		}
+		return &readFile{File: file}, nil
+	}
+
+	backend, err := f.spaces.Backend(ctx, sp.ID)
+	if err != nil {
+		return nil, err
+	}
+	return newAtomicFile(backend.Root(), real, flag)
+}
+
+// ---------------------------------------------------------------- file types
+
+// readFile satisfies webdav.File for reads. Write returns an error rather than
+// silently succeeding, so a client that opened read-only and then writes gets a
+// failure instead of losing data.
+type readFile struct{ *os.File }
+
+func (r *readFile) Write([]byte) (int, error) {
+	return 0, os.ErrPermission
+}
+
+// Readdir filters the sidecar out of every directory listing.
+//
+// os.File.Readdir would return .yf, and while a PROPFIND happens not to render
+// it today (stat-ing it fails), that is incidental. The rule is that .yf never
+// appears in a WebDAV response, so it is enforced here at the lowest level
+// rather than left to depend on how the library walks a tree.
+func (r *readFile) Readdir(count int) ([]fs.FileInfo, error) {
+	// Read everything and filter, then honour count from what remains. Passing
+	// count through would return short pages whenever a filtered entry lands in
+	// the batch, which some clients read as end-of-directory.
+	all, err := r.File.Readdir(-1)
+	if err != nil {
+		return nil, err
+	}
+	kept := all[:0]
+	for _, fi := range all {
+		if vfs.IsHidden(fi.Name()) {
+			continue
+		}
+		// Sockets, FIFOs, and devices are not files a client can usefully read,
+		// and opening a FIFO would block the connection forever.
+		if !fi.IsDir() && !fi.Mode().IsRegular() {
+			continue
+		}
+		kept = append(kept, fi)
+	}
+	if count <= 0 || count >= len(kept) {
+		return kept, nil
+	}
+	return kept[:count], nil
+}
+
+// atomicFile stages writes in the space sidecar and publishes with rename(2) on
+// Close, preserving the invariant that a user-visible path is never written in
+// place (CLAUDE.md). A WebDAV client may seek and rewrite arbitrary ranges, so
+// the staging file must be a real seekable file rather than a buffer.
+type atomicFile struct {
+	tmp    *os.File
+	dest   string
+	closed bool
+}
+
+func newAtomicFile(spaceRoot, dest string, flag int) (*atomicFile, error) {
+	if err := os.MkdirAll(filepath.Dir(dest), 0o750); err != nil {
+		return nil, err
+	}
+	tmpDir := filepath.Join(spaceRoot, vfs.SidecarDir, "tmp")
+	if err := os.MkdirAll(tmpDir, 0o750); err != nil {
+		return nil, err
+	}
+	tmp, err := os.CreateTemp(tmpDir, "dav-*")
+	if err != nil {
+		return nil, err
+	}
+
+	// Unless the client asked to truncate, start from the current contents so a
+	// partial-range write does not blank the rest of the file.
+	if flag&os.O_TRUNC == 0 {
+		if src, err := os.Open(dest); err == nil {
+			_, copyErr := io.Copy(tmp, src)
+			src.Close()
+			if copyErr != nil {
+				tmp.Close()
+				os.Remove(tmp.Name())
+				return nil, copyErr
+			}
+			if _, err := tmp.Seek(0, io.SeekStart); err != nil {
+				tmp.Close()
+				os.Remove(tmp.Name())
+				return nil, err
+			}
+		} else if !errors.Is(err, os.ErrNotExist) {
+			tmp.Close()
+			os.Remove(tmp.Name())
+			return nil, err
+		}
+	}
+	if flag&os.O_APPEND != 0 {
+		if _, err := tmp.Seek(0, io.SeekEnd); err != nil {
+			tmp.Close()
+			os.Remove(tmp.Name())
+			return nil, err
+		}
+	}
+	return &atomicFile{tmp: tmp, dest: dest}, nil
+}
+
+func (a *atomicFile) Write(p []byte) (int, error) { return a.tmp.Write(p) }
+func (a *atomicFile) Read(p []byte) (int, error)  { return a.tmp.Read(p) }
+func (a *atomicFile) Seek(off int64, whence int) (int64, error) {
+	return a.tmp.Seek(off, whence)
+}
+func (a *atomicFile) Readdir(int) ([]fs.FileInfo, error) { return nil, os.ErrInvalid }
+func (a *atomicFile) Stat() (fs.FileInfo, error)         { return a.tmp.Stat() }
+
+func (a *atomicFile) Close() error {
+	if a.closed {
+		return nil
+	}
+	a.closed = true
+	name := a.tmp.Name()
+
+	if err := a.tmp.Sync(); err != nil {
+		a.tmp.Close()
+		os.Remove(name)
+		return err
+	}
+	if err := a.tmp.Close(); err != nil {
+		os.Remove(name)
+		return err
+	}
+	if err := os.Chmod(name, 0o640); err != nil {
+		os.Remove(name)
+		return err
+	}
+	if err := os.Rename(name, a.dest); err != nil {
+		os.Remove(name)
+		return err
+	}
+	return nil
+}
+
+// rootDir is the synthetic directory listing the user's spaces.
+type rootDir struct {
+	infos []fs.FileInfo
+	off   int
+}
+
+func (r *rootDir) Close() error                   { return nil }
+func (r *rootDir) Read([]byte) (int, error)       { return 0, os.ErrInvalid }
+func (r *rootDir) Write([]byte) (int, error)      { return 0, os.ErrPermission }
+func (r *rootDir) Seek(int64, int) (int64, error) { return 0, os.ErrInvalid }
+func (r *rootDir) Stat() (fs.FileInfo, error)     { return rootInfo{}, nil }
+
+func (r *rootDir) Readdir(count int) ([]fs.FileInfo, error) {
+	if count <= 0 {
+		out := r.infos[r.off:]
+		r.off = len(r.infos)
+		return out, nil
+	}
+	if r.off >= len(r.infos) {
+		return nil, io.EOF
+	}
+	end := min(r.off+count, len(r.infos))
+	out := r.infos[r.off:end]
+	r.off = end
+	return out, nil
+}
+
+// ---------------------------------------------------------------- info types
+
+type rootInfo struct{}
+
+func (rootInfo) Name() string       { return "/" }
+func (rootInfo) Size() int64        { return 0 }
+func (rootInfo) Mode() fs.FileMode  { return fs.ModeDir | 0o555 }
+func (rootInfo) ModTime() time.Time { return time.Time{} }
+func (rootInfo) IsDir() bool        { return true }
+func (rootInfo) Sys() any           { return nil }
+
+type spaceInfo struct {
+	slug string
+	mod  time.Time
+}
+
+func (s spaceInfo) Name() string       { return s.slug }
+func (s spaceInfo) Size() int64        { return 0 }
+func (s spaceInfo) Mode() fs.FileMode  { return fs.ModeDir | 0o755 }
+func (s spaceInfo) ModTime() time.Time { return s.mod }
+func (s spaceInfo) IsDir() bool        { return true }
+func (s spaceInfo) Sys() any           { return nil }
+
+// renamed overrides the reported name, used so a space root reports its slug.
+type renamed struct {
+	fs.FileInfo
+	name string
+}
+
+func (r renamed) Name() string { return r.name }

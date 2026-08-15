@@ -49,6 +49,11 @@ paths, NUL and control characters, and normalizes Unicode to NFC (macOS sends NF
 `café` from Finder and from Chrome are otherwise different byte strings). Never call
 `filepath.Join` on raw user input.
 
+**WebDAV writes are atomic too.** `internal/dav` stages into `.yf/tmp` and
+renames on Close rather than writing the destination in place, because a client
+may seek and rewrite arbitrary ranges. Do not "simplify" it to an `os.OpenFile`
+on the real path.
+
 **`.yf/` is invisible.** The per-space sidecar holds trash, thumbnails, and upload
 temp files. It must never appear in a listing, a search result, a zip download, or a
 WebDAV response. Filter it at the lowest level, not in each handler.
@@ -71,6 +76,9 @@ internal/files/      file ops, trash, streamed zip, resumable uploads, mime
 internal/share/      public links
 internal/thumb/      thumbnail generation and cache
 internal/httpapi/    handlers and middleware
+internal/dav/        WebDAV: user-scoped FileSystem + Basic/token auth
+internal/notify/     in-app notifications, optional email copies
+internal/mail/       SMTP sender, disabled when unconfigured
 internal/webui/      embed shim for the built UI
 web/                 React + TypeScript + Vite
 ```
@@ -123,7 +131,10 @@ These are real and currently unfinished. Do not describe them as working.
 - **HEIC / camera RAW**: no thumbnails; needs libvips or ffmpeg, which breaks
   the static binary.
 - **Video transcoding**: none. Direct play only.
-- **WebDAV, versioning, quotas, 2FA, OIDC, S3 backend, sync clients**: not built.
+- **Versioning, quotas, 2FA, OIDC, S3 backend, sync clients**: not built.
+- **WebDAV folder grants**: WebDAV exposes spaces you are a member of. A grant
+  covers a subtree of someone else's space and has no mount point; grantees use
+  the web UI.
 
 ## Out of scope
 

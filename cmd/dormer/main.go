@@ -15,6 +15,7 @@ import (
 
 	"github.com/greenlogles/dormer/internal/auth"
 	"github.com/greenlogles/dormer/internal/config"
+	"github.com/greenlogles/dormer/internal/dav"
 	"github.com/greenlogles/dormer/internal/db"
 	"github.com/greenlogles/dormer/internal/files"
 	"github.com/greenlogles/dormer/internal/httpapi"
@@ -86,6 +87,7 @@ func run() error {
 		log.Info("smtp not configured; invites are copy-paste links and notifications stay in-app")
 	}
 	notifier := notify.NewService(database, mailer, cfg.BaseURL, log)
+	davHandler := dav.NewHandler(authSvc, spaceSvc, log)
 
 	if err := bootstrapAdmin(ctx, cfg, authSvc, spaceSvc, log); err != nil {
 		return err
@@ -109,7 +111,7 @@ func run() error {
 		Config: cfg, Log: log, Auth: authSvc, Spaces: spaceSvc,
 		Files: fileSvc, Trash: trashSvc, Uploads: uploadSvc,
 		Index: idx, Links: linkSvc, Thumbs: thumbGen,
-		Notify: notifier, UI: webui.Handler(),
+		Notify: notifier, DAV: davHandler, UI: webui.Handler(),
 	})
 
 	httpServer := &http.Server{
