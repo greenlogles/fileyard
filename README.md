@@ -71,7 +71,7 @@ Stated plainly so nothing here is a surprise:
 |---|---|
 | **Postgres** | The compose profile exists but the server refuses the driver — only SQLite has migrations. |
 | **Live file watching** | `--watch` is accepted but nothing watches. Startup scan and manual rescan only. |
-| **Email** | SMTP settings are ignored. Invites are links you copy and send yourself. |
+| **Email invites** | Notification emails work when SMTP is set. Invites are still links you copy and send yourself. |
 | **HEIC / camera RAW thumbnails** | Needs libvips or ffmpeg, which would end the static single binary. **iPhone photos will not get thumbnails.** |
 | **Video transcoding** | Direct play only: H.264/AAC in MP4, VP9/Opus in WebM. An MKV with DTS audio will download but not play. |
 | **Sync clients, versioning, quotas, 2FA, OIDC, S3** | Planned. See `SCOPE.md`. |
@@ -95,10 +95,27 @@ Every flag has a `DORMER_`-prefixed environment variable.
 | `--secure-cookies` | `DORMER_SECURE_COOKIES` | `true` | Set `false` only for plain-HTTP LAN testing |
 | `--trust-proxy` | `DORMER_TRUST_PROXY` | `false` | Trust `X-Forwarded-For`. **Only enable behind a proxy you control** — otherwise clients spoof their address and bypass login throttling |
 | — | `DORMER_ADMIN_EMAIL` / `_PASSWORD` | — | Creates the first admin, applied only while no users exist |
+| — | `DORMER_SMTP_HOST` / `_PORT` / `_USER` / `_PASS` / `_FROM` | — | Optional. Sends notification emails. Nothing breaks when unset |
 
 Behind a reverse proxy, set `--base-url` so share links are correct, and do not
 impose a request timeout on `/api/spaces/*/zip` or file downloads — they are
 legitimately long-lived.
+
+## Mounting over WebDAV
+
+```
+Server URL:  https://your-host/dav/
+Username:    your@email.address
+Password:    an app token from Settings (not your account password)
+```
+
+Works with Finder, Windows "Map network drive", the iOS Files app, and rclone.
+The root lists the spaces you belong to.
+
+Windows' built-in WebDAV client is slow and caps files at ~50 MB without a
+registry change; `rclone mount` is the better experience there. Folder shares
+that were granted to you do not appear over WebDAV — only spaces you are a
+member of — so use the web UI for those.
 
 ## On-disk layout
 

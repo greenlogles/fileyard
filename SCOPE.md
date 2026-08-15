@@ -422,8 +422,21 @@ escape, grant boundaries, invite races, share-link limits under concurrency.
 spaces should stay ordinary spaces (they do today, and the single code path has
 held up well).
 
-**Next, in order:** WebDAV → TOTP 2FA → fsnotify watcher → SFTP → versioning →
-quotas → OIDC → S3 backend → mobile uploader.
+### Second pass: P0–P2 delivered
+
+Everything in §10 below has since been built:
+
+- **P0** — space members panel, named grantees, settings page. Also fixed a real
+  authorization hole found while auditing: grant and link deletion took any ID
+  the caller supplied.
+- **P1** — "shared by me" in Settings, in-app notifications with a bell, and
+  optional SMTP. Web Push was skipped for the reasons given.
+- **P2** — cursor-based directory pagination, keyboard navigation, shift-range
+  selection, drag-to-move, a copy button, and **WebDAV** with per-device app
+  tokens (a refinement on the original plan, which assumed the account password).
+
+**Next, in order:** TOTP 2FA → fsnotify watcher → SFTP → versioning → quotas →
+OIDC → S3 backend → mobile uploader.
 
 ---
 
