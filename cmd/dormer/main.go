@@ -32,6 +32,9 @@ import (
 	"github.com/greenlogles/dormer/internal/space"
 	"github.com/greenlogles/dormer/internal/thumb"
 	"github.com/greenlogles/dormer/internal/twofa"
+	// Aliased: main already has a linker-set `version` variable holding the
+	// build version, which is a different thing entirely.
+	fileversion "github.com/greenlogles/dormer/internal/version"
 	"github.com/greenlogles/dormer/internal/webui"
 )
 
@@ -93,7 +96,14 @@ func run(args []string) error {
 	authSvc := auth.NewService(database).WithLogger(log)
 	spaceSvc := space.NewService(database, cfg.SpacesDir())
 	idx := index.NewScanner(database, spaceSvc, log)
-	fileSvc := files.NewService(spaceSvc, idx, cfg.MaxUploadBytes)
+	versionSvc := fileversion.NewService(database, fileversion.Policy{
+		Keep:   cfg.VersionKeep,
+		MaxAge: cfg.VersionRetention,
+	})
+	fileSvc := files.NewService(spaceSvc, idx, cfg.MaxUploadBytes).
+		WithVersioning(versionSvc, func(ctx context.Context, spaceID string) bool {
+			return spaceSvc.Versioning(ctx, spaceID, cfg.Versioning)
+		}, log)
 	trashSvc := files.NewTrashService(fileSvc, database, cfg.TrashRetention)
 	uploadSvc := files.NewUploadService(fileSvc, database)
 	linkSvc := share.NewService(database).WithLogger(log)
@@ -170,7 +180,8 @@ func run(args []string) error {
 
 	watcher := startWatcher(ctx, cfg, idx, spaceSvc, log)
 	go runRescan(ctx, cfg, idx, settingsStore, log)
-	go runJanitor(ctx, cfg, authSvc, trashSvc, uploadSvc, linkSvc, notifier, twoFA, auditLog, log)
+	go runJanitor(ctx, cfg, authSvc, trashSvc, uploadSvc, linkSvc, notifier,
+		twoFA, auditLog, versionSvc, spaceSvc, log)
 
 	srv := httpapi.New(httpapi.Deps{
 		Config: cfg, Log: log, Auth: authSvc, Spaces: spaceSvc,
@@ -179,6 +190,7 @@ func run(args []string) error {
 		Notify: notifier, TwoFA: twoFA, Audit: auditLog,
 		Watcher:  watcher,
 		Settings: settingsStore,
+		Versions: versionSvc,
 		OIDC:     oidcProvider,
 		OIDCLink: oidcLinker,
 		DAV:      davHandler, UI: webui.Handler(),
@@ -256,7 +268,8 @@ func bootstrapAdmin(ctx context.Context, cfg config.Config, authSvc *auth.Servic
 func runJanitor(ctx context.Context, cfg config.Config, authSvc *auth.Service,
 	trashSvc *files.TrashService, uploadSvc *files.UploadService,
 	linkSvc *share.Service, notifier *notify.Service,
-	twoFA *twofa.Service, auditLog *audit.Logger, log *slog.Logger) {
+	twoFA *twofa.Service, auditLog *audit.Logger,
+	versionSvc *fileversion.Service, spaceSvc *space.Service, log *slog.Logger) {
 
 	// Once at startup, then hourly. A homelab server is often powered off
 	// overnight, so waiting a full interval before the first sweep would mean it
@@ -291,6 +304,20 @@ func runJanitor(ctx context.Context, cfg config.Config, authSvc *auth.Service,
 		}
 		if err := twoFA.PurgeExpired(ctx); err != nil {
 			log.Warn("purge expired login challenges failed", "error", err)
+		}
+		// Version history: both the per-file count and the age limit, resolved
+		// against each space's real root so the files go with the rows.
+		if n, err := versionSvc.Prune(ctx, func(spaceID string) (string, bool) {
+			b, err := spaceSvc.Backend(ctx, spaceID)
+			if err != nil {
+				return "", false
+			}
+			return b.Root(), true
+		}); err != nil {
+			log.Warn("prune file versions failed", "error", err)
+		} else if n > 0 {
+			log.Info("pruned old file versions", "removed", n,
+				"keep", cfg.VersionKeep, "retention", cfg.VersionRetention)
 		}
 		if archived, deleted, err := auditLog.Rotate(ctx, cfg.AuditRetention); err != nil {
 			log.Warn("rotate audit log failed", "error", err)

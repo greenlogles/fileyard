@@ -146,6 +146,16 @@ type Config struct {
 	// field at all.
 	pinned map[string]string
 
+	// Versioning keeps previous copies of a file when it is overwritten through
+	// the app. This is the server-wide default; a space can override it.
+	Versioning bool
+	// VersionKeep is the maximum number of versions per file, 0 for unlimited.
+	VersionKeep int
+	// VersionRetention discards versions older than this, 0 to never expire by
+	// age. Both limits apply: the count bounds a file an editor saves every few
+	// minutes, the age bounds one edited once a year.
+	VersionRetention time.Duration
+
 	// OIDC is optional single sign-on. Empty issuer disables it entirely, and
 	// password sign-in always remains available so a provider outage cannot
 	// lock everyone out of their own files.
@@ -176,20 +186,22 @@ type Config struct {
 
 func Default() Config {
 	return Config{
-		Addr:           ":8080",
-		Data:           "./data",
-		DBDriver:       "sqlite",
-		LogLevel:       "info",
-		SecureCookies:  CookieSecureAuto,
-		ThumbWorkers:   min(runtime.GOMAXPROCS(0), 4),
-		ThumbMaxPixels: 100 << 20, // 100 megapixels
-		TrashRetention: 30 * 24 * time.Hour,
-		ScanOnStart:    true,
-		Watch:          WatchAuto,
-		RescanInterval: time.Hour,
-		AuditRetention: 90 * 24 * time.Hour,
-		AuditArchive:   true,
-		SMTPPort:       587,
+		Addr:             ":8080",
+		Data:             "./data",
+		DBDriver:         "sqlite",
+		LogLevel:         "info",
+		SecureCookies:    CookieSecureAuto,
+		ThumbWorkers:     min(runtime.GOMAXPROCS(0), 4),
+		ThumbMaxPixels:   100 << 20, // 100 megapixels
+		TrashRetention:   30 * 24 * time.Hour,
+		ScanOnStart:      true,
+		Watch:            WatchAuto,
+		RescanInterval:   time.Hour,
+		VersionKeep:      10,
+		VersionRetention: 30 * 24 * time.Hour,
+		AuditRetention:   90 * 24 * time.Hour,
+		AuditArchive:     true,
+		SMTPPort:         587,
 	}
 }
 
@@ -243,6 +255,9 @@ func LoadWith(args []string, register func(*flag.FlagSet)) (Config, error) {
 	envDur("DORMER_RESCAN_INTERVAL", &c.RescanInterval)
 	envDur("DORMER_AUDIT_RETENTION", &c.AuditRetention)
 	envBool("DORMER_AUDIT_ARCHIVE", &c.AuditArchive)
+	envBool("DORMER_VERSIONING", &c.Versioning)
+	envInt("DORMER_VERSION_KEEP", &c.VersionKeep)
+	envDur("DORMER_VERSION_RETENTION", &c.VersionRetention)
 
 	fs := flag.NewFlagSet(strings.ToLower(AppName), flag.ContinueOnError)
 	fs.StringVar(&c.Addr, "addr", c.Addr, "listen address")
@@ -270,6 +285,9 @@ func LoadWith(args []string, register func(*flag.FlagSet)) (Config, error) {
 	fs.StringVar(&c.OIDCAdminGroups, "oidc-admin-groups", c.OIDCAdminGroups, "comma-separated groups granting admin")
 	fs.StringVar(&c.OIDCGroupsClaim, "oidc-groups-claim", c.OIDCGroupsClaim, "claim holding group membership")
 	fs.BoolVar(&c.OIDCAllowSignup, "oidc-allow-signup", c.OIDCAllowSignup, "create accounts for unknown single sign-on identities")
+	fs.BoolVar(&c.Versioning, "versioning", c.Versioning, "keep previous copies of overwritten files (server-wide default)")
+	fs.IntVar(&c.VersionKeep, "version-keep", c.VersionKeep, "versions kept per file, 0 for unlimited")
+	fs.DurationVar(&c.VersionRetention, "version-retention", c.VersionRetention, "discard versions older than this, 0 to keep by count only")
 	fs.Int64Var(&c.MaxUploadBytes, "max-upload-bytes", c.MaxUploadBytes, "per-file upload cap, 0 for unlimited")
 
 	if register != nil {
@@ -363,6 +381,13 @@ func (c *Config) validate() error {
 		return fmt.Errorf("unknown watch %q: want auto, true, or false", c.Watch)
 	}
 	c.Watch = watch
+
+	if c.VersionKeep < 0 {
+		return fmt.Errorf("version-keep cannot be negative, got %d", c.VersionKeep)
+	}
+	if c.VersionRetention < 0 {
+		return fmt.Errorf("version-retention cannot be negative, got %s", c.VersionRetention)
+	}
 
 	if c.OIDCIssuer != "" {
 		if !strings.HasPrefix(c.OIDCIssuer, "https://") && !strings.HasPrefix(c.OIDCIssuer, "http://") {

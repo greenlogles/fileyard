@@ -217,16 +217,37 @@ with no configured admin groups reads "in no admin group" as "should not be an
 admin" and demotes its own local admins on first SSO sign-in — caught only
 because `guardLastAdmin` happened to refuse.
 
+## Versioning rides on the atomic-write invariant
+
+`internal/version` captures history in the window that temp-file + `rename(2)`
+already creates: the old file is intact, the replacement is fully written. The
+`storage.PrePublisher` hook exists for exactly that moment.
+
+`link(2)` first, `FICLONE` next, copy last. Hard links are safe here **because
+of the ordering** — the version is linked before the rename, and the rename then
+points the live path at a different inode, so a later in-place write reaches only
+the live file. Reverse that order (move the old file out, then rename the new one
+in) and there is a window where the path does not exist. Do not reorder it.
+
+A capture failure never fails the user's write: refusing an upload because the
+history copy failed trades the file they have for the one they used to have.
+
+Versions live under `.yf/`, so listings, search, zip and WebDAV exclude them
+through the existing `vfs.IsHidden` check rather than any new filtering.
+
 ## Known gaps
 
 These are real and currently unfinished. Do not describe them as working.
 
 - **Invite emails**: SMTP is wired up and sends notifications and 2FA codes, but
   an invite is still a link an admin copies and sends themselves.
+- **Out-of-band writes are not versioned**: a file replaced by rsync or SMB has
+  no history, because the old bytes are gone before the scanner sees the change.
+  Say so in the UI; do not imply otherwise.
 - **HEIC / camera RAW**: no thumbnails; needs libvips or ffmpeg, which breaks
   the static binary.
 - **Video transcoding**: none. Direct play only.
-- **Versioning, quotas, S3 backend, sync clients**: not built.
+- **Quotas, S3 backend, sync clients**: not built.
 - **WebDAV folder grants**: WebDAV exposes spaces you are a member of. A grant
   covers a subtree of someone else's space and has no mount point; grantees use
   the web UI.

@@ -25,6 +25,7 @@ import (
 	"github.com/greenlogles/dormer/internal/space"
 	"github.com/greenlogles/dormer/internal/thumb"
 	"github.com/greenlogles/dormer/internal/twofa"
+	"github.com/greenlogles/dormer/internal/version"
 	"github.com/greenlogles/dormer/internal/vfs"
 )
 
@@ -49,6 +50,7 @@ type Server struct {
 	audit    *audit.Logger
 	watcher  *index.Watcher
 	settings *settings.Store
+	versions *version.Service
 	oidc     *oidc.Provider
 	oidcLink *oidc.Linker
 	dav      http.Handler
@@ -71,6 +73,7 @@ type Deps struct {
 	Audit    *audit.Logger
 	Watcher  *index.Watcher
 	Settings *settings.Store
+	Versions *version.Service
 	OIDC     *oidc.Provider
 	OIDCLink *oidc.Linker
 	DAV      http.Handler
@@ -83,7 +86,7 @@ func New(d Deps) *Server {
 		files: d.Files, trash: d.Trash, uploads: d.Uploads,
 		idx: d.Index, links: d.Links, thumbs: d.Thumbs,
 		notify: d.Notify, twofa: d.TwoFA, audit: d.Audit, watcher: d.Watcher, settings: d.Settings,
-		oidc: d.OIDC, oidcLink: d.OIDCLink,
+		oidc: d.OIDC, oidcLink: d.OIDCLink, versions: d.Versions,
 		dav: d.DAV, ui: d.UI,
 	}
 }
@@ -147,6 +150,13 @@ func (s *Server) Handler() http.Handler {
 	authed.HandleFunc("DELETE /api/spaces/{id}/file", s.handleDelete)
 	authed.HandleFunc("POST /api/spaces/{id}/zip", s.handleZip)
 	authed.HandleFunc("GET /api/spaces/{id}/thumb", s.handleThumb)
+
+	authed.HandleFunc("GET /api/spaces/{id}/versions", s.handleListVersions)
+	authed.HandleFunc("GET /api/spaces/{id}/versions/{versionId}", s.handleDownloadVersion)
+	authed.HandleFunc("POST /api/spaces/{id}/versions/{versionId}/restore", s.handleRestoreVersion)
+	authed.HandleFunc("DELETE /api/spaces/{id}/versions/{versionId}", s.handleDeleteVersion)
+	authed.HandleFunc("GET /api/spaces/{id}/versioning", s.handleGetSpaceVersioning)
+	authed.HandleFunc("PUT /api/spaces/{id}/versioning", s.handleSetSpaceVersioning)
 
 	authed.HandleFunc("POST /api/spaces/{id}/uploads", s.handleCreateUpload)
 	authed.HandleFunc("GET /api/uploads/{uploadId}", s.handleGetUpload)
@@ -262,6 +272,9 @@ func (s *Server) requireSession(next http.Handler) http.Handler {
 
 		ctx := context.WithValue(r.Context(), ctxUser, user)
 		ctx = context.WithValue(ctx, ctxSession, sess)
+		// Carried separately so the file and version services can label a write
+		// without either of them learning what an http.Request is.
+		ctx = version.WithActor(ctx, user.ID)
 		next.ServeHTTP(w, r.WithContext(ctx))
 	})
 }

@@ -47,6 +47,12 @@ func (f FileInfo) IsRegular() bool { return f.Mode.IsRegular() }
 
 // Backend is the storage contract. Implementations must treat every path as
 // already validated by vfs.CleanPath, and must still refuse to escape their root.
+// PrePublisher is implemented by writers that can run a hook in the moment
+// between the replacement being fully written and the old file being replaced.
+type PrePublisher interface {
+	PrePublish(fn func(dest string) error)
+}
+
 type Backend interface {
 	Stat(ctx context.Context, path string) (FileInfo, error)
 	List(ctx context.Context, path string) ([]FileInfo, error)

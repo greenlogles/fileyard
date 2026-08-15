@@ -662,3 +662,59 @@ func boolInt(b bool) int {
 	}
 	return 0
 }
+
+// Versioning reports whether a space keeps previous copies of overwritten
+// files, resolving the per-space override against the server default.
+//
+// A NULL column means the space never expressed a preference and follows the
+// server, which is why this is not a plain boolean: an admin who changes the
+// default must move every space that never chose, and only NULL records that.
+func (s *Service) Versioning(ctx context.Context, spaceID string, serverDefault bool) bool {
+	var pref sql.NullInt64
+	err := s.db.QueryRowContext(ctx,
+		`SELECT versioning FROM spaces WHERE id = ?`, spaceID).Scan(&pref)
+	if err != nil || !pref.Valid {
+		return serverDefault
+	}
+	return pref.Int64 == 1
+}
+
+// SetVersioning records a space's preference. A nil pref clears the override
+// and returns the space to following the server default.
+func (s *Service) SetVersioning(ctx context.Context, spaceID string, pref *bool) error {
+	var v any
+	if pref != nil {
+		v = boolToInt(*pref)
+	}
+	res, err := s.db.ExecContext(ctx,
+		`UPDATE spaces SET versioning = ? WHERE id = ?`, v, spaceID)
+	if err != nil {
+		return fmt.Errorf("set versioning for %s: %w", spaceID, err)
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return ErrNotFound
+	}
+	return nil
+}
+
+// VersioningPref returns the space's explicit choice, or nil when it follows
+// the server default.
+func (s *Service) VersioningPref(ctx context.Context, spaceID string) (*bool, error) {
+	var pref sql.NullInt64
+	if err := s.db.QueryRowContext(ctx,
+		`SELECT versioning FROM spaces WHERE id = ?`, spaceID).Scan(&pref); err != nil {
+		return nil, ErrNotFound
+	}
+	if !pref.Valid {
+		return nil, nil
+	}
+	v := pref.Int64 == 1
+	return &v, nil
+}
+
+func boolToInt(b bool) int {
+	if b {
+		return 1
+	}
+	return 0
+}

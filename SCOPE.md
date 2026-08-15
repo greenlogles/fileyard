@@ -457,8 +457,8 @@ Also fixed along the way: session cookies were sent with `Secure`
 unconditionally, which a browser discards over plain HTTP -- every LAN install
 could sign in and then immediately could not.
 
-**Next, in order:** SFTP → versioning → quotas → OIDC → S3 backend → mobile
-uploader. Two small gaps sit outside that list and are worth taking first:
+**Next, in order:** SFTP → quotas → S3 backend → mobile uploader. Versioning and
+OIDC are built. Two small gaps sit outside that list and are worth taking first:
 invite emails (SMTP is wired up, invites are still copy-paste) and a warning
 when the browser reaches the server on an origin other than the configured
 base URL.

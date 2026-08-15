@@ -325,6 +325,31 @@ export const api = {
       rescanInterval: string;
     }>("GET", "/api/admin/stats"),
   adminScanAll: () => request<{ results: unknown[] }>("POST", "/api/admin/scan"),
+  // --- file versions
+  listVersions: (spaceId: string, path: string) =>
+    request<{
+      versions: {
+        id: string; path: string; size: number;
+        method: string; createdAt: string; replacedBy?: string;
+      }[] | null;
+      enabled: boolean;
+      note: string;
+    }>("GET", `/api/spaces/${spaceId}/versions?path=${encodeURIComponent(path)}`),
+  versionDownloadURL: (spaceId: string, versionId: string) =>
+    `/api/spaces/${spaceId}/versions/${versionId}?path=`,
+  restoreVersion: (spaceId: string, versionId: string) =>
+    request<unknown>("POST", `/api/spaces/${spaceId}/versions/${versionId}/restore?path=`),
+  deleteVersion: (spaceId: string, versionId: string) =>
+    request<void>("DELETE", `/api/spaces/${spaceId}/versions/${versionId}?path=`),
+  spaceVersioning: (spaceId: string) =>
+    request<{
+      override: boolean | null; serverDefault: boolean; effective: boolean;
+      keep: number; retention: string;
+    }>("GET", `/api/spaces/${spaceId}/versioning`),
+  setSpaceVersioning: (spaceId: string, override: boolean | null) =>
+    request<{ override: boolean | null; effective: boolean }>(
+      "PUT", `/api/spaces/${spaceId}/versioning`, { override }),
+
   adminCreateUser: (email: string, password: string, displayName: string, isAdmin: boolean) =>
     request<User>("POST", "/api/admin/users", { email, password, displayName, isAdmin }),
   adminResetTwoFactor: (userId: string) =>

@@ -13,6 +13,7 @@ import {
 import { Modal } from "./Modal";
 import { Viewer } from "./Viewer";
 import { ShareDialog } from "./ShareDialog";
+import { VersionHistory } from "./VersionHistory";
 
 interface UploadTask {
   id: number;
@@ -87,6 +88,7 @@ export function Browser({
   const [renaming, setRenaming] = useState<Entry | null>(null);
   const [renameValue, setRenameValue] = useState("");
   const [sharing, setSharing] = useState<Entry | null>(null);
+  const [history, setHistory] = useState<Entry | null>(null);
   const [notice, setNotice] = useState("");
 
   const fileInput = useRef<HTMLInputElement>(null);
@@ -646,6 +648,12 @@ export function Browser({
                     {canManage && (
                       <button className="btn sm ghost" title="Share" onClick={() => setSharing(e)}>&#128279;</button>
                     )}
+                    {!e.isDir && (
+                      // Viewer-level: reading history is reading the file, and
+                      // restoring from the dialog checks editor rights itself.
+                      <button className="btn sm ghost" title="Version history"
+                        onClick={() => setHistory(e)}>&#128340;</button>
+                    )}
                     {canWrite && (
                       <button className="btn sm ghost" title="Rename"
                         onClick={() => { setRenaming(e); setRenameValue(e.name); }}>
@@ -767,6 +775,16 @@ export function Browser({
 
       {sharing && (
         <ShareDialog spaceId={spaceId} entry={sharing} onClose={() => setSharing(null)} />
+      )}
+
+      {history && (
+        <VersionHistory
+          spaceId={spaceId}
+          entry={history}
+          canEdit={canWrite}
+          onClose={() => setHistory(null)}
+          onRestored={() => void load()}
+        />
       )}
     </div>
   );

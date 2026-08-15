@@ -241,7 +241,16 @@ type atomicFile struct {
 	path    string
 	aborted bool
 	closed  bool
+	// prePublish runs immediately before the rename, with the old file still
+	// intact at dest and the replacement fully written. Versioning uses that
+	// window; nothing else should need it.
+	prePublish func(dest string) error
 }
+
+// PrePublish registers a hook to run just before the destination is replaced.
+// A hook that returns an error does not fail the write -- the caller decides
+// what a failure means -- so it must report its own problems.
+func (a *atomicFile) PrePublish(fn func(dest string) error) { a.prePublish = fn }
 
 func (a *atomicFile) Write(p []byte) (int, error) {
 	if a.aborted || a.closed {
@@ -269,6 +278,11 @@ func (a *atomicFile) Close() error {
 	if err := os.Chmod(a.tmp.Name(), 0o640); err != nil {
 		os.Remove(a.tmp.Name())
 		return fmt.Errorf("chmod staged %q: %w", a.path, err)
+	}
+	if a.prePublish != nil {
+		// Deliberately ignoring the error: the user's write must land whether
+		// or not a version could be kept beside it.
+		_ = a.prePublish(a.dest)
 	}
 	if err := os.Rename(a.tmp.Name(), a.dest); err != nil {
 		os.Remove(a.tmp.Name())

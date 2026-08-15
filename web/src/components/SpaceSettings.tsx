@@ -108,6 +108,8 @@ export function SpaceSettings({
         {error && <div className="banner error" style={{ margin: "0 0 14px" }}>{error}</div>}
         {notice && <div className="banner info" style={{ margin: "0 0 14px" }}>{notice}</div>}
 
+        {canManage && <VersioningToggle spaceId={space.id} />}
+
         <h3 style={{ fontSize: 13.5, margin: "0 0 8px" }}>People with access</h3>
         <p className="hint" style={{ marginBottom: 10 }}>
           Members can reach the whole space. To share a single folder instead, use
@@ -203,6 +205,72 @@ export function SpaceSettings({
           <button className="btn" onClick={onClose}>Done</button>
         </div>
       </div>
+    </div>
+  );
+}
+
+
+// Whether this space keeps previous copies of overwritten files.
+//
+// Three states, not two: "follow the server default" is distinct from an
+// explicit yes or no, because an admin changing the default should move the
+// spaces that never expressed a preference and leave the others alone.
+function VersioningToggle({ spaceId }: { spaceId: string }) {
+  const [state, setState] = useState<Awaited<ReturnType<typeof api.spaceVersioning>> | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState("");
+
+  const load = useCallback(async () => {
+    try {
+      setState(await api.spaceVersioning(spaceId));
+    } catch (e: any) {
+      setErr(e.message || "Could not read the versioning setting");
+    }
+  }, [spaceId]);
+
+  useEffect(() => { void load(); }, [load]);
+
+  if (!state) return null;
+
+  const value = state.override === null ? "inherit" : state.override ? "on" : "off";
+
+  async function change(next: string) {
+    setBusy(true);
+    setErr("");
+    try {
+      await api.setSpaceVersioning(spaceId, next === "inherit" ? null : next === "on");
+      await load();
+    } catch (e: any) {
+      setErr(e.message || "Could not change that setting");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <div style={{ marginBottom: 16 }}>
+      <h3 style={{ fontSize: 13.5, margin: "0 0 8px" }}>File history</h3>
+      <div style={{ display: "flex", gap: 8, alignItems: "center", flexWrap: "wrap" }}>
+        <select className="input" style={{ width: "auto" }} value={value} disabled={busy}
+          onChange={(e) => void change(e.target.value)}>
+          <option value="inherit">
+            Follow the server ({state.serverDefault ? "keeping history" : "no history"})
+          </option>
+          <option value="on">Keep previous versions</option>
+          <option value="off">Do not keep versions</option>
+        </select>
+        <span className="hint">
+          {state.effective
+            ? `Keeping up to ${state.keep} versions per file for ${state.retention}.`
+            : "Overwriting a file here replaces it with no way back."}
+        </span>
+      </div>
+      <p className="hint" style={{ marginTop: 6 }}>
+        History costs little on most filesystems &mdash; a version is usually a second
+        name for the old file rather than a second copy &mdash; but a space full of
+        large files that change often is where it adds up.
+      </p>
+      {err && <div className="banner error" style={{ marginTop: 8 }}>{err}</div>}
     </div>
   );
 }

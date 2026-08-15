@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"path"
 	"strings"
 	"sync"
@@ -15,6 +16,7 @@ import (
 	"github.com/greenlogles/dormer/internal/index"
 	"github.com/greenlogles/dormer/internal/space"
 	"github.com/greenlogles/dormer/internal/storage"
+	"github.com/greenlogles/dormer/internal/version"
 	"github.com/greenlogles/dormer/internal/vfs"
 )
 
@@ -35,10 +37,49 @@ type Service struct {
 	// pathLocks serializes writes to one path so two concurrent uploads to the
 	// same destination cannot interleave their rename and index updates.
 	pathLocks sync.Map
+
+	// versions is optional; nil means the feature is off entirely.
+	versions *version.Service
+	// versioningFor reports whether a space keeps history, resolving the
+	// per-space override against the server default.
+	versioningFor func(ctx context.Context, spaceID string) bool
+	log           *slog.Logger
 }
 
 func NewService(spaces *space.Service, idx *index.Scanner, maxUpload int64) *Service {
-	return &Service{spaces: spaces, idx: idx, maxUpload: maxUpload}
+	return &Service{spaces: spaces, idx: idx, maxUpload: maxUpload, log: slog.Default()}
+}
+
+// WithVersioning enables version capture on overwrite.
+func (s *Service) WithVersioning(v *version.Service, enabled func(context.Context, string) bool, log *slog.Logger) *Service {
+	s.versions = v
+	s.versioningFor = enabled
+	if log != nil {
+		s.log = log
+	}
+	return s
+}
+
+// captureVersion registers the pre-publish hook when this space keeps history.
+//
+// A failure here is logged and otherwise ignored: refusing someone's upload
+// because the history copy did not work would trade the file they have for the
+// one they used to have.
+func (s *Service) captureVersion(ctx context.Context, w storage.AtomicWriter, backend *storage.Local, spaceID, clean string) {
+	if s.versions == nil || s.versioningFor == nil || !s.versioningFor(ctx, spaceID) {
+		return
+	}
+	pp, ok := w.(storage.PrePublisher)
+	if !ok {
+		return
+	}
+	pp.PrePublish(func(dest string) error {
+		if _, err := s.versions.Capture(ctx, spaceID, backend.Root(), clean, dest, version.ActorFrom(ctx)); err != nil {
+			s.log.Warn("could not keep a version of the previous file",
+				"space", spaceID, "path", clean, "error", err)
+		}
+		return nil
+	})
 }
 
 // lock serializes operations on one (space, path) pair.
@@ -249,6 +290,7 @@ func (s *Service) Write(ctx context.Context, spaceID, filePath string, r io.Read
 	if err != nil {
 		return nil, mapStorageErr(err)
 	}
+	s.captureVersion(ctx, w, backend, spaceID, clean)
 
 	var src io.Reader = r
 	if s.maxUpload > 0 {

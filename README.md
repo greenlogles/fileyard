@@ -52,6 +52,11 @@ contributors nothing about the folder's contents.
 personal spaces, space membership with viewer/editor/manager roles, and an admin
 panel for users, invites, storage usage, runtime settings, and the audit log.
 
+**File history** — turn on versioning and replacing a file keeps the old copy,
+restorable from the file's history. On most filesystems a version is a *second
+name* for the old file rather than a second copy, so keeping history costs
+almost nothing. Off by default; a space can opt in or out independently.
+
 **Single sign-on** — OpenID Connect against Authelia, Authentik, Keycloak,
 Pocket ID, or a hosted provider. Password sign-in always stays available, so a
 provider outage never locks you out of your own files. Admin rights can follow a
@@ -113,6 +118,9 @@ Every flag has a `DORMER_`-prefixed environment variable.
 | `--thumb-workers` | `DORMER_THUMB_WORKERS` | `min(NumCPU,4)` | Bounded: a PNG decode peaks at 48–78 MB |
 | `--thumb-max-pixels` | `DORMER_THUMB_MAX_PIXELS` | `104857600` | Rejects decompression bombs before decoding |
 | `--secure-cookies` | `DORMER_SECURE_COOKIES` | `auto` | `auto` sets `Secure` only when the request arrived over TLS, so a plain-HTTP LAN install still logs in. `true` forces it, `false` never sets it |
+| `--versioning` | `DORMER_VERSIONING` | `false` | Keep previous copies of overwritten files (server-wide default; a space can override) |
+| `--version-keep` | `DORMER_VERSION_KEEP` | `10` | Versions kept per file, 0 for unlimited |
+| `--version-retention` | `DORMER_VERSION_RETENTION` | `720h` | Discard versions older than this, 0 to keep by count only |
 | `--oidc-issuer` | `DORMER_OIDC_ISSUER` | — | OpenID Connect provider URL. Empty disables SSO |
 | `--oidc-client-id` / `--oidc-client-secret` | `DORMER_OIDC_CLIENT_ID` / `_SECRET` | — | Credentials registered with the provider |
 | `--oidc-allow-signup` | `DORMER_OIDC_ALLOW_SIGNUP` | `false` | Create accounts for unknown identities. Off by default: an SSO provider is usually shared with other apps |
@@ -124,6 +132,30 @@ Every flag has a `DORMER_`-prefixed environment variable.
 Behind a reverse proxy, set `--base-url` so share links are correct, and do not
 impose a request timeout on `/api/spaces/*/zip` or file downloads — they are
 legitimately long-lived.
+
+## File history
+
+```bash
+dormer --data /srv/files --versioning
+```
+
+Replacing a file through Dormer, WebDAV, or the API keeps the previous contents
+under `<space>/.yf/versions/<path>/<timestamp>`. The last 10 versions of each
+file are kept for 30 days; both limits are configurable and either can be
+disabled.
+
+It is usually free. Every write here already stages a temp file and finishes
+with `rename(2)`, so at that moment the old content is still a complete file on
+disk — a version is made by giving it a **second name** (`link(2)`), which
+copies no data at all. After the rename, the live path points at the new file,
+so a later in-place write from rsync or SMB cannot reach the history. Where hard
+links are unavailable, a copy-on-write clone (`FICLONE`, on btrfs, XFS, and
+OpenZFS 2.2+) is tried next, and a plain copy last.
+
+**Changes made directly on disk cannot be versioned.** If another machine writes
+over a file with `rsync --inplace` or an SMB client, the previous bytes are gone
+before this server learns anything happened. The history panel says so rather
+than leaving you to work it out from an empty list.
 
 ## Single sign-on
 
