@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState, type FormEvent } from "react";
 import { api, formatDate, type AppToken, type Grant, type ShareLink, type User } from "../api";
+import { TwoFactorSettings } from "./TwoFactorSettings";
 
 // Account-level settings, including the one place that answers "what have I
 // shared, and with whom?" — folder grants and public links across every space,
@@ -104,6 +105,8 @@ export function SettingsView({ user, onSignOut }: { user: User; onSignOut: () =>
             the point of changing it after a suspected compromise.
           </p>
         </form>
+
+        <TwoFactorSettings />
 
         <h2>Connect a device (WebDAV)</h2>
         <p className="hint" style={{ marginBottom: 10 }}>

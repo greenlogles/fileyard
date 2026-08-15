@@ -196,11 +196,12 @@ because compose files habitually write `FOO: ${FOO:-}`.
 
 These are real and currently unfinished. Do not describe them as working.
 
-- **SMTP**: config fields exist and are unused. Invites are copy-paste links.
+- **Invite emails**: SMTP is wired up and sends notifications and 2FA codes, but
+  an invite is still a link an admin copies and sends themselves.
 - **HEIC / camera RAW**: no thumbnails; needs libvips or ffmpeg, which breaks
   the static binary.
 - **Video transcoding**: none. Direct play only.
-- **Versioning, quotas, 2FA, OIDC, S3 backend, sync clients**: not built.
+- **Versioning, quotas, OIDC, S3 backend, sync clients**: not built.
 - **WebDAV folder grants**: WebDAV exposes spaces you are a member of. A grant
   covers a subtree of someone else's space and has no mount point; grantees use
   the web UI.

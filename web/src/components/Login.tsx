@@ -1,11 +1,18 @@
 import { useState, type FormEvent } from "react";
 import { api, type User } from "../api";
 
+type Challenge = { challenge: string; method: "totp" | "email"; sentTo?: string };
+
 export function Login({ onSignedIn }: { onSignedIn: (u: User, csrf: string) => void }) {
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
+  // Set when the password was accepted but a second factor is still owed. No
+  // cookie exists at this point, so nothing is reachable until the code is
+  // verified -- this state is a prompt, not a partial session.
+  const [challenge, setChallenge] = useState<Challenge | null>(null);
+  const [code, setCode] = useState("");
 
   async function submit(e: FormEvent) {
     e.preventDefault();
@@ -13,12 +20,84 @@ export function Login({ onSignedIn }: { onSignedIn: (u: User, csrf: string) => v
     setError("");
     try {
       const res = await api.login(email, password);
+      if ("twoFactorRequired" in res && res.twoFactorRequired) {
+        setChallenge({ challenge: res.challenge, method: res.method, sentTo: res.sentTo });
+        setPassword("");
+        return;
+      }
       onSignedIn(res.user, res.csrfToken);
     } catch (err: any) {
       setError(err.message || "Sign in failed");
     } finally {
       setBusy(false);
     }
+  }
+
+  async function submitCode(e: FormEvent) {
+    e.preventDefault();
+    if (!challenge) return;
+    setBusy(true);
+    setError("");
+    try {
+      const res = await api.loginTwoFactor(challenge.challenge, code.trim());
+      onSignedIn(res.user, res.csrfToken);
+    } catch (err: any) {
+      setError(err.message || "That code was not accepted");
+      setCode("");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  if (challenge) {
+    return (
+      <div className="auth-page">
+        <form className="auth-card" onSubmit={submitCode}>
+          <h1>Dormer</h1>
+          <p className="sub">
+            {challenge.method === "email"
+              ? `Enter the code sent to ${challenge.sentTo || "your email"}.`
+              : "Enter the code from your authenticator app."}
+          </p>
+
+          {error && <div className="banner error" style={{ margin: "0 0 14px" }}>{error}</div>}
+
+          <div className="field">
+            <label htmlFor="code">Verification code</label>
+            <input
+              id="code"
+              className="input"
+              // A recovery code is not six digits, so the field cannot be
+              // numeric-only or it would reject the one thing a locked-out user
+              // has left.
+              inputMode="text"
+              autoComplete="one-time-code"
+              placeholder="123456 or a recovery code"
+              required
+              autoFocus
+              value={code}
+              onChange={(e) => setCode(e.target.value)}
+            />
+            <span className="hint">
+              Lost your device? Use one of the recovery codes you saved. Each works once.
+            </span>
+          </div>
+
+          <button className="btn primary" type="submit" disabled={busy}
+            style={{ width: "100%", justifyContent: "center" }}>
+            {busy ? <span className="spin" /> : "Verify"}
+          </button>
+          <button
+            type="button"
+            className="btn ghost"
+            style={{ width: "100%", justifyContent: "center", marginTop: 8 }}
+            onClick={() => { setChallenge(null); setCode(""); setError(""); }}
+          >
+            Start over
+          </button>
+        </form>
+      </div>
+    );
   }
 
   return (

@@ -362,3 +362,39 @@ func (s *Server) handleAdminUpdateSetting(w http.ResponseWriter, r *http.Request
 	})
 	writeJSON(w, http.StatusOK, map[string]any{"key": key, "value": req.Value})
 }
+
+// handleAdminResetTwoFactor clears another user's second factor.
+//
+// Without this, losing both the authenticator and the recovery codes locks an
+// account permanently: everything else about 2FA is deliberately unrecoverable,
+// so recovery has to come from outside the user's own credentials.
+//
+// It does not weaken the model meaningfully -- an admin can already reset that
+// user's password -- but it is exactly the action an attacker with a hijacked
+// admin session would take, so it is audited against both accounts.
+func (s *Server) handleAdminResetTwoFactor(w http.ResponseWriter, r *http.Request) {
+	admin := userFrom(r.Context())
+	targetID := r.PathValue("userId")
+
+	target, err := s.auth.GetUser(r.Context(), targetID)
+	if err != nil {
+		s.writeServiceErr(w, r, err)
+		return
+	}
+	if err := s.twofa.Disable(r.Context(), targetID); err != nil {
+		s.writeServiceErr(w, r, err)
+		return
+	}
+
+	s.audit.Record(r.Context(), audit.Entry{
+		UserID: admin.ID, Action: audit.ActionTwoFactorOff,
+		Detail: "reset by admin for " + target.Email, IP: s.clientIP(r),
+	})
+	// A second entry against the affected account, so "what happened to my
+	// login" is answerable by filtering on that user alone.
+	s.audit.Record(r.Context(), audit.Entry{
+		UserID: targetID, Action: audit.ActionTwoFactorOff,
+		Detail: "reset by admin " + admin.Email, IP: s.clientIP(r),
+	})
+	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
+}

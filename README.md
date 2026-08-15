@@ -49,8 +49,18 @@ expiry date, and download limit. "File drop" links accept uploads while showing
 contributors nothing about the folder's contents.
 
 **Multi-user** — email and password sign-in, admin-issued invite links, per-user
-personal spaces, space membership with viewer/editor/manager roles, an admin
-panel for users, invites, and storage usage.
+personal spaces, space membership with viewer/editor/manager roles, and an admin
+panel for users, invites, storage usage, runtime settings, and the audit log.
+
+**Two-factor authentication** — an authenticator app (TOTP, scanned from a QR
+code) or emailed codes, your choice, plus ten single-use recovery codes. Nothing
+is enabled until you prove a code works, so a mistyped secret cannot lock you
+out. Lost the phone and the codes? An admin can reset it, which is written to
+the audit log against both accounts.
+
+**Audit log** — sign-ins, shares, and admin actions, filterable in the admin
+panel, kept queryable for a configurable window and then rotated to monthly JSONL
+files you can grep or ship elsewhere.
 
 **Notifications** — an in-app bell when someone shares with you, uploads through
 your file-drop link, or accepts your invite. Email copies go out too if SMTP is
@@ -77,7 +87,6 @@ Stated plainly so nothing here is a surprise:
 | **Email invites** | Notification emails work when SMTP is set. Invites are still links you copy and send yourself. |
 | **HEIC / camera RAW thumbnails** | Needs libvips or ffmpeg, which would end the static single binary. **iPhone photos will not get thumbnails.** |
 | **Video transcoding** | Direct play only: H.264/AAC in MP4, VP9/Opus in WebM. An MKV with DTS audio will download but not play. |
-| **2FA in the web UI** | The backend is complete and tested; the settings and login screens do not use it yet. |
 | **Sync clients, versioning, quotas, OIDC, S3** | Planned. See `SCOPE.md`. |
 
 A streamed ZIP also has no `Content-Length`, so your browser shows no progress

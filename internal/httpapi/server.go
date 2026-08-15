@@ -175,6 +175,7 @@ func (s *Server) Handler() http.Handler {
 	authed.HandleFunc("POST /api/admin/users/{userId}/disabled", s.requireAdmin(s.handleAdminSetDisabled))
 	authed.HandleFunc("POST /api/admin/users/{userId}/admin", s.requireAdmin(s.handleAdminSetAdmin))
 	authed.HandleFunc("DELETE /api/admin/users/{userId}", s.requireAdmin(s.handleAdminDeleteUser))
+	authed.HandleFunc("DELETE /api/admin/users/{userId}/2fa", s.requireAdmin(s.handleAdminResetTwoFactor))
 	authed.HandleFunc("GET /api/admin/invites", s.requireAdmin(s.handleAdminListInvites))
 	authed.HandleFunc("POST /api/admin/invites", s.requireAdmin(s.handleAdminCreateInvite))
 	authed.HandleFunc("DELETE /api/admin/invites/{inviteId}", s.requireAdmin(s.handleAdminRevokeInvite))

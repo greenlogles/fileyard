@@ -1,11 +1,12 @@
 import { useCallback, useEffect, useState } from "react";
-import { api, formatBytes, formatDate, type Invite, type User } from "../api";
+import { api, formatBytes, formatDate, type AuditEntry, type Invite, type User } from "../api";
 
 export function AdminView() {
   const [users, setUsers] = useState<User[]>([]);
   const [invites, setInvites] = useState<Invite[]>([]);
   const [stats, setStats] = useState<Awaited<ReturnType<typeof api.adminStats>> | null>(null);
   const [settings, setSettings] = useState<Setting[]>([]);
+  const [newUser, setNewUser] = useState({ email: "", password: "", displayName: "", isAdmin: false });
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
 
@@ -130,6 +131,36 @@ export function AdminView() {
         )}
 
         <h2>Users</h2>
+        <p className="hint" style={{ marginBottom: 10 }}>
+          An invite link is the better path where it is practical: the account owner
+          chooses their own password and you never see it. Create an account directly
+          for someone who will not deal with a link.
+        </p>
+        <div style={{ display: "flex", gap: 6, marginBottom: 12, flexWrap: "wrap" }}>
+          <input className="input" style={{ flex: 1, minWidth: 180 }} placeholder="their@email.address"
+            value={newUser.email} onChange={(e) => setNewUser({ ...newUser, email: e.target.value })} />
+          <input className="input" style={{ minWidth: 140 }} placeholder="Display name"
+            value={newUser.displayName} onChange={(e) => setNewUser({ ...newUser, displayName: e.target.value })} />
+          <input className="input" style={{ minWidth: 160 }} type="password" placeholder="Temporary password"
+            autoComplete="new-password"
+            value={newUser.password} onChange={(e) => setNewUser({ ...newUser, password: e.target.value })} />
+          <label className="btn" style={{ cursor: "pointer" }}>
+            <input type="checkbox" checked={newUser.isAdmin}
+              onChange={(e) => setNewUser({ ...newUser, isAdmin: e.target.checked })} />
+            Administrator
+          </label>
+          <button className="btn primary"
+            disabled={!newUser.email.trim() || !newUser.password}
+            onClick={() => act(async () => {
+              await api.adminCreateUser(
+                newUser.email.trim(), newUser.password,
+                newUser.displayName.trim(), newUser.isAdmin,
+              );
+              setNewUser({ email: "", password: "", displayName: "", isAdmin: false });
+            }, "Account created. Tell them to change the password at first sign-in.")}>
+            Create account
+          </button>
+        </div>
         <table className="table">
           <thead>
             <tr><th>Email</th><th>Name</th><th>Role</th><th>Status</th><th></th></tr>
@@ -151,6 +182,18 @@ export function AdminView() {
                     onClick={() => act(() => api.adminSetDisabled(u.id, !u.disabled),
                       u.disabled ? "Account enabled." : "Account disabled.")}>
                     {u.disabled ? "Enable" : "Disable"}
+                  </button>{" "}
+                  <button className="btn sm"
+                    onClick={() => {
+                      // Confirmed because it removes someone else's second
+                      // factor: recoverable, but not something to do by a stray
+                      // click on the wrong row.
+                      if (confirm(`Remove two-factor authentication for ${u.email}? They will sign in with their password alone until they set it up again.`)) {
+                        void act(() => api.adminResetTwoFactor(u.id),
+                          `Two-factor authentication reset for ${u.email}.`);
+                      }
+                    }}>
+                    Reset 2FA
                   </button>{" "}
                   <button className="btn sm danger"
                     onClick={() => act(() => api.adminDeleteUser(u.id),
@@ -189,6 +232,8 @@ export function AdminView() {
             </tbody>
           </table>
         )}
+
+        <AuditLog />
       </div>
     </div>
   );
@@ -330,5 +375,125 @@ function RescanIntervalField({
       {err && <div className="banner error" style={{ marginTop: 8 }}>{err}</div>}
       {ok && <div className="banner info" style={{ marginTop: 8 }}>{ok}</div>}
     </div>
+  );
+}
+
+// Common actions, offered as a filter so the log is usable without knowing the
+// action names. The list is deliberately short: the full set lives in
+// internal/audit and grows, but these are what an admin actually looks for.
+const AUDIT_FILTERS = [
+  { value: "", label: "Everything" },
+  { value: "login.failed", label: "Failed sign-ins" },
+  { value: "login.success", label: "Successful sign-ins" },
+  { value: "2fa.failed", label: "Failed 2FA codes" },
+  { value: "share.link_created", label: "Public links created" },
+  { value: "share.grant_added", label: "Folders shared" },
+  { value: "user.created", label: "Accounts created" },
+  { value: "settings.changed", label: "Settings changed" },
+];
+
+// The audit log answers "what happened to this account" months later, which is
+// exactly when nobody remembers the details. Recent entries are queryable here;
+// older ones are rotated to monthly files, listed below, because keeping years
+// in the table would slow every query for data nobody filters on.
+function AuditLog() {
+  const [entries, setEntries] = useState<AuditEntry[]>([]);
+  const [archives, setArchives] = useState<Awaited<ReturnType<typeof api.adminAuditArchives>> | null>(null);
+  const [action, setAction] = useState("");
+  const [error, setError] = useState("");
+  const [loading, setLoading] = useState(false);
+  const [open, setOpen] = useState(false);
+
+  const load = useCallback(async () => {
+    setLoading(true);
+    try {
+      const [log, arc] = await Promise.all([
+        api.adminAudit({ action: action || undefined, limit: 200 }),
+        api.adminAuditArchives(),
+      ]);
+      setEntries(log.entries ?? []);
+      setArchives(arc);
+      setError("");
+    } catch (err: any) {
+      setError(err.message || "Could not read the audit log");
+    } finally {
+      setLoading(false);
+    }
+  }, [action]);
+
+  useEffect(() => { if (open) void load(); }, [open, load]);
+
+  if (!open) {
+    return (
+      <>
+        <h2>Audit log</h2>
+        <button className="btn" onClick={() => setOpen(true)}>Show audit log</button>
+      </>
+    );
+  }
+
+  return (
+    <>
+      <h2>Audit log</h2>
+      {error && <div className="banner error">{error}</div>}
+
+      <div style={{ display: "flex", gap: 6, marginBottom: 10, alignItems: "center", flexWrap: "wrap" }}>
+        <select className="input" style={{ width: "auto" }}
+          value={action} onChange={(e) => setAction(e.target.value)}>
+          {AUDIT_FILTERS.map((f) => <option key={f.value} value={f.value}>{f.label}</option>)}
+        </select>
+        <button className="btn" onClick={() => void load()} disabled={loading}>
+          {loading ? <span className="spin" /> : "Refresh"}
+        </button>
+        {archives && (
+          <span className="hint">
+            Kept queryable for {archives.retention}
+            {archives.enabled ? "; older entries are archived to files below." : "; archiving is off, so older entries are deleted."}
+          </span>
+        )}
+      </div>
+
+      {entries.length === 0 ? (
+        <p className="hint">Nothing recorded yet for this filter.</p>
+      ) : (
+        <table className="table">
+          <thead>
+            <tr><th>When</th><th>Action</th><th>User</th><th>Detail</th><th>From</th></tr>
+          </thead>
+          <tbody>
+            {entries.map((e) => (
+              <tr key={e.id}>
+                <td style={{ whiteSpace: "nowrap" }}>{formatDate(e.at)}</td>
+                <td style={{ fontFamily: "ui-monospace, monospace", fontSize: 12.5 }}>{e.action}</td>
+                <td style={{ fontSize: 12.5 }}>{e.userId || <span className="hint">—</span>}</td>
+                <td style={{ fontSize: 12.5 }}>{e.detail || e.path || ""}</td>
+                <td style={{ fontSize: 12.5 }}>{e.ip}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      )}
+
+      {archives && archives.archives && archives.archives.length > 0 && (
+        <>
+          <h2>Archived audit history</h2>
+          <p className="hint" style={{ marginBottom: 10 }}>
+            One JSONL file per month, ready to grep or feed to a log shipper.
+          </p>
+          <table className="table">
+            <thead><tr><th>File</th><th>Size</th><th>Last written</th></tr></thead>
+            <tbody>
+              {archives.archives.map((a) => (
+                <tr key={a.name}>
+                  <td><a href={api.adminAuditArchiveURL(a.name)}>{a.name}</a></td>
+                  <td>{formatBytes(a.bytes)}</td>
+                  <td>{formatDate(a.modTime)}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </>
+      )}
+    </>
   );
 }

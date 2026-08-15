@@ -111,6 +111,17 @@ export interface Notification {
   createdAt: string;
 }
 
+export interface AuditEntry {
+  id: number;
+  at: string;
+  userId?: string;
+  action: string;
+  spaceId?: string;
+  path?: string;
+  detail?: string;
+  ip?: string;
+}
+
 export interface Invite {
   ID: string;
   Email: string;
@@ -180,8 +191,34 @@ export const api = {
   setupStatus: () => request<{ needsSetup: boolean; appName: string }>("GET", "/api/auth/setup"),
   setup: (email: string, password: string, displayName: string) =>
     request<{ user: User; csrfToken: string }>("POST", "/api/auth/setup", { email, password, displayName }),
+  // Login returns EITHER a session or a two-factor challenge. The challenge
+  // carries no cookie, so a caller that ignores the distinction is simply not
+  // signed in rather than partly signed in.
   login: (email: string, password: string) =>
-    request<{ user: User; csrfToken: string }>("POST", "/api/auth/login", { email, password }),
+    request<
+      | { user: User; csrfToken: string; twoFactorRequired?: false }
+      | { twoFactorRequired: true; challenge: string; method: "totp" | "email"; sentTo?: string }
+    >("POST", "/api/auth/login", { email, password }),
+  loginTwoFactor: (challenge: string, code: string) =>
+    request<{ user: User; csrfToken: string }>("POST", "/api/auth/login/2fa", { challenge, code }),
+
+  // --- two-factor authentication
+  twoFAStatus: () =>
+    request<{
+      enabled: boolean; method?: "totp" | "email";
+      confirmedAt?: string; recoveryRemaining: number; emailAvailable: boolean;
+    }>("GET", "/api/me/2fa"),
+  twoFABegin: (method: "totp" | "email", password: string) =>
+    request<{
+      method: "totp" | "email";
+      secret?: string; secretFormatted?: string; uri?: string; sentTo?: string;
+    }>("POST", "/api/me/2fa/begin", { method, password }),
+  twoFAConfirm: (code: string) =>
+    request<{ recoveryCodes: string[]; note: string }>("POST", "/api/me/2fa/confirm", { code }),
+  twoFADisable: (password: string) =>
+    request<{ ok: boolean }>("POST", "/api/me/2fa/disable", { password }),
+  twoFARegenerateRecovery: (password: string) =>
+    request<{ recoveryCodes: string[]; note: string }>("POST", "/api/me/2fa/recovery", { password }),
   logout: () => request<void>("POST", "/api/auth/logout"),
   me: () => request<{ user: User; csrfToken: string }>("GET", "/api/me"),
   changePassword: (current: string, next: string) =>
@@ -283,6 +320,23 @@ export const api = {
       rescanInterval: string;
     }>("GET", "/api/admin/stats"),
   adminScanAll: () => request<{ results: unknown[] }>("POST", "/api/admin/scan"),
+  adminCreateUser: (email: string, password: string, displayName: string, isAdmin: boolean) =>
+    request<User>("POST", "/api/admin/users", { email, password, displayName, isAdmin }),
+  adminResetTwoFactor: (userId: string) =>
+    request<{ ok: boolean }>("DELETE", `/api/admin/users/${userId}/2fa`),
+  adminAudit: (params: { user?: string; action?: string; limit?: number } = {}) => {
+    const q = new URLSearchParams();
+    if (params.user) q.set("user", params.user);
+    if (params.action) q.set("action", params.action);
+    if (params.limit) q.set("limit", String(params.limit));
+    return request<{ entries: AuditEntry[] | null }>("GET", `/api/admin/audit?${q}`);
+  },
+  adminAuditArchives: () =>
+    request<{
+      archives: { name: string; bytes: number; modTime: string }[] | null;
+      retention: string; enabled: boolean;
+    }>("GET", "/api/admin/audit/archives"),
+  adminAuditArchiveURL: (name: string) => `/api/admin/audit/archives/${encodeURIComponent(name)}`,
   adminSettings: () =>
     request<{
       settings: {
