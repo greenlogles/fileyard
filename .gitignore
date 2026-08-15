@@ -1,0 +1,24 @@
+# build output
+/dormer
+/bin/
+/dist/
+web/dist/
+web/node_modules/
+internal/webui/dist/
+
+# data + local state
+/data/
+*.db
+*.db-shm
+*.db-wal
+
+# env / secrets
+.env
+*.pem
+*.key
+
+# editor / os
+.DS_Store
+.idea/
+.vscode/
+*.swp

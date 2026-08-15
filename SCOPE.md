@@ -1,0 +1,385 @@
+# YourFiles — Scope & Feature Plan
+
+A fast, single-binary, self-hosted file server for homelabs. Web UI first.
+Not a groupware suite. Not a platform. A file server that is pleasant to use.
+
+**Positioning:** what Seafile does well, without the licensing ceiling; what Nextcloud
+promised, without PHP, 40 services, and a 4-second page load.
+
+---
+
+## 1. Locked decisions
+
+| Decision | Choice | Consequence |
+|---|---|---|
+| On-disk layout | Plain mirrored files | Disk is browsable/rsync-able; DB is a rebuildable index |
+| Language | Go 1.25+ | Single static binary, UI embedded via `embed.FS` |
+| Database | SQLite default, Postgres optional | Homelab installs need zero external services |
+| Frontend | React + TypeScript + Vite | Built at compile time, embedded in the binary |
+| v1 client story | Web only | WebDAV/SFTP next, native mounts + mobile later |
+| v1 must-haves | Trash, search | Versioning and quotas explicitly deferred |
+
+Deploy target: `docker run -v /data:/data -p 8080:8080 yourfiles` or a bare binary
+with `--data /data`. No reverse-proxy requirement, no Redis, no separate worker.
+
+---
+
+## 2. Core model
+
+### Spaces
+
+The one concept that isn't a folder. A **space** is a storage root with an owner
+and a membership list.
+
+- Every user gets a personal space on creation.
+- Shared folders are just spaces with more than one member.
+- Inside a space, the folder tree is the user's own tree, mirrored verbatim on disk.
+
+```
+/data/
+  spaces/
+    alice-a7f3/            # personal space, slug + short id
+      Photos/2026/img.jpg
+      Docs/taxes.pdf
+      .yf/                 # sidecar, hidden from all listings
+        trash/<uuid>/taxes.pdf
+        thumbs/<hash>-320.jpg
+        tmp/<upload-id>.part
+    family-photos-b21c/    # shared space
+  yourfiles.db
+```
+
+Why spaces rather than mounting shared folders into each user's tree: a mirrored
+disk layout can't have one directory live in two trees without symlinks or copies.
+Spaces keep the disk honest — every byte has exactly one path.
+
+The `.yf/` sidecar is the price of the mirrored layout. It is the only non-user
+data on disk, it is per-space, and deleting it loses only trash and thumbnails.
+
+### Identity and permissions
+
+- Users: email + password (argon2id), `admin` boolean. No org/group system in v1.
+- Space membership roles: **viewer** (read, download), **editor** (write, delete),
+  **manager** (write + manage members). Owner is a manager who can't be removed.
+- Sub-folder grants: share any folder inside your space with another user at a role.
+  Stored as a DB grant, never a symlink.
+- No per-file ACLs, no inheritance overrides, no deny rules. Deliberately.
+
+### Disk is the source of truth
+
+The DB indexes the filesystem; it does not own it. This is what makes the mirrored
+layout worth its costs:
+
+- Rebuild the index from a bare `/data` at any time.
+- Users can drop files in over rsync/SMB/`mv` and they appear.
+- Backups are `restic`/`rsync` on a plain tree. Restore doesn't need the app.
+
+**The tax, stated plainly:** the app must reconcile with out-of-band changes.
+- Full scan at startup (and a "Rescan" button per space).
+- `fsnotify` watcher for live pickup, with the known caveats — inotify watch limits
+  on large trees, no recursion on Linux, unreliable over NFS/CIFS. The watcher is an
+  optimization; the scan is the guarantee.
+- Files are identified by `(space_id, path)`. Moving a file outside the app breaks
+  any share link pointing at it. Accepted, documented, surfaced as a broken-link
+  state in the UI rather than a 500.
+
+### Filesystem hazards to handle from day one
+
+These are cheap now and miserable to retrofit:
+
+- Reject `..`, NUL, and control characters in any client-supplied path segment.
+- Normalize Unicode to NFC on write — macOS clients send NFD, so `café` from Finder
+  and `café` from Chrome are different byte strings otherwise.
+- Case-insensitive collisions: Linux allows `Photo.jpg` and `photo.jpg` side by side;
+  Windows and macOS clients cannot see both. Warn on create.
+- Reserved Windows names (`CON`, `NUL`, `LPT1`, trailing dots/spaces) — allow on disk,
+  flag in the UI as unsyncable.
+- All writes go to `.yf/tmp/` and land via `rename(2)` — atomic, same filesystem.
+- Per-path mutex for concurrent writes to one file; last-writer-wins with an mtime
+  precondition (`If-Unmodified-Since` equivalent) so the UI can say "changed under you".
+
+---
+
+## 3. v1 feature scope
+
+### Files
+- Browse, rename, move, copy, delete, create folder
+- Multi-select, drag-and-drop move, keyboard navigation
+- **Folder upload** — `webkitdirectory` + File System Access API where available
+- **Chunked resumable upload** — tus-style; 20 GB files and flaky Wi-Fi must work
+- **Bulk download as ZIP**, streamed on the fly (ZIP64, `store` for media, `deflate`
+  for text). No `Content-Length` on a streamed zip, so the browser shows no progress
+  bar — a known, accepted UX cost.
+- **Trash** — soft delete to `.yf/trash/`, restore to original path, auto-purge after
+  N days (configurable, default 30)
+- **Search** — filename and path, scoped to spaces you can see. SQLite FTS5 on a
+  `files` table; Postgres path uses `pg_trgm`. Not full-text-inside-documents.
+
+### Sharing
+- Share a space or a folder with another user at viewer/editor/manager
+- "Shared with me" view
+- **Public links** — unguessable token (`crypto/rand`, 128-bit, base64url), optional
+  password, optional expiry, optional max-download count, revocable
+- **File drop** — a public link that accepts uploads but grants no listing
+
+### Preview
+- **Images** — on-demand thumbnails cached in `.yf/thumbs/`, full-size lightbox.
+  In v1 and cheap. See §3a for measurements. **HEIC and camera RAW are deferred** —
+  they need libvips or an ffmpeg shell-out, which breaks the static-binary promise.
+  Likely an optional `-tags vips` build later. iPhone photos will not thumbnail in v1.
+- **Video** — HTML5 `<video>` with byte-range serving. Direct play only: H.264/AAC in
+  MP4, VP9/Opus in WebM. **No transcoding.** Your MKV with DTS audio will not play,
+  and that is the correct v1 answer — server-side transcoding is a project of its own.
+- **PDF** — pdf.js, bundled, no CDN
+- **Text/code** — read-only viewer with syntax highlighting
+
+### 3a. Thumbnail pipeline — measured, not estimated
+
+Benchmarked on this machine (Go 1.25.13, linux/amd64, 16 threads) against a synthetic
+4000×3000 (12 MP) image — a typical phone photo. Method and caveats at the end.
+
+**Dependencies.** Stdlib gives `image/jpeg`, `image/png`, `image/gif`. It does **not**
+give a scaler — `image/draw` has no `Scale`, `draw.Draw` copies pixels without
+resizing. You need `golang.org/x/image/draw` for `NearestNeighbor` / `ApproxBiLinear`
+/ `CatmullRom`. That module (v0.45.0) requires Go ≥ 1.25, which is why the stack row
+above moved off 1.24. It also brings BMP, TIFF, and WebP decode along for free.
+
+**Binary weight** (`-ldflags="-s -w"`, static):
+
+| Build | Size | Delta |
+|---|---|---|
+| `net/http` only, no image code | 5,570,852 B (5.31 MB) | baseline |
+| `+ jpeg, png, gif, image/draw` (stdlib only) | 5,800,228 B (5.53 MB) | **+224 KB** |
+| `+ x/image` scalers, webp, tiff, bmp decode | 6,230,308 B (5.94 MB) | **+644 KB** |
+
+So: JPEG and PNG thumbnailing costs **224 KB** of binary. The full useful set —
+quality scalers plus four more decodable formats — costs **644 KB**. On a ~6 MB
+binary that is noise. There is no reason to leave it out of v1.
+
+**CPU and memory**, one 12 MP image to a 320 px thumbnail:
+
+| Stage | JPEG source | PNG source |
+|---|---|---|
+| Decode | ~195 ms | ~200 ms |
+| Scale (ApproxBiLinear, 1 step) | ~2 ms | ~1 ms |
+| Scale (CatmullRom, 1 step) | ~233 ms | ~147 ms |
+| Scale (two-step, see below) | ~11.5 ms | — |
+| JPEG encode of thumbnail | ~2 ms | ~2 ms |
+| Allocations, decode+scale | 18–47 MB | 48–78 MB |
+
+**The finding that matters: decode dominates, scaling is nearly free.** ~195 ms of a
+~200 ms job is decoding the source. So don't optimize the scaler — just pick a good one.
+
+**Do a two-step downscale.** One-step CatmullRom at a 12.5× reduction costs 235 ms;
+ApproxBiLinear down to 2× target followed by CatmullRom for the last step costs
+11.5 ms — **20× faster**, while output size (27.3 KB vs 24.4 KB for pure CatmullRom,
+39.2 KB for pure ApproxBiLinear) suggests it retains the smoothing that single-step
+bilinear loses at high reduction ratios. Against a 195 ms decode, 11.5 ms is free.
+Take the quality.
+
+**Cache thumbnails as JPEG, not WebP.** The doc previously said `.webp`; that was
+wrong. `golang.org/x/image/webp` is **decode-only** — it has no `Encode` function
+(verified: no `func Encode` anywhere in the package). Pure-Go WebP *encoding* would
+mean a cgo libwebp binding, which breaks the static binary. Stdlib `image/jpeg`
+encodes fine and every browser renders it. Quality 82, ~25–40 KB per thumbnail.
+
+**Operational consequences for the design:**
+- Generate thumbnails **asynchronously**, on upload and during scan — never inline in
+  a directory-listing request. A 200-photo folder is ~40 s of CPU.
+- **Bound the worker pool.** Peak allocation is 48–78 MB per PNG decode; eight
+  concurrent workers on a homelab box is ~500 MB. Default to `min(GOMAXPROCS, 4)`,
+  make it configurable.
+- Cache key on content hash + size, in `.yf/thumbs/`. Never regenerate.
+- Reject absurd dimensions before decoding (a 30000×30000 PNG is a ~3.6 GB
+  allocation and a trivial memory-exhaustion DoS from any user who can upload).
+  `image.DecodeConfig` reads dimensions from the header without decoding pixels —
+  use it as a gate.
+- Serve the thumbnail with a long `Cache-Control` and an etag; the second load of a
+  folder should hit zero server CPU.
+
+*Caveats: the test image is synthetic random noise, which is the worst case for both
+compression and aliasing — real photos will decode to smaller thumbnails and may
+alias less. I compared timings and output byte sizes; I did not do a perceptual
+quality comparison. Numbers are single-machine, not averaged across hardware.*
+
+### Auth & admin
+- Email + password login, argon2id, per-IP and per-account login rate limiting
+- Sessions as httpOnly + Secure + SameSite cookies with CSRF tokens.
+  Not JWTs in localStorage.
+- **Admin invites** — generate a single-use invite link with a copy button.
+  SMTP is optional config; if unset, the admin copies the link by hand. This is the
+  right default for homelabs where outbound mail is usually broken anyway.
+- Admin: user list, disable/delete user, space list, storage usage report, rescan
+
+---
+
+## 4. Explicitly out of v1
+
+Each of these is a real feature someone will ask for. Saying no now is what keeps v1 shippable.
+
+| Deferred | Why |
+|---|---|
+| File versioning | Full copies under the mirrored layout; wants a design pass first |
+| Per-user quotas | Needs accounting on every write path plus reconciliation with out-of-band writes |
+| S3 backend | Interface designed in v1, implemented later (see §6) |
+| Native desktop clients | See §5 |
+| Mobile apps | See §5 |
+| Video transcoding | ffmpeg dependency, job queue, storage for renditions |
+| HEIC/RAW thumbnails | Breaks static-binary build |
+| Full-text document search | Needs extractors per format + an index |
+| Collaborative editing / OnlyOffice | Different product |
+| Comments, activity feeds, tags, favorites | Nextcloud-ward drift |
+| SSO / OIDC / LDAP | Real demand from homelabbers (Authelia, Authentik), but v2 |
+| 2FA | v1.1 — TOTP only, small and worth doing early |
+
+---
+
+## 5. Client strategy — the "reuse existing apps" question
+
+You asked whether mimicking a protocol gets you clients for free. Partly. Ranked by
+value per unit of work:
+
+**1. WebDAV — do this first after web (v1.1).**
+Broadest client support of anything: macOS Finder, Windows "Map network drive",
+iOS Files app, rclone, Cyberduck, many Android file managers. Go has usable
+server-side building blocks (`golang.org/x/net/webdav`) though the locking and
+property storage generally need custom implementations for a real backend.
+
+Caveats you should know before promising "map as a drive on Windows":
+the built-in Windows WebDAV redirector is slow and ships with a default file-size
+limit around 50 MB that requires a registry edit to raise. It is a checkbox feature,
+not a good one. `rclone mount` is the experience you'd actually recommend to users.
+
+**2. SFTP — surprisingly cheap, worth considering (v1.1).**
+`golang.org/x/crypto/ssh` + `github.com/pkg/sftp` gets a server in a few hundred
+lines. Mounts on Linux/macOS trivially, WinSCP on Windows, and it is fast and
+well-understood. Complements WebDAV rather than replacing it.
+
+**3. S3-compatible API — later, if at all.**
+Unlocks rclone/Cyberduck/tooling, but SigV4 auth is real work and S3 semantics
+(no directories, no atomic rename) fight the folder model. Low priority given
+WebDAV already gets you rclone.
+
+**4. Mimicking the Nextcloud client API — I'd advise against it.**
+It would in principle let existing Nextcloud desktop/mobile clients connect, but the
+surface is large, undocumented as a contract, and free to change under you. I have not
+audited what those clients actually require, and I'd want to before anyone plans
+around it. Treat as unverified.
+
+### Immich-style background photo backup
+
+This is the feature you singled out, and no generic protocol gives it to you —
+background upload on Android/iOS is app-level behavior, not a protocol.
+
+- **Honest v1 answer:** none. Web upload from the phone works; background does not.
+- **Cheap interim:** point an existing scheduled-sync Android app at your WebDAV
+  endpoint. FolderSync is the usual recommendation for this. I have not verified its
+  current background behavior under modern Android background-execution limits —
+  worth testing before you put it in your README.
+- **Real answer:** a small native app whose only jobs are background camera-roll
+  upload and remote browsing. Immich's scope is a photo manager; yours would be a
+  thin uploader against your existing chunked-upload API. That is a separate project
+  with its own scope doc, and it should not gate v1.
+
+**What v1 must do to not foreclose any of this:** ship a clean, documented HTTP API
+with a change journal (`/changes?since=<seq>`), a stable etag per file, and
+token-based auth for non-browser clients. Every client above becomes additive.
+
+---
+
+## 6. Storage backend interface
+
+Local-only in v1, but the seam gets defined now:
+
+```go
+type Backend interface {
+    Stat(ctx, path) (FileInfo, error)
+    List(ctx, path) ([]FileInfo, error)
+    Open(ctx, path, offset, length int64) (io.ReadCloser, error)
+    Create(ctx, path) (io.WriteCloser, error)   // atomic on Close
+    Rename(ctx, old, new string) error
+    Remove(ctx, path) error
+    Mkdir(ctx, path) error
+}
+```
+
+Known future cost, recorded now so it isn't a surprise: on S3, `Rename` of a folder
+is a copy of every object underneath, and `Create` atomicity has to be emulated with
+multipart uploads. A mirrored key layout on S3 works fine for reads and single-file
+writes; folder moves on large trees will be slow. If that becomes the main use case,
+the content-addressed layout is the right answer and it's a rewrite of this layer only.
+
+---
+
+## 7. Milestones
+
+**M0 — Skeleton (walking skeleton, deployable)**
+Go service, embedded React shell, SQLite schema+migrations, argon2id auth, sessions,
+Docker image, single-binary build. Log in, see an empty file list.
+
+**M1 — Files**
+Scanner + reconciler, browse/rename/move/delete, chunked upload, folder upload,
+download, streamed ZIP, trash, search. *This is the point where it becomes useful to
+you personally — dogfood here before building anything else.*
+
+**M2 — Multiuser & sharing**
+Spaces, membership roles, folder grants, "shared with me", public links with
+password/expiry/limits, file drop, admin invites, admin panel.
+
+**M3 — Preview**
+Async thumbnail pipeline + cache (§3a), image lightbox, range-served video player
+(direct play, no transcoding), pdf.js, text/code viewer.
+
+**M4 — Ship**
+Rate limiting, audit log, config file + env, healthcheck, backup/restore docs,
+reverse-proxy examples (Caddy/Traefik/nginx), first release.
+
+**Post-v1, in order:** WebDAV → TOTP 2FA → SFTP → versioning → quotas → OIDC →
+S3 backend → mobile uploader.
+
+---
+
+## 8. Open questions
+
+1. **Space slugs on disk** — readable (`alice-a7f3`) or opaque UUID? Readable is
+   friendlier to the browsable-disk promise; renaming a space then means renaming a
+   directory. Leaning readable.
+2. **Does a personal space need to be a space at all**, or is `/data/users/<name>/`
+   a special case? One code path is simpler; leaning "everything is a space."
+3. **Trash placement** — per-space `.yf/trash` (proposed) or a single global trash?
+   Per-space keeps a space self-contained and movable.
+4. **Watcher on by default?** On large trees inotify limits bite. Proposal: on by
+   default, auto-degrade to periodic scan with a UI warning when watch registration fails.
+5. **Name.** "YourFiles" is a working title only; a real name is wanted. Criteria: one
+   word, short enough to be the binary and the docker image, evocative of home storage,
+   not already a well-known project. Shortlist:
+
+   Checked against GitHub (top repos by stars), the npm registry, and Docker Hub:
+
+   | Name | GitHub top hit | npm | Verdict |
+   |---|---|---|---|
+   | **Dormer** | `olajowon/dormer-web`, 3★ | free | **Recommended.** Effectively unclaimed. `dormer.io` available |
+   | **Larder** | `theycallmemac/larder`, 20★ | taken (irrelevant to Go) | Strong second. `larder.io`, `larder.sh` available |
+   | Rafter | `andrewjstone/rafter`, 270★ (dormant) | taken | Drop — reads as Raft consensus to infra people |
+   | Loft | `loft-sh/devpod` 15,065★, `loft-sh/vcluster` 11,260★ | taken | **Drop.** Loft Labs is an active company in adjacent self-hosted dev-infra |
+   | Attic / AtticFiles | `attic-labs/noms` 7,424★ (archived), `spring-attic/*` | attic taken | **Drop** — see below |
+   | Cubby / Shelf / Kist / Garret | contested | taken | Drop |
+
+   **Why not Attic, or AtticFiles.** In open source, "the Attic" is where dead projects
+   go — the Apache Attic, `spring-attic`. Two of the three top GitHub hits for "attic"
+   are an archive namespace. A new project named Attic reads as abandoned to exactly
+   the audience it needs, and a `-Files` suffix does not fix it: people will shorten it
+   back to "Attic". The suffix is also the same generic filler as the `YourFiles`
+   placeholder, and it must lowercase to `atticfiles` for a Docker image.
+
+   **Dormer** is the recommendation: a dormer is the window projecting from a sloping
+   roof — an attic window. It keeps the attic imagery, adds a "lets light into where
+   you keep your things" reading that suits a file browser, and is unclaimed.
+
+   *Still unverified: trademark registries, and `.app`/`.dev`/`.com` availability
+   (the RDAP check was inconclusive for those TLDs). Settle this before M0 — renaming
+   after a release is far more expensive.*
+
+---
+
+*Nothing in this document has been built or tested. It is a plan.*
