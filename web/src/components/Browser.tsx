@@ -401,16 +401,46 @@ export function Browser({
     }
   }
 
-  async function deleteSelected() {
-    const targets = Array.from(selected);
+  async function deleteEntries(targets: string[]) {
     if (!targets.length) return;
     try {
       for (const p of targets) await api.remove(spaceId, p);
       setNotice(`Moved ${targets.length} item${targets.length > 1 ? "s" : ""} to trash.`);
+      setSelected(new Set());
       await load();
     } catch (err: any) {
       setError(err.message || "Could not delete");
     }
+  }
+
+  function deleteSelected() {
+    void deleteEntries(Array.from(selected));
+  }
+
+  // Dropping onto a breadcrumb moves items up the tree. Rows can only ever be
+  // dropped onto a folder that happens to be listed in the current directory,
+  // so without this there is no way to move anything *out* of where it is.
+  //
+  // The marker is prefixed with NUL so a breadcrumb highlight can never collide
+  // with a real path in the same dragOver state.
+  function crumbDragOver(ev: React.DragEvent, target: string, marker: string) {
+    if (!canWrite) return;
+    if (!ev.dataTransfer.types.includes("application/x-dormer-paths")) return;
+    // Dropping into the folder you are already in would be a no-op.
+    if (target === path) return;
+    ev.preventDefault();
+    ev.stopPropagation();
+    setDragOver(marker);
+  }
+
+  function crumbDrop(ev: React.DragEvent, target: string) {
+    const raw = ev.dataTransfer.getData("application/x-dormer-paths");
+    if (!raw || target === path) return;
+    ev.preventDefault();
+    ev.stopPropagation();
+    setDragOver(null);
+    setDragging(false);
+    void moveInto(target, JSON.parse(raw));
   }
 
   // Move by dropping a selection onto a folder row.
@@ -477,15 +507,29 @@ export function Browser({
     >
       <div className="toolbar">
         <div className="crumbs">
-          <button className={`crumb${!path ? " current" : ""}`} onClick={() => onNavigate("")}>
+          <button
+            className={`crumb${!path ? " current" : ""}${dragOver === "\u0000root" ? " drop-target" : ""}`}
+            onClick={() => onNavigate("")}
+            onDragOver={(ev) => crumbDragOver(ev, "", "\u0000root")}
+            onDragLeave={() => setDragOver(null)}
+            onDrop={(ev) => crumbDrop(ev, "")}
+          >
             {space?.name ?? "Files"}
           </button>
           {crumbs.map((c, i) => (
             <span key={i} style={{ display: "contents" }}>
               <span className="crumb-sep">/</span>
               <button
-                className={`crumb${i === crumbs.length - 1 ? " current" : ""}`}
+                className={`crumb${i === crumbs.length - 1 ? " current" : ""}${
+                  dragOver === "\u0000" + crumbs.slice(0, i + 1).join("/") ? " drop-target" : ""
+                }`}
                 onClick={() => onNavigate(crumbs.slice(0, i + 1).join("/"))}
+                onDragOver={(ev) =>
+                  crumbDragOver(ev, crumbs.slice(0, i + 1).join("/"),
+                    "\u0000" + crumbs.slice(0, i + 1).join("/"))
+                }
+                onDragLeave={() => setDragOver(null)}
+                onDrop={(ev) => crumbDrop(ev, crumbs.slice(0, i + 1).join("/"))}
               >
                 {c}
               </button>
@@ -579,6 +623,19 @@ export function Browser({
           <table className="files">
             <thead>
               <tr>
+                <th className="col-check">
+                  <input
+                    type="checkbox"
+                    aria-label="Select all"
+                    checked={sorted.length > 0 && selected.size === sorted.length}
+                    ref={(el) => {
+                      if (el) el.indeterminate = selected.size > 0 && selected.size < sorted.length;
+                    }}
+                    onChange={(ev) =>
+                      setSelected(ev.target.checked ? new Set(sorted.map((x) => x.path)) : new Set())
+                    }
+                  />
+                </th>
                 <th className="col-icon"></th>
                 <th onClick={() => toggleSort("name")}>Name {sort.by === "name" ? (sort.dir === 1 ? "↑" : "↓") : ""}</th>
                 <th className="col-size" onClick={() => toggleSort("size")}>Size {sort.by === "size" ? (sort.dir === 1 ? "↑" : "↓") : ""}</th>
@@ -624,6 +681,14 @@ export function Browser({
                     void moveInto(e.path, paths.filter((p) => p !== e.path));
                   }}
                 >
+                  <td className="col-check" onClick={(ev) => ev.stopPropagation()}>
+                    <input
+                      type="checkbox"
+                      aria-label={`Select ${e.name}`}
+                      checked={selected.has(e.path)}
+                      onChange={() => toggleSelect(e.path, true)}
+                    />
+                  </td>
                   <td className="col-icon">
                     {!e.isDir && e.ext && canThumbnail.has(e.ext) ? (
                       <img className="thumb" src={api.thumbURL(spaceId, e.path)} alt="" loading="lazy" />
@@ -658,6 +723,15 @@ export function Browser({
                       <button className="btn sm ghost" title="Rename"
                         onClick={() => { setRenaming(e); setRenameValue(e.name); }}>
                         &#9998;
+                      </button>
+                    )}
+                    {/* Delete lived only in the selection toolbar, which needed
+                        a ctrl-click to reveal -- so on a fresh listing there was
+                        no visible way to delete anything at all. */}
+                    {canWrite && (
+                      <button className="btn sm ghost danger" title="Move to trash"
+                        onClick={() => void deleteEntries([e.path])}>
+                        &#128465;
                       </button>
                     )}
                   </td>

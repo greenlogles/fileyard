@@ -222,7 +222,19 @@ a:hover { text-decoration: underline; }
 .files .col-icon { width: 40px; }
 .files .col-size { width: 100px; color: var(--text-muted); font-variant-numeric: tabular-nums; }
 .files .col-date { width: 170px; color: var(--text-muted); white-space: nowrap; }
-.files .col-actions { width: 90px; text-align: right; }
+.files .col-actions { width: 118px; text-align: right; }
+
+/* Selection used to require a ctrl-click with nothing on screen saying so. */
+.files .col-check { width: 34px; text-align: center; }
+.files .col-check input { cursor: pointer; }
+
+/* A breadcrumb is a drop target, which is the only way to move something out
+   of the folder it is in. */
+.crumb.drop-target {
+  background: var(--bg-active);
+  box-shadow: inset 0 0 0 2px var(--accent);
+  border-radius: 4px;
+}
 
 .name-cell { display: flex; align-items: center; gap: 9px; cursor: pointer; min-width: 0; }
 .name-cell .label { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
