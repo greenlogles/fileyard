@@ -89,10 +89,18 @@ jobs:
           echo "postgres did not come up within 60s" >&2
           exit 1
 
+      # Only the packages that talk to a database. The `test` job already ran
+      # the whole suite on SQLite; re-running the pure-logic packages against
+      # an identical code path a second time bought nothing and cost ~10m.
       - name: Test against Postgres
         env:
           DORMER_TEST_POSTGRES_DSN: postgres://dormer:dormer@postgres:5432/dormer?sslmode=disable
-        run: go test ./... -count=1
+        run: |
+          go test -count=1 \
+            ./internal/db/ ./internal/auth/ ./internal/space/ ./internal/share/ \
+            ./internal/index/ ./internal/files/ ./internal/version/ \
+            ./internal/notify/ ./internal/audit/ ./internal/twofa/ \
+            ./internal/settings/ ./internal/maint/
 
   # The S3 client signs its own requests, so it is either byte-for-byte correct
   # or every call fails. Only a real server proves which, and these tests skip
@@ -145,7 +153,11 @@ jobs:
         run: docker rm -f dormer-minio || true
 
   binaries:
-    needs: [test]
+    # Deliberately not gated on `test`: cross-compiling catches a different
+    # class of failure (a Linux-only syscall, say) and there is no reason to
+    # discover it 12 minutes later than necessary. The image push is still
+    # gated, so nothing untested is published.
+    needs: []
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -205,7 +217,13 @@ jobs:
       # The runtime stage runs `apk add` under the target architecture, so arm64
       # needs emulation. The Go and npm stages are pinned to $BUILDPLATFORM and
       # cross-compile natively, which is where the time would otherwise go.
+      # Only arm64, not the default "all". The Go stage cross-compiles natively
+      # from BUILDPLATFORM, so emulation is needed for exactly one thing: the
+      # apk add in the arm64 runtime stage. Registering every platform QEMU
+      # knows about cost 4m36s of a 13m job for no benefit.
       - uses: docker/setup-qemu-action@v3
+        with:
+          platforms: arm64
 
       - uses: docker/setup-buildx-action@v3
 
@@ -255,4 +273,4 @@ jobs:
           # backend depends on a cache service act_runner does not expose to
           # buildkit. The registry is already authenticated above.
           cache-from: type=registry,ref=${{ steps.meta.outputs.image }}:buildcache
-          cache-to: type=registry,ref=${{ steps.meta.outputs.image }}:buildcache,mode=max
+          cache-to: type=registry,ref=${{ steps.meta.outputs.image }}:buildcache,mode=min

@@ -21,7 +21,6 @@ import (
 	"os/user"
 	"path/filepath"
 	"strconv"
-	"syscall"
 	"time"
 
 	"github.com/greenlogles/dormer/internal/space"
@@ -174,15 +173,13 @@ func (r *Runner) checkAtomicWrite() Check {
 }
 
 func (r *Runner) checkFreeSpace() Check {
-	var st syscall.Statfs_t
-	if err := syscall.Statfs(r.dataDir, &st); err != nil {
+	free, total, err := diskFree(r.dataDir)
+	if err != nil {
 		return Check{
 			Name: "Free space", Status: StatusWarn,
 			Detail: fmt.Sprintf("could not measure free space: %v", err),
 		}
 	}
-	free := int64(st.Bavail) * int64(st.Bsize)
-	total := int64(st.Blocks) * int64(st.Bsize)
 	if total == 0 {
 		return Check{Name: "Free space", Status: StatusWarn, Detail: "could not measure free space"}
 	}
