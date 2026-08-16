@@ -360,11 +360,16 @@ func (s *Service) Move(ctx context.Context, spaceID, from, to string) (*Entry, e
 		return nil, mapStorageErr(err)
 	}
 
-	// The index is keyed by path, so a move is a delete plus a rescan of the
-	// destination subtree rather than an in-place update.
-	if err := s.idx.Remove(ctx, spaceID, cleanFrom); err != nil {
+	// Move the index rows rather than deleting and re-adding them, so each file
+	// keeps its identity and the journal reports one rename instead of a delete
+	// plus a create. A client answering delete-plus-create re-downloads the
+	// whole file; answering a rename, it moves its local copy.
+	if err := s.idx.Rename(ctx, spaceID, cleanFrom, cleanTo); err != nil {
 		return nil, err
 	}
+	// Still reindex the destination: the rename covered whatever was already
+	// indexed, and this picks up anything that was not -- a subtree written out
+	// of band and not yet scanned, most likely.
 	if err := s.reindexTree(ctx, spaceID, cleanTo); err != nil {
 		return nil, err
 	}

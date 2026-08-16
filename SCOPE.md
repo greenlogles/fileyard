@@ -510,12 +510,27 @@ added afterwards has to honour them:
    *header*, not the user or the route — a cookie is ambient authority a browser
    attaches to a cross-site request on its own, an `Authorization` header never
    is. A request bearing only a cookie still takes the CSRF path.
-3. **Stable file identity across renames** — not built. `files` is keyed on
-   `(space_id, path)` and the scanner upserts `ON CONFLICT (space_id, path)`,
-   so a rename is a delete plus a create and a client re-downloads the file.
-   This is the one remaining foundation.
+3. **Stable file identity across renames** — built. Every change now carries
+   `fileId`, and a move is journalled as a `rename` with `oldPath` instead of a
+   delete plus a create, so a client moves its local copy rather than
+   downloading the file again.
+
+   Two mechanisms, and the difference between them matters. `Scanner.Rename`
+   handles moves made *through the app*: it updates the index rows in place, so
+   it knows rather than guesses. `pairRenames` handles moves made *outside* it —
+   `mv`, rsync, SMB — where the scanner sees only a before and an after and has
+   to infer. That inference is deliberately timid, because the two failure modes
+   are not symmetric: missing a rename costs one re-download, while pairing two
+   unrelated files tells a client to move a file it should have kept. So it
+   pairs only regular, non-empty files with a unique matching size+mtime on both
+   sides, and leaves everything else as a delete plus a create.
+
+   `Upsert` was fixed as part of this. It generated a fresh ID on every call and
+   journalled a create even when the row already existed, so a file changed
+   identity on every interactive write — the journal would have been reporting
+   nonsense to a client from the day it shipped.
 4. **Content hashes** — not built. The etag is size+mtime, fine for cache
-   validation, not for deciding whether to upload.
+   validation, not for deciding whether to upload. This is now the last one.
 
 **Token scopes** are deliberately deferred, but their absence has a cost that
 had to be paid now: a token carries the user's entire authority, so a leaked

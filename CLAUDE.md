@@ -213,6 +213,37 @@ Dialect traps already hit once each, so they are worth knowing:
 - Generate thumbnails asynchronously with a bounded worker pool. Peak allocation is
   48-78 MB per PNG decode, so an unbounded pool will OOM a homelab box.
 
+## File identity, and why the scanner is allowed to guess but the app is not
+
+Every journal entry carries `file_id` — `files.id`, stable for the life of a
+file. It is what lets a client tell a rename from "one file vanished and an
+unrelated one appeared", and it is the difference between moving a local copy
+and re-downloading a 4 GB file over a phone connection.
+
+Two paths produce a `rename` change, and they are not interchangeable:
+
+- **`Scanner.Rename`** is for moves made through the app. It updates the rows
+  in place, keeping each `id`. It *knows*. `files.Service.Move` must call it
+  rather than Remove-then-reindex, which is what it used to do.
+- **`pairRenames`** is for moves made outside it — `mv`, rsync, SMB — where a
+  scan sees only a before and an after. It *guesses*.
+
+The guess is deliberately timid, and the asymmetry is the reason: missing a
+rename costs a client one re-download, but pairing two unrelated files tells it
+to move a file it should have kept, and data goes missing. So it pairs only
+regular, non-empty files whose size+mtime is unique on both sides. Do not
+loosen those conditions to catch more renames — the ones it declines are
+already correct as a delete plus a create.
+
+Renaming a directory journals every path beneath it, not just the top: a client
+tracks `a/x/y` by its own path and would otherwise be left holding a file that
+no longer exists anywhere.
+
+`Scanner.Upsert` resolves the existing row before writing. It must keep the
+stored `id` rather than minting one, and must journal nothing when the etag is
+unchanged — otherwise re-indexing after a move reports a create for every file
+that only moved, and a client re-downloads the tree it just moved.
+
 ## The watcher is not the correctness mechanism
 
 `internal/index/watch.go` exists for latency only. The periodic rescan

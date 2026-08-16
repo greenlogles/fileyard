@@ -3,6 +3,7 @@ package index
 import (
 	"context"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/greenlogles/dormer/internal/db"
@@ -28,11 +29,18 @@ const (
 	ChangeCreate = "create"
 	ChangeUpdate = "update"
 	ChangeDelete = "delete"
+	// ChangeRename carries OldPath. The file's contents did not change, so a
+	// client moves its local copy instead of downloading it again.
+	ChangeRename = "rename"
 )
 
 // Change is one journal entry.
 type Change struct {
-	Seq     int64     `json:"seq"`
+	Seq int64 `json:"seq"`
+	// FileID is stable for the life of a file, across renames and across moves
+	// between folders. It is what lets a client recognise a rename as the same
+	// object rather than as an unrelated file that happens to look similar.
+	FileID  string    `json:"fileId"`
 	Path    string    `json:"path"`
 	Kind    string    `json:"kind"`
 	IsDir   bool      `json:"isDir"`
@@ -40,6 +48,8 @@ type Change struct {
 	ModTime time.Time `json:"modTime"`
 	ETag    string    `json:"etag"`
 	At      time.Time `json:"at"`
+	// OldPath is set only on a rename, and is where the file was before it.
+	OldPath string `json:"oldPath,omitempty"`
 }
 
 // recordChanges appends journal entries inside the caller's transaction, so the
@@ -52,11 +62,62 @@ func recordChanges(ctx context.Context, tx *db.Tx, kind string, entries []Entry)
 	now := db.Now()
 	for _, e := range entries {
 		if _, err := tx.ExecContext(ctx, `
-			INSERT INTO changes (space_id, path, kind, is_dir, size, mtime, etag, at)
-			VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
-			e.SpaceID, e.Path, kind, boolInt(e.IsDir), e.Size,
+			INSERT INTO changes (space_id, file_id, path, old_path, kind, is_dir, size, mtime, etag, at)
+			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+			e.SpaceID, e.ID, e.Path, "", kind, boolInt(e.IsDir), e.Size,
 			e.ModTime.UnixMilli(), e.ETag, now); err != nil {
 			return fmt.Errorf("record %s of %q: %w", kind, e.Path, err)
+		}
+	}
+	return nil
+}
+
+// Rename is one path that moved, carrying the identity it kept.
+type Rename struct {
+	Entry
+	OldPath string
+}
+
+// renameRows moves index rows to their new paths and journals the moves. The
+// row keeps its id, which is the whole point: the id is the file's identity to
+// a client, and re-creating the row would issue a new one.
+func renameRows(ctx context.Context, tx *db.Tx, renames []Rename) error {
+	if len(renames) == 0 {
+		return nil
+	}
+	stmt, err := tx.PrepareContext(ctx, `
+		UPDATE files SET path = ?, parent = ?, name = ?, name_lower = ?, ext = ?,
+		                 search_text = ?, indexed_at = ?
+		WHERE id = ?`)
+	if err != nil {
+		return fmt.Errorf("prepare rename: %w", err)
+	}
+	defer stmt.Close()
+
+	now := db.Now()
+	for _, r := range renames {
+		if _, err := stmt.ExecContext(ctx, r.Path, r.Parent, r.Name,
+			strings.ToLower(r.Name), r.Ext, FoldSearchText(r.Name, r.Path),
+			now, r.ID); err != nil {
+			return fmt.Errorf("rename %q -> %q: %w", r.OldPath, r.Path, err)
+		}
+	}
+	return recordRenames(ctx, tx, renames)
+}
+
+// recordRenames journals moves that preserved a file's identity.
+func recordRenames(ctx context.Context, tx *db.Tx, renames []Rename) error {
+	if len(renames) == 0 {
+		return nil
+	}
+	now := db.Now()
+	for _, r := range renames {
+		if _, err := tx.ExecContext(ctx, `
+			INSERT INTO changes (space_id, file_id, path, old_path, kind, is_dir, size, mtime, etag, at)
+			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+			r.SpaceID, r.ID, r.Path, r.OldPath, ChangeRename, boolInt(r.IsDir), r.Size,
+			r.ModTime.UnixMilli(), r.ETag, now); err != nil {
+			return fmt.Errorf("record rename %q -> %q: %w", r.OldPath, r.Path, err)
 		}
 	}
 	return nil
@@ -112,6 +173,16 @@ func (s *Scanner) Changes(ctx context.Context, spaceID string, since int64, limi
 
 	feed := &ChangeFeed{Changes: []Change{}, Cursor: since}
 
+	// A cursor ahead of the log is a cursor from a log that no longer exists:
+	// the journal was truncated by a migration, or restored from a backup taken
+	// earlier than the client. Serving it would silently rewind the client to
+	// the new tail and skip whatever it had not yet seen.
+	if since > latest {
+		feed.ResyncRequired = true
+		feed.Cursor = latest
+		return feed, nil
+	}
+
 	// A cursor below the oldest retained entry cannot be served honestly.
 	oldest, err := s.oldestSeq(ctx, spaceID)
 	if err != nil {
@@ -125,7 +196,7 @@ func (s *Scanner) Changes(ctx context.Context, spaceID string, since int64, limi
 
 	// One more than asked for, to detect truncation without a second query.
 	rows, err := s.db.QueryContext(ctx, `
-		SELECT seq, path, kind, is_dir, size, mtime, etag, at
+		SELECT seq, file_id, path, old_path, kind, is_dir, size, mtime, etag, at
 		FROM changes WHERE space_id = ? AND seq > ?
 		ORDER BY seq LIMIT ?`, spaceID, since, limit+1)
 	if err != nil {
@@ -139,7 +210,8 @@ func (s *Scanner) Changes(ctx context.Context, spaceID string, since int64, limi
 			isDir     int
 			mtime, at int64
 		)
-		if err := rows.Scan(&c.Seq, &c.Path, &c.Kind, &isDir, &c.Size, &mtime, &c.ETag, &at); err != nil {
+		if err := rows.Scan(&c.Seq, &c.FileID, &c.Path, &c.OldPath, &c.Kind, &isDir,
+			&c.Size, &mtime, &c.ETag, &at); err != nil {
 			return nil, fmt.Errorf("scan change: %w", err)
 		}
 		c.IsDir = isDir == 1

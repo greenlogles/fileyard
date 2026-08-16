@@ -61,6 +61,7 @@ type ScanResult struct {
 	Added    int           `json:"added"`
 	Updated  int           `json:"updated"`
 	Removed  int           `json:"removed"`
+	Renamed  int           `json:"renamed"`
 	Duration time.Duration `json:"durationNs"`
 }
 
@@ -172,9 +173,19 @@ func (s *Scanner) ScanSpace(ctx context.Context, spaceID string) (*ScanResult, e
 		}
 	}
 
+	// A file moved outside the app arrives here as a delete and a create. Pair
+	// the two back up where that can be done safely, so it reaches a client as
+	// a rename it can satisfy locally rather than a re-download.
+	renames, toInsert, toDelete := pairRenames(toInsert, toDelete)
+
 	// One transaction for the whole reconcile: a partial apply would leave the
 	// index describing a tree that never existed.
 	err = s.db.Tx(ctx, func(tx *db.Tx) error {
+		// Renames first: they free the old paths, and an insert that collides
+		// with a path still held by a row about to move would fail.
+		if err := renameRows(ctx, tx, renames); err != nil {
+			return err
+		}
 		if err := insertEntries(ctx, tx, toInsert); err != nil {
 			return err
 		}
@@ -192,16 +203,92 @@ func (s *Scanner) ScanSpace(ctx context.Context, spaceID string) (*ScanResult, e
 	}
 
 	res.Added, res.Updated, res.Removed = len(toInsert), len(toUpdate), len(toDelete)
+	res.Renamed = len(renames)
 	res.Duration = time.Since(start)
 	s.log.Info("scanned space",
 		"space", spaceID, "added", res.Added, "updated", res.Updated,
-		"removed", res.Removed, "took", res.Duration.Round(time.Millisecond))
+		"removed", res.Removed, "renamed", res.Renamed,
+		"took", res.Duration.Round(time.Millisecond))
 	return res, nil
 }
 
+// pairRenames matches files that vanished from one path against files that
+// appeared at another, and reports the confident matches as renames.
+//
+// The scanner sees only before and after, so this is a guess where the
+// interactive path (Scanner.Rename) has certainty. It is deliberately timid,
+// because the two ways of being wrong are not equally bad: failing to spot a
+// rename costs a client one re-download, while pairing two unrelated files
+// tells it to move a file it should have kept, and it loses data it still
+// wanted. So a pair is only accepted when the evidence is unambiguous:
+//
+//   - Regular files only. A directory's own size and mtime say nothing about
+//     which directory it is, and its children carry the identity anyway.
+//   - Matched on the etag, which is exactly size plus modification time -- what
+//     rename(2) and mv preserve and a genuinely new file is unlikely to share.
+//   - Exactly one candidate on each side. Copying a tree produces many files
+//     with identical size and mtime, and there is then no way to tell which
+//     moved where, so none of them are paired.
+//   - Non-empty. Every empty file has the same size, so size carries no
+//     evidence at all for them -- and re-downloading nothing costs nothing.
+func pairRenames(created, deleted []Entry) (renames []Rename, restCreated, restDeleted []Entry) {
+	if len(created) == 0 || len(deleted) == 0 {
+		return nil, created, deleted
+	}
+
+	// Index both sides by etag, dropping any key that is not unique on its side.
+	byKey := func(entries []Entry) map[string]int {
+		idx := map[string]int{}
+		for i, e := range entries {
+			if e.IsDir || e.Size == 0 {
+				continue
+			}
+			if _, dup := idx[e.ETag]; dup {
+				idx[e.ETag] = -1 // ambiguous; never pair this key
+				continue
+			}
+			idx[e.ETag] = i
+		}
+		return idx
+	}
+	newByKey, oldByKey := byKey(created), byKey(deleted)
+
+	pairedNew := map[int]bool{}
+	pairedOld := map[int]bool{}
+	for key, ni := range newByKey {
+		oi, ok := oldByKey[key]
+		if !ok || ni < 0 || oi < 0 {
+			continue
+		}
+		to, from := created[ni], deleted[oi]
+		// Keep the identity from the old row and the metadata from the new one.
+		e := to
+		e.ID = from.ID
+		renames = append(renames, Rename{Entry: e, OldPath: from.Path})
+		pairedNew[ni], pairedOld[oi] = true, true
+	}
+	if len(renames) == 0 {
+		return nil, created, deleted
+	}
+
+	for i, e := range created {
+		if !pairedNew[i] {
+			restCreated = append(restCreated, e)
+		}
+	}
+	for i, e := range deleted {
+		if !pairedOld[i] {
+			restDeleted = append(restDeleted, e)
+		}
+	}
+	return renames, restCreated, restDeleted
+}
+
 func (s *Scanner) loadIndex(ctx context.Context, spaceID string) (map[string]Entry, error) {
+	// size and is_dir are loaded for pairRenames, which needs them to tell a
+	// candidate rename from a directory or an empty file.
 	rows, err := s.db.QueryContext(ctx,
-		`SELECT id, path, etag FROM files WHERE space_id = ?`, spaceID)
+		`SELECT id, path, etag, size, is_dir FROM files WHERE space_id = ?`, spaceID)
 	if err != nil {
 		return nil, fmt.Errorf("load index: %w", err)
 	}
@@ -209,10 +296,14 @@ func (s *Scanner) loadIndex(ctx context.Context, spaceID string) (map[string]Ent
 
 	out := map[string]Entry{}
 	for rows.Next() {
-		var e Entry
-		if err := rows.Scan(&e.ID, &e.Path, &e.ETag); err != nil {
+		var (
+			e     Entry
+			isDir int
+		)
+		if err := rows.Scan(&e.ID, &e.Path, &e.ETag, &e.Size, &isDir); err != nil {
 			return nil, fmt.Errorf("scan index row: %w", err)
 		}
+		e.IsDir = isDir == 1
 		// Carried explicitly: these entries are handed to deleteEntries, which
 		// journals them, and a change row without a space fails its foreign key.
 		e.SpaceID = spaceID

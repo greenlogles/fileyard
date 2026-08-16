@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"path"
 	"strings"
 	"unicode"
 
@@ -224,13 +225,140 @@ func toFTSQuery(q string) string {
 
 // Upsert records a single entry, used after an interactive create or upload so
 // the file appears immediately rather than at the next scan.
+//
+// It resolves the existing row first, for two reasons that both matter to a
+// sync client. A file already indexed keeps its ID, so the journal names the
+// identity the client knows rather than one invented on the spot; and a write
+// that changed nothing journals nothing, so re-indexing a subtree after a move
+// does not report a create for every file that was only renamed.
 func (s *Scanner) Upsert(ctx context.Context, e Entry) error {
-	if e.ID == "" {
-		e.ID = auth.NewID()
+	var (
+		prevID   string
+		prevETag string
+	)
+	err := s.db.QueryRowContext(ctx,
+		`SELECT id, etag FROM files WHERE space_id = ? AND path = ?`,
+		e.SpaceID, e.Path).Scan(&prevID, &prevETag)
+	switch {
+	case errors.Is(err, sql.ErrNoRows):
+		if e.ID == "" {
+			e.ID = auth.NewID()
+		}
+		return s.db.Tx(ctx, func(tx *db.Tx) error {
+			return insertEntries(ctx, tx, []Entry{e})
+		})
+	case err != nil:
+		return fmt.Errorf("upsert %q: %w", e.Path, err)
+	}
+
+	e.ID = prevID
+	if prevETag == e.ETag {
+		// Same file, same content as far as the etag can tell. Refresh the row
+		// so a changed name case or extension is picked up, but do not journal:
+		// a client re-fetching on every no-op write is the expensive mistake.
+		_, err := s.db.ExecContext(ctx, `
+			UPDATE files SET parent = ?, name = ?, name_lower = ?, ext = ?,
+			                 is_dir = ?, search_text = ?, indexed_at = ?
+			WHERE id = ?`,
+			e.Parent, e.Name, strings.ToLower(e.Name), e.Ext, boolInt(e.IsDir),
+			FoldSearchText(e.Name, e.Path), db.Now(), e.ID)
+		if err != nil {
+			return fmt.Errorf("refresh %q: %w", e.Path, err)
+		}
+		return nil
 	}
 	return s.db.Tx(ctx, func(tx *db.Tx) error {
-		return insertEntries(ctx, tx, []Entry{e})
+		return updateEntries(ctx, tx, []Entry{e})
 	})
+}
+
+// Rename moves an indexed subtree, preserving every row's identity.
+//
+// This is the exact half of file identity: an interactive move knows for
+// certain that the file at the destination is the one that was at the source,
+// so it updates the rows in place rather than deleting and re-inserting them.
+// The scanner cannot know that about a move made outside the app and has to
+// guess (see pairRenames); this path never guesses.
+//
+// Directories carry their children: renaming `a` to `b` rewrites `a/x/y` to
+// `b/x/y` and journals each one, because a client tracking `a/x/y` has to be
+// told where it went even though only the top of the tree was named.
+func (s *Scanner) Rename(ctx context.Context, spaceID, from, to string) error {
+	cleanFrom, err := vfs.CleanPath(from)
+	if err != nil {
+		return err
+	}
+	cleanTo, err := vfs.CleanPath(to)
+	if err != nil {
+		return err
+	}
+	if cleanFrom == cleanTo {
+		return nil
+	}
+
+	moved, err := s.subtree(ctx, spaceID, cleanFrom)
+	if err != nil {
+		return err
+	}
+	if len(moved) == 0 {
+		// Nothing indexed under the source. The caller reindexes the
+		// destination, which is the correct outcome either way.
+		return nil
+	}
+
+	renames := make([]Rename, 0, len(moved))
+	for _, e := range moved {
+		old := e.Path
+		e.Path = cleanTo + strings.TrimPrefix(old, cleanFrom)
+		setDerivedFields(&e)
+		renames = append(renames, Rename{Entry: e, OldPath: old})
+	}
+
+	return s.db.Tx(ctx, func(tx *db.Tx) error {
+		return renameRows(ctx, tx, renames)
+	})
+}
+
+// setDerivedFields recomputes everything that follows from a path, so a moved
+// row's name, parent and extension match where it now lives.
+func setDerivedFields(e *Entry) {
+	e.Name = path.Base(e.Path)
+	e.Parent = path.Dir(e.Path)
+	if e.Parent == "." {
+		e.Parent = ""
+	}
+	e.Ext = ""
+	if !e.IsDir {
+		e.Ext = strings.ToLower(strings.TrimPrefix(path.Ext(e.Name), "."))
+	}
+}
+
+// subtree loads a path and everything beneath it.
+func (s *Scanner) subtree(ctx context.Context, spaceID, root string) ([]Entry, error) {
+	rows, err := s.db.QueryContext(ctx, `
+		SELECT id, space_id, path, name, size, mtime, is_dir, etag
+		FROM files WHERE space_id = ? AND (path = ? OR path LIKE ? ESCAPE '\')
+		ORDER BY path`, spaceID, root, escapeLike(root)+`/%`)
+	if err != nil {
+		return nil, fmt.Errorf("read subtree %q: %w", root, err)
+	}
+	defer rows.Close()
+
+	var out []Entry
+	for rows.Next() {
+		var (
+			e     Entry
+			isDir int
+			mtime int64
+		)
+		if err := rows.Scan(&e.ID, &e.SpaceID, &e.Path, &e.Name, &e.Size, &mtime, &isDir, &e.ETag); err != nil {
+			return nil, fmt.Errorf("scan subtree row: %w", err)
+		}
+		e.IsDir = isDir == 1
+		e.ModTime = db.ToTime(mtime)
+		out = append(out, e)
+	}
+	return out, rows.Err()
 }
 
 // Remove drops an entry and everything beneath it, used after an interactive

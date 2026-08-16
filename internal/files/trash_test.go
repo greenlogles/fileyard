@@ -245,3 +245,55 @@ func TestScanDoesNotReportInteractiveWritesAsChanged(t *testing.T) {
 		}
 	}
 }
+
+// A move through the API must reach a sync client as a rename, not as a delete
+// plus a create. This covers the wiring rather than the index logic: Move used
+// to drop the index rows and rebuild them, which issued new identities and told
+// every client to download the file again.
+func TestMoveJournalsARenameRatherThanADeleteAndCreate(t *testing.T) {
+	svc, _, spaceID, _ := newTrashFixture(t)
+	ctx := context.Background()
+	writeVia(t, svc, spaceID, "reports/q1.txt", "figures")
+
+	before, err := svc.idx.Changes(ctx, spaceID, index.FromNow, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	original, err := svc.idx.Get(ctx, spaceID, "reports/q1.txt")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := svc.Move(ctx, spaceID, "reports/q1.txt", "archive/q1.txt"); err != nil {
+		t.Fatalf("move: %v", err)
+	}
+
+	feed, err := svc.idx.Changes(ctx, spaceID, before.Cursor, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var renamed *index.Change
+	for i := range feed.Changes {
+		if feed.Changes[i].Path == "archive/q1.txt" {
+			renamed = &feed.Changes[i]
+		}
+		if feed.Changes[i].Kind == index.ChangeDelete {
+			t.Errorf("a move journalled a delete of %q", feed.Changes[i].Path)
+		}
+	}
+	if renamed == nil {
+		t.Fatalf("no change journalled for the destination: %+v", feed.Changes)
+	}
+	if renamed.Kind != index.ChangeRename || renamed.OldPath != "reports/q1.txt" {
+		t.Errorf("journalled %q from %q, want a rename from reports/q1.txt",
+			renamed.Kind, renamed.OldPath)
+	}
+	if renamed.FileID != original.ID {
+		t.Errorf("the move issued a new identity %q, was %q", renamed.FileID, original.ID)
+	}
+
+	// And the file really is readable at the new path.
+	if got := readVia(t, svc, spaceID, "archive/q1.txt"); got != "figures" {
+		t.Errorf("moved file = %q, want figures", got)
+	}
+}
