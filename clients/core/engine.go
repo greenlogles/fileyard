@@ -1,0 +1,338 @@
+package core
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"log/slog"
+	"time"
+
+	"github.com/greenlogles/dormer/clients/vfs"
+)
+
+// The sync loop.
+//
+// One mount, one loop. It walks the tree once to establish initial state, then
+// follows the change journal from a cursor. Everything platform-specific is
+// behind vfs.Volume, so this file is exercised on any machine with no
+// filesystem driver, no signing, and no operating system involvement at all --
+// which is the point, because this is where the errors that lose data live.
+//
+// Two rules govern the whole thing:
+//
+//   - The cursor advances only after the changes it covers have been applied.
+//     Saving it first and crashing loses those changes permanently and
+//     silently, and the client would never know to look for them again.
+//   - A rename is applied as a rename. The journal reports it as one precisely
+//     so a client does not delete and re-download a file that merely moved, and
+//     throwing that away here would waste the server-side work that makes it
+//     possible.
+
+// Store persists a mount's sync position across restarts.
+//
+// An interface because the desktop client will keep this in a config file, and
+// tests keep it in memory. Nothing here should care which.
+type Store interface {
+	Save(ctx context.Context, m Mount) error
+}
+
+// Engine syncs one mount.
+type Engine struct {
+	client *Client
+	volume vfs.Volume
+	store  Store
+	log    *slog.Logger
+
+	mount Mount
+
+	// PollInterval is how long to wait after an empty poll. Only used when the
+	// server has nothing new; a feed reporting More is read again immediately.
+	PollInterval time.Duration
+}
+
+// NewEngine builds a sync engine for one mount.
+func NewEngine(c *Client, m Mount, v vfs.Volume, store Store, log *slog.Logger) (*Engine, error) {
+	if err := m.Validate(); err != nil {
+		return nil, err
+	}
+	if log == nil {
+		log = slog.Default()
+	}
+	return &Engine{
+		client:       c,
+		volume:       v,
+		store:        store,
+		log:          log,
+		mount:        m,
+		PollInterval: 30 * time.Second,
+	}, nil
+}
+
+// Mount returns the current mount state, including the cursor.
+func (e *Engine) Mount() Mount { return e.mount }
+
+// Run syncs until ctx ends.
+//
+// Errors are logged and retried rather than returned, because a sync client
+// that stops on the first network blip is useless -- with one exception. A
+// rejected credential is not a transient condition: the token has been revoked
+// or the account disabled, and retrying forever hammers the server while the
+// user is never told. That one stops.
+func (e *Engine) Run(ctx context.Context) error {
+	for {
+		err := e.syncOnce(ctx)
+		switch {
+		case ctx.Err() != nil:
+			return ctx.Err()
+		case err == nil:
+		case IsUnauthorized(err):
+			return fmt.Errorf("the server rejected this client's credential: %w", err)
+		default:
+			e.log.Warn("sync failed; will retry",
+				"mount", e.mount.ID, "space", e.mount.SpaceID, "error", err)
+		}
+
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(e.PollInterval):
+		}
+	}
+}
+
+// syncOnce brings the mount up to date and returns.
+func (e *Engine) syncOnce(ctx context.Context) error {
+	// An unsynced mount has no meaningful cursor. Walking first is not an
+	// optimization: a client that resumed from a cursor without initial state
+	// would silently never learn about anything that existed before it first
+	// connected, and would look like it was working.
+	if !e.mount.Synced {
+		if err := e.walk(ctx); err != nil {
+			return err
+		}
+	}
+
+	// Drain the journal. A feed reporting More is read again straight away --
+	// a client catching up after a large import should not spend an interval
+	// per page.
+	for {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		more, err := e.pollOnce(ctx)
+		if err != nil {
+			return err
+		}
+		if !more {
+			return nil
+		}
+	}
+}
+
+// pollOnce reads one page of the journal and applies it. It reports whether
+// another page is waiting.
+func (e *Engine) pollOnce(ctx context.Context) (bool, error) {
+	since := e.mount.Cursor
+	if !e.mount.Synced {
+		// Should not happen -- syncOnce walks first -- but a cursor read from a
+		// mount that never synced would replay history against an empty tree.
+		since = FromNow
+	}
+
+	feed, err := e.client.Changes(ctx, e.mount.SpaceID, since, 0)
+	if err != nil {
+		return false, fmt.Errorf("read changes: %w", err)
+	}
+
+	// The cursor has fallen outside the retained journal: pruned away while
+	// this client was offline, or the log was truncated or restored beneath it.
+	// Applying the page anyway would leave the client permanently missing
+	// whatever it did not see, with nothing to indicate it.
+	if feed.ResyncRequired {
+		e.log.Info("the server asked for a resync; walking the tree again",
+			"mount", e.mount.ID, "cursor", e.mount.Cursor)
+		e.mount.Synced = false
+		if err := e.walk(ctx); err != nil {
+			return false, err
+		}
+		// walk sets the cursor from its own pre-walk reading, so the entries
+		// this feed carried are either already reflected in the walk or will
+		// arrive on the next poll.
+		return false, nil
+	}
+
+	for _, c := range feed.Changes {
+		if err := e.apply(ctx, c); err != nil {
+			// Stop at the first failure and leave the cursor where it is. The
+			// next pass retries from here, which repeats a few already-applied
+			// changes -- harmless, because every Volume operation is required
+			// to be idempotent -- rather than skipping one.
+			return false, fmt.Errorf("apply %s of %q: %w", c.Kind, c.Path, err)
+		}
+	}
+
+	// Only now. Everything above has been applied.
+	e.mount.Cursor = feed.Cursor
+	if err := e.persist(ctx); err != nil {
+		return false, err
+	}
+	return feed.More, nil
+}
+
+// apply materializes one journal entry.
+func (e *Engine) apply(ctx context.Context, c Change) error {
+	local, ok := e.mount.Local(c.Path)
+	if !ok {
+		// Outside this mount's prefix. The journal covers the whole space and a
+		// mount rooted at a subfolder must ignore the rest.
+		return nil
+	}
+
+	switch c.Kind {
+	case ChangeCreate, ChangeUpdate:
+		item := vfs.Item{
+			ID:      c.FileID,
+			Path:    local,
+			Size:    c.Size,
+			ModTime: c.ModTime,
+			IsDir:   c.IsDir,
+			ETag:    c.ETag,
+		}
+		if c.Kind == ChangeCreate {
+			return e.volume.CreatePlaceholder(ctx, item)
+		}
+		return e.volume.UpdatePlaceholder(ctx, item)
+
+	case ChangeDelete:
+		return e.volume.RemovePlaceholder(ctx, local)
+
+	case ChangeRename:
+		oldLocal, oldOK := e.mount.Local(c.OldPath)
+		switch {
+		case oldOK:
+			// The ordinary case, and the reason the journal reports renames at
+			// all: the file keeps its identity and whatever contents are
+			// already local, instead of being downloaded again.
+			return e.volume.RenamePlaceholder(ctx, c.FileID, oldLocal, local)
+		default:
+			// Moved into this mount from outside its prefix. There is nothing
+			// local to rename, so it is a create here.
+			return e.volume.CreatePlaceholder(ctx, vfs.Item{
+				ID: c.FileID, Path: local, Size: c.Size,
+				ModTime: c.ModTime, IsDir: c.IsDir, ETag: c.ETag,
+			})
+		}
+
+	default:
+		// An unknown kind from a newer server. Ignoring it is wrong -- it may
+		// have been a delete -- but so is guessing. Report it so the mount
+		// resyncs rather than diverging quietly.
+		return fmt.Errorf("%w: %q", ErrUnknownChangeKind, c.Kind)
+	}
+}
+
+// ErrUnknownChangeKind is a journal entry this client does not understand,
+// which means the server is newer than it is.
+var ErrUnknownChangeKind = errors.New("unknown change kind")
+
+// walk establishes initial state by listing the tree, then records the cursor
+// to follow from.
+//
+// The cursor is read *before* the walk. Anything that changes during the walk
+// is then replayed by the journal afterwards -- wasteful but correct. Reading
+// it after would leave a window in which a change is in neither the walk nor
+// the journal, and that file would be wrong until something else touched it.
+func (e *Engine) walk(ctx context.Context) error {
+	feed, err := e.client.Changes(ctx, e.mount.SpaceID, FromNow, 0)
+	if err != nil {
+		return fmt.Errorf("read the journal position: %w", err)
+	}
+	startCursor := feed.Cursor
+
+	if err := e.walkDir(ctx, e.mount.Prefix); err != nil {
+		return err
+	}
+
+	e.mount.Cursor = startCursor
+	e.mount.Synced = true
+	e.log.Info("initial walk complete",
+		"mount", e.mount.ID, "space", e.mount.SpaceID, "cursor", startCursor)
+	return e.persist(ctx)
+}
+
+// walkDir lists one directory and recurses, creating placeholders as it goes.
+func (e *Engine) walkDir(ctx context.Context, dir string) error {
+	cursor := ""
+	for {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		page, err := e.client.List(ctx, e.mount.SpaceID, dir, cursor, 0)
+		if err != nil {
+			return fmt.Errorf("list %q: %w", dir, err)
+		}
+
+		for _, entry := range page.Entries {
+			local, ok := e.mount.Local(entry.Path)
+			if !ok {
+				continue
+			}
+			// No file id from a listing: the API returns entries, not journal
+			// records. A backend that needs identity resolves it on first
+			// hydration; until then the path is the handle, which is exactly
+			// the state a fresh client is in anyway.
+			item := vfs.Item{
+				Path: local, Size: entry.Size, ModTime: entry.ModTime,
+				IsDir: entry.IsDir, ETag: entry.ETag,
+			}
+			if err := e.volume.CreatePlaceholder(ctx, item); err != nil {
+				return fmt.Errorf("create placeholder %q: %w", local, err)
+			}
+			if entry.IsDir {
+				if err := e.walkDir(ctx, entry.Path); err != nil {
+					return err
+				}
+			}
+		}
+
+		if page.NextCursor == "" {
+			return nil
+		}
+		cursor = page.NextCursor
+	}
+}
+
+func (e *Engine) persist(ctx context.Context) error {
+	if e.store == nil {
+		return nil
+	}
+	if err := e.store.Save(ctx, e.mount); err != nil {
+		return fmt.Errorf("save sync state: %w", err)
+	}
+	return nil
+}
+
+// Fetcher returns the vfs.Fetcher a platform backend uses to hydrate a file.
+//
+// Bound to this mount's space, so a backend never has to know which space it is
+// serving -- it has a file id and asks for bytes.
+func (e *Engine) Fetcher() vfs.Fetcher {
+	return vfs.FetcherFunc(func(ctx context.Context, id string, offset, length int64, w io.Writer) error {
+		// Identity is the server's, but the download endpoint is keyed by path.
+		// Resolving id to path is the piece still missing; until then a backend
+		// passes the path as the id.
+		rc, err := e.client.Open(ctx, e.mount.SpaceID, e.mount.Remote(id), offset, length)
+		if err != nil {
+			if IsNotFound(err) {
+				return vfs.ErrNotFound
+			}
+			return err
+		}
+		defer rc.Close()
+		if _, err := io.Copy(w, rc); err != nil {
+			return fmt.Errorf("hydrate %q: %w", id, err)
+		}
+		return nil
+	})
+}
