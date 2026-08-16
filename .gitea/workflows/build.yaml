@@ -94,6 +94,56 @@ jobs:
           DORMER_TEST_POSTGRES_DSN: postgres://dormer:dormer@postgres:5432/dormer?sslmode=disable
         run: go test ./... -count=1
 
+  # The S3 client signs its own requests, so it is either byte-for-byte correct
+  # or every call fails. Only a real server proves which, and these tests skip
+  # silently without one -- so without this job they would never run at all.
+  test-s3:
+    runs-on: ubuntu-latest
+    # Started as a step rather than under `services:`, because MinIO needs the
+    # command `server /data` and a service container has no way to set one --
+    # the schema allows image, env, ports, volumes and options, but not the
+    # command. This is also the exact invocation used during development.
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version: ${{ env.GO_VERSION }}
+          cache: true
+
+      - name: Stub the embedded UI
+        run: |
+          mkdir -p internal/webui/dist
+          touch internal/webui/dist/index.html
+
+      - name: Start MinIO
+        run: |
+          docker run -d --name dormer-minio -p 127.0.0.1:9000:9000 \
+            -e MINIO_ROOT_USER=dormertest \
+            -e MINIO_ROOT_PASSWORD=dormertest123 \
+            quay.io/minio/minio:latest server /data
+          for i in $(seq 1 30); do
+            if curl -sf http://127.0.0.1:9000/minio/health/live >/dev/null; then
+              echo "minio is accepting connections"
+              exit 0
+            fi
+            sleep 2
+          done
+          echo "minio did not come up within 60s" >&2
+          docker logs dormer-minio >&2 || true
+          exit 1
+
+      - name: Test against MinIO
+        env:
+          DORMER_TEST_S3_ENDPOINT: http://127.0.0.1:9000
+          DORMER_TEST_S3_KEY: dormertest
+          DORMER_TEST_S3_SECRET: dormertest123
+        run: go test ./internal/s3/ ./internal/storage/ -count=1
+
+      - name: Stop MinIO
+        if: always()
+        run: docker rm -f dormer-minio || true
+
   binaries:
     needs: [test]
     runs-on: ubuntu-latest
