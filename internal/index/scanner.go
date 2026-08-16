@@ -148,7 +148,7 @@ func (s *Scanner) ScanSpace(ctx context.Context, spaceID string) (*ScanResult, e
 		if !fi.IsDir {
 			e.Ext = strings.ToLower(strings.TrimPrefix(path.Ext(fi.Name), "."))
 		}
-		e.ETag = makeETag(fi.Size, fi.ModTime)
+		e.ETag = MakeETag(fi.Size, fi.ModTime)
 
 		prev, ok := existing[fi.Path]
 		switch {
@@ -165,10 +165,10 @@ func (s *Scanner) ScanSpace(ctx context.Context, spaceID string) (*ScanResult, e
 		return nil, fmt.Errorf("walk space %s: %w", spaceID, err)
 	}
 
-	var toDelete []string
+	var toDelete []Entry
 	for p, e := range existing {
 		if !seen[p] {
-			toDelete = append(toDelete, e.ID)
+			toDelete = append(toDelete, e)
 		}
 	}
 
@@ -213,6 +213,9 @@ func (s *Scanner) loadIndex(ctx context.Context, spaceID string) (map[string]Ent
 		if err := rows.Scan(&e.ID, &e.Path, &e.ETag); err != nil {
 			return nil, fmt.Errorf("scan index row: %w", err)
 		}
+		// Carried explicitly: these entries are handed to deleteEntries, which
+		// journals them, and a change row without a space fails its foreign key.
+		e.SpaceID = spaceID
 		out[e.Path] = e
 	}
 	return out, rows.Err()
@@ -241,7 +244,7 @@ func insertEntries(ctx context.Context, tx *db.Tx, entries []Entry) error {
 			return fmt.Errorf("insert %q: %w", e.Path, err)
 		}
 	}
-	return nil
+	return recordChanges(ctx, tx, ChangeCreate, entries)
 }
 
 func updateEntries(ctx context.Context, tx *db.Tx, entries []Entry) error {
@@ -261,12 +264,16 @@ func updateEntries(ctx context.Context, tx *db.Tx, entries []Entry) error {
 			return fmt.Errorf("update %q: %w", e.Path, err)
 		}
 	}
-	return nil
+	return recordChanges(ctx, tx, ChangeUpdate, entries)
 }
 
-func deleteEntries(ctx context.Context, tx *db.Tx, ids []string) error {
-	if len(ids) == 0 {
+func deleteEntries(ctx context.Context, tx *db.Tx, entries []Entry) error {
+	if len(entries) == 0 {
 		return nil
+	}
+	ids := make([]string, len(entries))
+	for i, e := range entries {
+		ids[i] = e.ID
 	}
 	// Chunked to stay under SQLite's variable limit (999 by default) on a large
 	// deletion, which a removed subtree easily exceeds.
@@ -284,13 +291,18 @@ func deleteEntries(ctx context.Context, tx *db.Tx, ids []string) error {
 			return fmt.Errorf("delete indexed entries: %w", err)
 		}
 	}
-	return nil
+	return recordChanges(ctx, tx, ChangeDelete, entries)
 }
 
 // makeETag derives a cache validator from size and mtime rather than content.
 // Hashing every file on every scan is not affordable; this is good enough for
 // HTTP cache validation and for a future sync client's change detection.
-func makeETag(size int64, mod time.Time) string {
+// MakeETag is exported because the interactive write path must produce byte
+// identical values. Two implementations that merely look equivalent -- one
+// base 16, one base 36 -- meant every scan reported a change to every file
+// written through the app, which a sync client would answer by re-downloading
+// the whole space on a timer.
+func MakeETag(size int64, mod time.Time) string {
 	return strconv.FormatInt(mod.UnixMilli(), 36) + "-" + strconv.FormatInt(size, 36)
 }
 

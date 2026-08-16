@@ -10,6 +10,7 @@ import (
 	"strings"
 
 	"github.com/greenlogles/dormer/internal/files"
+	"github.com/greenlogles/dormer/internal/index"
 	"github.com/greenlogles/dormer/internal/space"
 	"github.com/greenlogles/dormer/internal/thumb"
 )
@@ -556,4 +557,41 @@ func parentOf(p string) string {
 		return ""
 	}
 	return d
+}
+
+// handleChanges serves the change journal for a space.
+//
+// This is the endpoint a sync client lives on: it walks the tree once for its
+// initial state, then follows changes from the cursor it is given. `since=0`
+// deliberately returns no history, only the current cursor, because replaying
+// every change since the space was created tells a new client nothing its
+// initial walk did not.
+func (s *Server) handleChanges(w http.ResponseWriter, r *http.Request) {
+	spaceID := r.PathValue("id")
+	if _, err := s.spaces.Require(r.Context(), userFrom(r.Context()).ID, spaceID, "", space.RoleViewer); err != nil {
+		s.writeServiceErr(w, r, err)
+		return
+	}
+
+	// An absent cursor means "from now"; a cursor of 0 means "everything you
+	// still have". They are different questions, and collapsing them would
+	// leave a client that starts against an empty space polling forever with
+	// since=0 and never being told about anything.
+	since := index.FromNow
+	if raw := r.URL.Query().Get("since"); raw != "" {
+		n, err := strconv.ParseInt(raw, 10, 64)
+		if err != nil || n < 0 {
+			writeErr(w, http.StatusBadRequest, "since must be a non-negative sequence number")
+			return
+		}
+		since = n
+	}
+	limit, _ := strconv.Atoi(r.URL.Query().Get("limit"))
+
+	feed, err := s.idx.Changes(r.Context(), spaceID, since, limit)
+	if err != nil {
+		s.writeServiceErr(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, feed)
 }

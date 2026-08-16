@@ -187,7 +187,7 @@ func run(args []string) error {
 	watcher := startWatcher(ctx, cfg, idx, spaceSvc, log)
 	go runRescan(ctx, cfg, idx, settingsStore, log)
 	go runJanitor(ctx, cfg, authSvc, trashSvc, uploadSvc, linkSvc, notifier,
-		twoFA, auditLog, versionSvc, spaceSvc, log)
+		twoFA, auditLog, versionSvc, spaceSvc, idx, log)
 
 	srv := httpapi.New(httpapi.Deps{
 		Config: cfg, Log: log, Auth: authSvc, Spaces: spaceSvc,
@@ -276,7 +276,8 @@ func runJanitor(ctx context.Context, cfg config.Config, authSvc *auth.Service,
 	trashSvc *files.TrashService, uploadSvc *files.UploadService,
 	linkSvc *share.Service, notifier *notify.Service,
 	twoFA *twofa.Service, auditLog *audit.Logger,
-	versionSvc *fileversion.Service, spaceSvc *space.Service, log *slog.Logger) {
+	versionSvc *fileversion.Service, spaceSvc *space.Service,
+	idx *index.Scanner, log *slog.Logger) {
 
 	// Once at startup, then hourly. A homelab server is often powered off
 	// overnight, so waiting a full interval before the first sweep would mean it
@@ -312,6 +313,15 @@ func runJanitor(ctx context.Context, cfg config.Config, authSvc *auth.Service,
 		if err := twoFA.PurgeExpired(ctx); err != nil {
 			log.Warn("purge expired login challenges failed", "error", err)
 		}
+		// The change journal is a catch-up aid, not a history. A client offline
+		// longer than this resyncs, which the feed tells it to do; keeping every
+		// change forever would grow without bound for no one's benefit.
+		if n, err := idx.PruneChanges(ctx, 30*24*time.Hour); err != nil {
+			log.Warn("prune change journal failed", "error", err)
+		} else if n > 0 {
+			log.Info("pruned change journal", "removed", n)
+		}
+
 		// Version history: both the per-file count and the age limit, resolved
 		// against each space's real root so the files go with the rows.
 		if n, err := versionSvc.Prune(ctx, func(spaceID string) (string, bool) {

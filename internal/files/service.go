@@ -510,8 +510,11 @@ func toEntry(fi storage.FileInfo) Entry {
 	return e
 }
 
+// makeETag delegates rather than reimplementing. It used to format base 16
+// while the scanner formatted base 36, so the two never agreed and every scan
+// journalled a change to every file written through the application.
 func makeETag(fi storage.FileInfo) string {
-	return fmt.Sprintf("%x-%x", fi.ModTime.UnixMilli(), fi.Size)
+	return index.MakeETag(fi.Size, fi.ModTime)
 }
 
 func mapStorageErr(err error) error {

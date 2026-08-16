@@ -491,7 +491,34 @@ Also fixed along the way: session cookies were sent with `Secure`
 unconditionally, which a browser discards over plain HTTP -- every LAN install
 could sign in and then immediately could not.
 
-**Next, in order:** SFTP → quotas → S3 backend → mobile uploader. Versioning and
+**Next, in order:** sync foundations → quotas → sync clients → SFTP.
+
+Reordered once S3 landed. SFTP overlaps heavily with the WebDAV already built,
+and sync clients supersede both, so it moved behind the work those clients
+need. Two of those are cheap now and painful later, because every write path
+added afterwards has to honour them:
+
+1. **Change journal** — built. `GET /api/spaces/{id}/changes?since=N`.
+2. **Stable file identity across renames** — not built. `files` is keyed on
+   `(space_id, path)` and the scanner upserts `ON CONFLICT (space_id, path)`,
+   so a rename is a delete plus a create and a client re-downloads the file.
+   This is the one remaining foundation.
+3. **Content hashes** — not built. The etag is size+mtime, fine for cache
+   validation, not for deciding whether to upload.
+
+**Conflict resolution**, researched before deciding: Syncthing renames the
+loser to `.sync-conflict-<date>-<device>` automatically and propagates it,
+telling no one; Nextcloud keeps the conflicted copy *local* and does not upload
+it, on the theory that the author should resolve it; Dropbox uploads the
+conflicted copy so everyone sees it. The failure mode of the automatic
+approaches is silence — conflicts pile up unnoticed, and Syncthing can even
+produce conflicts on conflicts.
+
+The chosen model is server-authoritative and explicit: a client pushes with the
+version it based its edit on, and the server refuses the write if the file has
+moved on. Resolution is then a deliberate client-side step, not something the
+server guesses. `files.ErrConflict` ("the file changed since it was read")
+already exists for exactly this. Versioning and
 OIDC are built.
 
 ### Backlog

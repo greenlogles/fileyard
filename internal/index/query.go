@@ -240,13 +240,38 @@ func (s *Scanner) Remove(ctx context.Context, spaceID, filePath string) error {
 	if err != nil {
 		return err
 	}
-	_, err = s.db.ExecContext(ctx,
-		`DELETE FROM files WHERE space_id = ? AND (path = ? OR path LIKE ? ESCAPE '\')`,
+	// Read the affected rows before deleting them: the journal needs their
+	// paths, and after the DELETE there is nothing left to ask.
+	var doomed []Entry
+	rows, err := s.db.QueryContext(ctx,
+		`SELECT space_id, path, is_dir FROM files WHERE space_id = ? AND (path = ? OR path LIKE ? ESCAPE '\')`,
 		spaceID, clean, escapeLike(clean)+`/%`)
 	if err != nil {
 		return fmt.Errorf("remove %q from index: %w", clean, err)
 	}
-	return nil
+	for rows.Next() {
+		var e Entry
+		var isDir int
+		if err := rows.Scan(&e.SpaceID, &e.Path, &isDir); err != nil {
+			rows.Close()
+			return fmt.Errorf("remove %q from index: %w", clean, err)
+		}
+		e.IsDir = isDir == 1
+		doomed = append(doomed, e)
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return fmt.Errorf("remove %q from index: %w", clean, err)
+	}
+
+	return s.db.Tx(ctx, func(tx *db.Tx) error {
+		if _, err := tx.ExecContext(ctx,
+			`DELETE FROM files WHERE space_id = ? AND (path = ? OR path LIKE ? ESCAPE '\')`,
+			spaceID, clean, escapeLike(clean)+`/%`); err != nil {
+			return fmt.Errorf("remove %q from index: %w", clean, err)
+		}
+		return recordChanges(ctx, tx, ChangeDelete, doomed)
+	})
 }
 
 // escapeLike neutralizes LIKE wildcards in a path. A file legitimately named

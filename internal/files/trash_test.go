@@ -215,3 +215,33 @@ func TestTrashEmptyRemovesEverything(t *testing.T) {
 		t.Errorf("%d items left after emptying", len(items))
 	}
 }
+
+// A file written through the application, then found again by a scan, must not
+// register as changed. The two paths compute the etag independently, and when
+// they disagreed -- one base 16, one base 36 -- every scan reported every such
+// file as modified. A sync client answers that by re-downloading the space.
+func TestScanDoesNotReportInteractiveWritesAsChanged(t *testing.T) {
+	svc, _, spaceID, _ := newTrashFixture(t)
+	ctx := context.Background()
+	writeVia(t, svc, spaceID, "written.txt", "hello")
+
+	before, err := svc.idx.Changes(ctx, spaceID, index.FromNow, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := svc.idx.ScanSpace(ctx, spaceID); err != nil {
+		t.Fatal(err)
+	}
+
+	feed, err := svc.idx.Changes(ctx, spaceID, before.Cursor, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range feed.Changes {
+		if c.Path == "written.txt" {
+			t.Fatalf("a scan reported %q as %s though nothing changed; the write path "+
+				"and the scanner disagree on the etag", c.Path, c.Kind)
+		}
+	}
+}
