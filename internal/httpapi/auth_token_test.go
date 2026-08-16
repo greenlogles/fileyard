@@ -36,8 +36,23 @@ type apiFixture struct {
 	csrf    string
 }
 
+// fixtureConfig lets a test vary server configuration without every other test
+// having to care.
+type fixtureConfig struct {
+	apiDocs string
+}
+
 func newAPIFixture(t *testing.T) *apiFixture {
 	t.Helper()
+	return newAPIFixtureWith(t)
+}
+
+func newAPIFixtureWith(t *testing.T, opts ...func(*fixtureConfig)) *apiFixture {
+	t.Helper()
+	fc := fixtureConfig{apiDocs: "auth"}
+	for _, o := range opts {
+		o(&fc)
+	}
 	ctx := context.Background()
 	d := dbtest.Open(t)
 	log := slog.New(slog.NewTextHandler(io.Discard, nil))
@@ -64,7 +79,7 @@ func newAPIFixture(t *testing.T) *apiFixture {
 	}
 
 	srv := New(Deps{
-		Config: config.Config{},
+		Config: config.Config{APIDocs: fc.apiDocs},
 		Log:    log,
 		Auth:   as,
 		Spaces: spaces,

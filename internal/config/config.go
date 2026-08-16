@@ -11,6 +11,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/greenlogles/dormer/internal/apidocs"
 )
 
 // AppName is the product name. It is referenced here rather than hardcoded across
@@ -140,6 +142,15 @@ type Config struct {
 	// never ask about it is a poor trade; on-demand hashing still covers it.
 	HashBackfillMaxSize int64
 
+	// APIDocs controls who may read the OpenAPI description and the reference
+	// page: "auth" (any signed-in user, the default), "admin", or "off".
+	//
+	// Never public in any mode. A homelab server ends up on the internet, and an
+	// unauthenticated spec enumerates every endpoint and request shape -- free
+	// reconnaissance. The spec is the more useful half to an attacker, not the
+	// rendered page, so both are gated together.
+	APIDocs string
+
 	// Bootstrap admin, applied only when the user table is empty.
 	AdminEmail    string
 	AdminPassword string
@@ -216,6 +227,7 @@ func Default() Config {
 		ScanOnStart:         true,
 		Watch:               WatchAuto,
 		RescanInterval:      time.Hour,
+		APIDocs:             "auth",
 		HashBackfill:        true,
 		HashBackfillPause:   5 * time.Second,
 		HashBackfillMaxSize: 0,
@@ -293,6 +305,7 @@ func LoadWith(args []string, register func(*flag.FlagSet)) (Config, error) {
 	fs.BoolVar(&c.ScanOnStart, "scan-on-start", c.ScanOnStart, "reconcile the index with disk at boot")
 	fs.StringVar(&c.Watch, "watch", c.Watch, "filesystem watcher: auto, true, or false")
 	fs.DurationVar(&c.RescanInterval, "rescan-interval", c.RescanInterval, "how often to reconcile the index with disk regardless of the watcher")
+	fs.StringVar(&c.APIDocs, "api-docs", c.APIDocs, "who may read the API reference: auth, admin, or off")
 	fs.BoolVar(&c.HashBackfill, "hash-backfill", c.HashBackfill, "hash indexed files that have no content hash, slowly, in the background")
 	fs.DurationVar(&c.HashBackfillPause, "hash-backfill-pause", c.HashBackfillPause, "how long the hash backfill waits between batches")
 	fs.Int64Var(&c.HashBackfillMaxSize, "hash-backfill-max-size", c.HashBackfillMaxSize, "skip files larger than this in the background hash sweep, 0 for no limit")
@@ -435,6 +448,10 @@ func (c *Config) validate() error {
 	// on any storage the watcher cannot cover.
 	if c.RescanInterval < time.Minute {
 		return fmt.Errorf("rescan-interval must be at least 1m, got %s", c.RescanInterval)
+	}
+
+	if _, ok := apidocs.ParseMode(c.APIDocs); !ok {
+		return fmt.Errorf("unknown api-docs %q: want auth, admin, or off", c.APIDocs)
 	}
 
 	if c.HashBackfillPause < 0 {

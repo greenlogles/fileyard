@@ -12,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/greenlogles/dormer/internal/apidocs"
 	"github.com/greenlogles/dormer/internal/audit"
 	"github.com/greenlogles/dormer/internal/auth"
 	"github.com/greenlogles/dormer/internal/config"
@@ -159,6 +160,9 @@ func (s *Server) Handler() http.Handler {
 	authed.HandleFunc("DELETE /api/spaces/{id}/file", s.handleDelete)
 	authed.HandleFunc("POST /api/spaces/{id}/zip", s.handleZip)
 	authed.HandleFunc("GET /api/spaces/{id}/thumb", s.handleThumb)
+	// The API reference. Behind the session middleware in every mode, and
+	// narrowed further by --api-docs; see requireAPIDocs.
+	authed.HandleFunc("GET /api/openapi.json", s.requireAPIDocs(apidocs.ServeSpec))
 	authed.HandleFunc("GET /api/spaces/{id}/hash", s.handleHash)
 	authed.HandleFunc("POST /api/spaces/{id}/hashes", s.handleHashes)
 
@@ -356,6 +360,31 @@ func denyTokenAuth(next http.HandlerFunc) http.HandlerFunc {
 			writeErr(w, http.StatusForbidden,
 				"account settings require an interactive sign-in, not an app token")
 			return
+		}
+		next(w, r)
+	}
+}
+
+// requireAPIDocs gates the API reference on the configured mode.
+//
+// 404 rather than 403 when it is off or the caller is not an admin: an operator
+// who turned the documentation off should not have its absence advertised, and
+// a non-admin has no business learning that an admin-only endpoint is there.
+func (s *Server) requireAPIDocs(next http.HandlerFunc) http.HandlerFunc {
+	mode, ok := apidocs.ParseMode(s.cfg.APIDocs)
+	if !ok {
+		mode = apidocs.ModeAuth
+	}
+	return func(w http.ResponseWriter, r *http.Request) {
+		switch mode {
+		case apidocs.ModeOff:
+			writeErr(w, http.StatusNotFound, "not found")
+			return
+		case apidocs.ModeAdmin:
+			if u := userFrom(r.Context()); u == nil || !u.IsAdmin {
+				writeErr(w, http.StatusNotFound, "not found")
+				return
+			}
 		}
 		next(w, r)
 	}

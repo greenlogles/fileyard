@@ -157,6 +157,32 @@ Two things to keep right:
 
 `read` is nil on Postgres, whose pool already serves concurrent readers.
 
+## The OpenAPI spec is hand-written and checked against the router
+
+`internal/apidocs/openapi.json` is the single copy -- deliberately not also in
+`api/`, because two copies drift and that trap has already been paid for once
+with `web/dist`. JSON rather than YAML so neither Go nor the browser needs a
+YAML parser; it is a valid OpenAPI wire format.
+
+Hand-written rather than generated: the generators for stdlib `net/http` are
+weak, and half of what a client needs is not derivable from a handler signature
+-- that an absent `since` differs from `since=0`, that an absent hash means
+"unknown" rather than "no hash", that a 412 is answered with a second call and
+not a retry.
+
+Coverage is a stated subset (files, sync, sharing, account). Admin, OIDC,
+invites, 2FA enrolment and notifications are deliberately outside it. So
+`TestSpecDocumentsOnlyRealEndpoints` checks one direction only: **the spec must
+never describe a route the router does not serve**, because a client written
+against a fabricated path fails at runtime with a bare 404. An undocumented
+route is fine.
+
+Serving is gated by `--api-docs` (`auth` default, `admin`, `off`) and is
+**never public in any mode**. A homelab server ends up on the internet, and the
+spec enumerates every endpoint and request shape -- it is the more useful half
+to an attacker, not the rendered page. `off` and a non-admin under `admin` get
+404, not 403, so an operator who turned it off does not have that advertised.
+
 ## Two database backends
 
 Queries are written **once**, in SQLite's `?` placeholder style. `internal/db`
