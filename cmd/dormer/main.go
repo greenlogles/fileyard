@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"net/http"
 	"os"
@@ -188,6 +189,9 @@ func run(args []string) error {
 	go runRescan(ctx, cfg, idx, settingsStore, log)
 	go runJanitor(ctx, cfg, authSvc, trashSvc, uploadSvc, linkSvc, notifier,
 		twoFA, auditLog, versionSvc, spaceSvc, idx, log)
+	// Its own goroutine rather than a janitor step: a sweep of a large library
+	// runs for hours, and the janitor's other work must not wait behind it.
+	go runHashBackfill(ctx, cfg, idx, fileSvc, log)
 
 	srv := httpapi.New(httpapi.Deps{
 		Config: cfg, Log: log, Auth: authSvc, Spaces: spaceSvc,
@@ -359,6 +363,71 @@ func runJanitor(ctx context.Context, cfg config.Config, authSvc *auth.Service,
 			return
 		case <-ticker.C:
 			sweep()
+		}
+	}
+}
+
+// runHashBackfill slowly hashes indexed files that have no content hash.
+//
+// A scan never hashes -- touching every byte on a schedule is what makes a large
+// tree unscannable -- so everything that arrived over rsync, SMB, or a restore
+// is indexed with no hash, and a sync client would have to force one read per
+// file. This closes that gap in the background.
+//
+// Deliberately unhurried and entirely optional. Nothing depends on it having
+// finished: a client that asks about an unhashed file gets it computed on
+// demand, which is always correct. So a failure here is logged and retried, and
+// never escalated.
+func runHashBackfill(ctx context.Context, cfg config.Config, idx *index.Scanner,
+	fileSvc *files.Service, log *slog.Logger) {
+
+	if !cfg.HashBackfill {
+		log.Debug("background hash backfill is disabled")
+		return
+	}
+
+	opts := index.BackfillOptions{
+		Pause:       cfg.HashBackfillPause,
+		MaxFileSize: cfg.HashBackfillMaxSize,
+	}
+	open := func(ctx context.Context, spaceID, p string) (io.ReadCloser, error) {
+		rc, _, err := fileSvc.Open(ctx, spaceID, p, 0, -1)
+		return rc, err
+	}
+
+	// A short delay before the first pass, so a restart does not add disk load
+	// at exactly the moment everything else is starting up.
+	select {
+	case <-ctx.Done():
+		return
+	case <-time.After(time.Minute):
+	}
+
+	for {
+		pending, err := idx.PendingHashes(ctx)
+		if err != nil {
+			log.Warn("could not count files needing a hash", "error", err)
+		} else if pending > 0 {
+			log.Info("hashing indexed files that have no content hash", "pending", pending)
+			res, err := idx.BackfillHashes(ctx, opts, open)
+			switch {
+			case ctx.Err() != nil:
+				return
+			case err != nil:
+				log.Warn("hash backfill stopped early", "error", err,
+					"hashed", res.Hashed, "skipped", res.Skipped)
+			case res.Hashed > 0 || res.Skipped > 0:
+				log.Info("hash backfill pass complete",
+					"hashed", res.Hashed, "skipped", res.Skipped, "bytes", res.Bytes)
+			}
+		}
+
+		// Idle between passes. New unhashed files appear only when a scan finds
+		// out-of-band writes, so there is nothing to gain from looking often.
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(time.Hour):
 		}
 	}
 }

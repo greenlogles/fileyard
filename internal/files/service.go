@@ -343,7 +343,7 @@ func (s *Service) Write(ctx context.Context, spaceID, filePath string, r io.Read
 	// Cache against the etag as indexed, not one computed from what we think we
 	// wrote: if the file changed again in between, SetHash matches nothing and
 	// the hash is simply left uncached, which is correct.
-	if err := s.idx.SetHash(ctx, spaceID, clean, index.FormatHash(hasher), e.ETag); err != nil {
+	if _, err := s.idx.SetHash(ctx, spaceID, clean, index.FormatHash(hasher), e.ETag); err != nil {
 		// A missing cache entry costs a later read, never correctness.
 		s.log.Warn("could not cache the content hash", "space", spaceID, "path", clean, "error", err)
 	}

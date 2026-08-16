@@ -49,21 +49,30 @@ func FormatHash(h hash.Hash) string { return hex.EncodeToString(h.Sum(nil)) }
 // what makes the cache valid; passing a stale one silently poisons it, so the
 // caller must read it back from the entry it just indexed rather than compute
 // it from what it thinks it wrote.
-func (s *Scanner) SetHash(ctx context.Context, spaceID, filePath, sum, etag string) error {
+// It reports whether the hash was actually stored. A false without an error
+// means the file changed between being read and being recorded, so the hash
+// describes bytes that are no longer there and was discarded. Callers that loop
+// over pending files must treat that as "no progress" -- counting it as success
+// while the row stays pending is how a backfill spins forever on one file.
+func (s *Scanner) SetHash(ctx context.Context, spaceID, filePath, sum, etag string) (bool, error) {
 	if sum == "" || etag == "" {
-		return nil
+		return false, nil
 	}
-	_, err := s.db.ExecContext(ctx, `
+	res, err := s.db.ExecContext(ctx, `
 		UPDATE files SET content_hash = ?, hash_etag = ?
 		WHERE space_id = ? AND path = ? AND etag = ?`,
 		sum, etag, spaceID, filePath, etag)
 	if err != nil {
-		return fmt.Errorf("cache hash for %q: %w", filePath, err)
+		return false, fmt.Errorf("cache hash for %q: %w", filePath, err)
 	}
-	// No rows updated means the file changed again between the write and here.
-	// That is not an error: the hash is simply not cached, and the next reader
-	// computes it.
-	return nil
+	n, err := res.RowsAffected()
+	if err != nil {
+		// The driver cannot say. Report stored rather than invent a failure:
+		// the worst case is one wasted retry, and both supported drivers do
+		// implement this.
+		return true, nil
+	}
+	return n > 0, nil
 }
 
 // CachedHash returns a stored hash, or "" when there is none or it is stale.
@@ -140,7 +149,7 @@ func (s *Scanner) Hash(ctx context.Context, spaceID, filePath string, open HashO
 	}
 	sum = FormatHash(h)
 
-	if err := s.SetHash(ctx, spaceID, clean, sum, etag); err != nil {
+	if _, err := s.SetHash(ctx, spaceID, clean, sum, etag); err != nil {
 		return "", err
 	}
 	return sum, nil

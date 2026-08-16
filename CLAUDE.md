@@ -253,7 +253,22 @@ out-of-band write invalidates it automatically and there is nothing to remember
 to clear. Never serve a hash when `hash_etag != etag`.
 
 Hashes are filled in where the bytes are already moving: `files.Service.Write`
-tees into a hasher for the cost of a memcpy. Everything else is on demand.
+tees into a hasher for the cost of a memcpy. Everything else is on demand, plus
+a slow background sweep (`internal/index/backfill.go`, `--hash-backfill`) for
+what arrived over rsync.
+
+That sweep has two guards which are the whole reason it is safe, and both look
+like fussy detail until they are removed:
+
+- **A batch that hashes nothing ends the pass.** The pending query is ordered,
+  so a file that can never be read sits at the head of every batch — without
+  this it is an infinite read loop against a user's disk.
+- **`SetHash` reports whether it stored anything.** A file rewritten mid-read
+  fails its `etag` guard and stays pending; counting that as success is the same
+  infinite loop by another route. Never discard that bool in a loop.
+
+Nothing depends on the sweep having finished — on-demand hashing is always
+correct — so a failure there is logged and retried, never escalated.
 `HashesFor` (the batch, `POST .../hashes`) is **cache-only on purpose** — making
 it compute would let one small request read every byte in the space. `Hash`
 (`GET .../hash`) computes, one file per request.

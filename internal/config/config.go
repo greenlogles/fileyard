@@ -121,6 +121,25 @@ type Config struct {
 	// stale a listing can be.
 	RescanInterval time.Duration
 
+	// HashBackfill enables the background sweep that hashes indexed files which
+	// have none -- everything that arrived over rsync, SMB, or a restore, since
+	// a scan deliberately never hashes.
+	//
+	// On by default, because without it a sync client meeting a large
+	// out-of-band library forces a read per file one request at a time. Off is
+	// a legitimate choice on a box where the disk is precious and no sync
+	// client is in use: nothing depends on it having run, and the on-demand
+	// path stays correct either way.
+	HashBackfill bool
+	// HashBackfillPause is how long the sweep waits between batches. This is
+	// the whole throttle and a crude one: it bounds how often reads happen, not
+	// how much bandwidth they take.
+	HashBackfillPause time.Duration
+	// HashBackfillMaxSize skips files larger than this. Zero means no limit.
+	// Hashing a 50 GB disk image in the background to serve a client that may
+	// never ask about it is a poor trade; on-demand hashing still covers it.
+	HashBackfillMaxSize int64
+
 	// Bootstrap admin, applied only when the user table is empty.
 	AdminEmail    string
 	AdminPassword string
@@ -186,22 +205,25 @@ type Config struct {
 
 func Default() Config {
 	return Config{
-		Addr:             ":8080",
-		Data:             "./data",
-		DBDriver:         "sqlite",
-		LogLevel:         "info",
-		SecureCookies:    CookieSecureAuto,
-		ThumbWorkers:     min(runtime.GOMAXPROCS(0), 4),
-		ThumbMaxPixels:   100 << 20, // 100 megapixels
-		TrashRetention:   30 * 24 * time.Hour,
-		ScanOnStart:      true,
-		Watch:            WatchAuto,
-		RescanInterval:   time.Hour,
-		VersionKeep:      10,
-		VersionRetention: 30 * 24 * time.Hour,
-		AuditRetention:   90 * 24 * time.Hour,
-		AuditArchive:     true,
-		SMTPPort:         587,
+		Addr:                ":8080",
+		Data:                "./data",
+		DBDriver:            "sqlite",
+		LogLevel:            "info",
+		SecureCookies:       CookieSecureAuto,
+		ThumbWorkers:        min(runtime.GOMAXPROCS(0), 4),
+		ThumbMaxPixels:      100 << 20, // 100 megapixels
+		TrashRetention:      30 * 24 * time.Hour,
+		ScanOnStart:         true,
+		Watch:               WatchAuto,
+		RescanInterval:      time.Hour,
+		HashBackfill:        true,
+		HashBackfillPause:   5 * time.Second,
+		HashBackfillMaxSize: 0,
+		VersionKeep:         10,
+		VersionRetention:    30 * 24 * time.Hour,
+		AuditRetention:      90 * 24 * time.Hour,
+		AuditArchive:        true,
+		SMTPPort:            587,
 	}
 }
 
@@ -271,6 +293,9 @@ func LoadWith(args []string, register func(*flag.FlagSet)) (Config, error) {
 	fs.BoolVar(&c.ScanOnStart, "scan-on-start", c.ScanOnStart, "reconcile the index with disk at boot")
 	fs.StringVar(&c.Watch, "watch", c.Watch, "filesystem watcher: auto, true, or false")
 	fs.DurationVar(&c.RescanInterval, "rescan-interval", c.RescanInterval, "how often to reconcile the index with disk regardless of the watcher")
+	fs.BoolVar(&c.HashBackfill, "hash-backfill", c.HashBackfill, "hash indexed files that have no content hash, slowly, in the background")
+	fs.DurationVar(&c.HashBackfillPause, "hash-backfill-pause", c.HashBackfillPause, "how long the hash backfill waits between batches")
+	fs.Int64Var(&c.HashBackfillMaxSize, "hash-backfill-max-size", c.HashBackfillMaxSize, "skip files larger than this in the background hash sweep, 0 for no limit")
 	fs.IntVar(&c.ThumbWorkers, "thumb-workers", c.ThumbWorkers, "concurrent thumbnail workers")
 	fs.IntVar(&c.ThumbMaxPixels, "thumb-max-pixels", c.ThumbMaxPixels, "reject images above this pixel count")
 	fs.DurationVar(&c.TrashRetention, "trash-retention", c.TrashRetention, "how long trashed files survive")
@@ -410,6 +435,13 @@ func (c *Config) validate() error {
 	// on any storage the watcher cannot cover.
 	if c.RescanInterval < time.Minute {
 		return fmt.Errorf("rescan-interval must be at least 1m, got %s", c.RescanInterval)
+	}
+
+	if c.HashBackfillPause < 0 {
+		return fmt.Errorf("hash-backfill-pause cannot be negative, got %s", c.HashBackfillPause)
+	}
+	if c.HashBackfillMaxSize < 0 {
+		return fmt.Errorf("hash-backfill-max-size cannot be negative, got %d", c.HashBackfillMaxSize)
 	}
 
 	if c.ThumbWorkers < 1 {

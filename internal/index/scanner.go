@@ -41,9 +41,11 @@ type Scanner struct {
 	log    *slog.Logger
 
 	// running guards against two concurrent scans of one space, which would
-	// each delete rows the other just wrote.
-	mu      sync.Mutex
-	running map[string]bool
+	// each delete rows the other just wrote. backfilling guards the hash sweep
+	// the same way, for the same reason: two of them read every file twice.
+	mu          sync.Mutex
+	running     map[string]bool
+	backfilling bool
 }
 
 func NewScanner(database *db.DB, spaces *space.Service, log *slog.Logger) *Scanner {

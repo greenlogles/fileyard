@@ -542,10 +542,19 @@ added afterwards has to honour them:
    `GET /api/spaces/{id}/hash` computes, one file at a time, for the files a
    client is actually about to transfer.
 
-   Not built: a background backfill for files that arrived over rsync and have
-   never been hashed. A client can force one file at a time, which is enough to
-   sync correctly, but a first sync of a large out-of-band library pays a read
-   per file. See the backlog.
+   A background sweep (`--hash-backfill`, on by default) fills in files that
+   arrived over rsync and were indexed without one. It is deliberately
+   unhurried: small batches with a pause between them, smallest files first so
+   useful answers arrive soonest, and a size limit for the disk images nobody
+   will ask about. Progress is the `content_hash` column itself rather than a
+   cursor, so it is resumable and idempotent for free.
+
+   Two guards matter more than the feature. A batch that hashes nothing stops
+   the pass -- the query is ordered, so an unreadable file would otherwise sit
+   at the head of every batch and turn into an infinite read loop. And `SetHash`
+   reports whether it actually stored anything, because a file rewritten
+   mid-read must count as no progress; treating it as success while the row
+   stays pending is the same infinite loop by another route.
 
 **Token scopes** are deliberately deferred, but their absence has a cost that
 had to be paid now: a token carries the user's entire authority, so a leaked
@@ -598,7 +607,6 @@ the product.
 |---|---|
 | ~~**S3 storage backend**~~ | **Built.** Per-space choice, as predicted. `internal/s3` signs its own requests; `storage.S3` implements `Backend` and `SidecarStore`. No file history (bucket versioning instead) and no WebDAV; trash, thumbnails, search, shares and zip all work. |
 | **OpenAPI spec and a browsable API reference** | Now that a token authenticates the JSON API, third-party and self-written clients are the expected consumers, and the API is the product surface for them. Write the spec by hand under `api/openapi.yaml` rather than generating it from handler reflection — the generators for stdlib `net/http` are weak, and a hand-written spec doubles as the place the conflict protocol and the journal's cursor semantics are actually documented. Serve a Swagger-UI-style page from the binary with the assets vendored, not from a CDN: the static-binary and works-offline properties are not worth losing to a docs page. **The page must be protected.** A homelab install ends up on the internet, and an unauthenticated reference enumerates every endpoint plus the shape of every request — free reconnaissance. Serve it behind `requireSession` and gate it on a setting (default off, or default admin-only); the spec file itself gets the same treatment, since it is the more useful half. |
-| **Background hash backfill** | Files that arrived over rsync are indexed but never hashed, so a client's first sync of a large out-of-band library pays a full read per file, one request at a time. A bounded background worker filling the gaps would fix that. It must stay off the scanning path and be rate-limited — the reason the etag is size+mtime is that touching every byte on a schedule is what makes a large tree unusable. |
 | **Token scopes** | Deferred deliberately, tracked because `denyTokenAuth` is standing in for it. A sync client wants files-read/files-write and nothing else; the account endpoints are hand-fenced until a scope column exists on `app_tokens` and the fence becomes a check. |
 | **User quotas** | Needs a running total per user, which the index can supply, plus enforcement at the upload and WebDAV write paths. Versions and trash have to count against it or the number lies. |
 | **`.deb` package** | `make release` already cross-compiles the binaries; this is packaging, a systemd unit, and a postinst that creates the service user. |
