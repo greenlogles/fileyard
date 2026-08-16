@@ -135,6 +135,28 @@ real tree the staging file is already on the destination filesystem, so
 `rename(2)` publishes it at any size, while routing it through `Backend.Create`
 would copy every byte twice. Do not "simplify" that to one path.
 
+## SQLite reads go to a second, read-only pool
+
+The write handle is capped at one connection because SQLite allows one writer.
+That cap used to apply to reads as well, so a query waited on whatever
+transaction held the connection -- a scan's commit blocked session validation
+and stalled every authenticated request. Measured: 2.0s versus 6ms on Postgres.
+
+`DB.QueryContext` / `QueryRowContext` now use `d.read`, a separate pool opened
+`mode=ro`; `ExecContext` and everything inside a `Tx` stay on the writer. WAL is
+what makes this safe -- readers see the last committed snapshot and never block
+the writer, so read-your-own-writes still holds across the two handles.
+
+Two things to keep right:
+
+- **Read-pool pragmas live in the DSN**, not in an `ExecContext`. A pragma
+  applies to the connection that ran it, and a pool opens connections lazily, so
+  a statement would configure one connection and leave the rest at defaults.
+- **`mode=ro` is a guard, not a tweak.** A write accidentally routed through
+  `Query` fails loudly instead of contending with the real writer.
+
+`read` is nil on Postgres, whose pool already serves concurrent readers.
+
 ## Two database backends
 
 Queries are written **once**, in SQLite's `?` placeholder style. `internal/db`

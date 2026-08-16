@@ -11,8 +11,10 @@ import (
 	"context"
 	"database/sql"
 	"fmt"
+	"net/url"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"time"
 
 	_ "github.com/jackc/pgx/v5/stdlib"
@@ -29,6 +31,23 @@ const (
 type DB struct {
 	*sql.DB
 	driver Driver
+
+	// read is a second SQLite pool, opened read-only, that reads go to.
+	//
+	// SQLite allows one writer, so the write handle is capped at a single
+	// connection -- but that cap applied to reads as well, and a read shares
+	// the connection a write transaction is holding. A scan's commit therefore
+	// blocked every query in the process, session validation included, so the
+	// whole application stalled for as long as the transaction ran. Measured at
+	// 2.0s against 6ms on Postgres for the same test.
+	//
+	// WAL is what makes the split safe: readers see the last committed snapshot
+	// and never block on the writer, so read-your-own-writes still holds across
+	// the two handles as long as the read starts after the commit -- which it
+	// does, since the writing call has returned by then.
+	//
+	// Nil on Postgres, whose pool already serves concurrent readers.
+	read *sql.DB
 }
 
 func (d *DB) Driver() Driver   { return d.driver }
@@ -40,18 +59,45 @@ func (d *DB) rewrite(q string) string {
 	return q
 }
 
+// reader returns the handle queries should use.
+func (d *DB) reader() *sql.DB {
+	if d.read != nil {
+		return d.read
+	}
+	return d.DB
+}
+
 // These shadow the embedded *sql.DB methods so every query is rewritten. Do not
 // reach for d.DB directly unless the statement has no placeholders.
+//
+// Exec goes to the write handle; Query and QueryRow go to the read pool. A
+// statement that writes must therefore never be sent through Query -- on SQLite
+// the read pool is opened read-only and will refuse it, which is the point:
+// the mistake fails loudly rather than deadlocking.
 func (d *DB) ExecContext(ctx context.Context, q string, args ...any) (sql.Result, error) {
 	return d.DB.ExecContext(ctx, d.rewrite(q), args...)
 }
 
 func (d *DB) QueryContext(ctx context.Context, q string, args ...any) (*sql.Rows, error) {
-	return d.DB.QueryContext(ctx, d.rewrite(q), args...)
+	return d.reader().QueryContext(ctx, d.rewrite(q), args...)
 }
 
 func (d *DB) QueryRowContext(ctx context.Context, q string, args ...any) *sql.Row {
-	return d.DB.QueryRowContext(ctx, d.rewrite(q), args...)
+	return d.reader().QueryRowContext(ctx, d.rewrite(q), args...)
+}
+
+// Close shuts both handles.
+func (d *DB) Close() error {
+	var firstErr error
+	if d.read != nil {
+		if err := d.read.Close(); err != nil {
+			firstErr = err
+		}
+	}
+	if err := d.DB.Close(); err != nil && firstErr == nil {
+		firstErr = err
+	}
+	return firstErr
 }
 
 // Tx is a transaction that rewrites placeholders the same way DB does.
@@ -136,11 +182,84 @@ func openSQLite(ctx context.Context, dsn string) (*DB, error) {
 	}
 
 	d := &DB{DB: sqlDB, driver: SQLite}
+	// Migrate on the write handle before the read pool exists: a reader opened
+	// against a database with no tables would be useless, and read-only mode
+	// cannot create them.
 	if err := d.Migrate(ctx); err != nil {
 		sqlDB.Close()
 		return nil, err
 	}
+
+	// Failing here is a startup error rather than a silent fall back to the
+	// write handle. Nothing about correctness depends on the read pool, but the
+	// writer has just opened the same file successfully, so a failure means
+	// something real -- and degrading quietly would hide the stall this exists
+	// to remove until someone measured it again.
+	readDB, err := openSQLiteReadPool(ctx, dsn)
+	if err != nil {
+		sqlDB.Close()
+		return nil, err
+	}
+	d.read = readDB
 	return d, nil
+}
+
+// openSQLiteReadPool opens the read-only companion handle.
+//
+// Pragmas go in the DSN rather than through ExecContext, because a pragma
+// applies to the connection that executed it and a pool opens connections
+// lazily. Setting them with a statement here would configure whichever
+// connection happened to serve it and silently leave the rest at their
+// defaults -- which is survivable for cache_size and not for busy_timeout.
+func openSQLiteReadPool(ctx context.Context, dsn string) (*sql.DB, error) {
+	readDSN := readOnlyDSN(dsn)
+	readDB, err := sql.Open("sqlite", readDSN)
+	if err != nil {
+		return nil, fmt.Errorf("open sqlite read pool: %w", err)
+	}
+
+	// Modest: these are reads against a memory-mapped file on a homelab box,
+	// and each connection carries its own page cache.
+	maxConns := runtime.GOMAXPROCS(0)
+	if maxConns < 2 {
+		maxConns = 2
+	}
+	if maxConns > 8 {
+		maxConns = 8
+	}
+	readDB.SetMaxOpenConns(maxConns)
+	readDB.SetMaxIdleConns(maxConns)
+	readDB.SetConnMaxLifetime(0)
+
+	if err := readDB.PingContext(ctx); err != nil {
+		readDB.Close()
+		return nil, fmt.Errorf("open sqlite read pool: %w", err)
+	}
+	return readDB, nil
+}
+
+// readOnlyDSN turns a SQLite DSN into a read-only one carrying the pragmas each
+// connection needs.
+//
+// mode=ro is not only an optimization: it makes the read pool structurally
+// incapable of taking the write lock, so a write accidentally routed through
+// Query fails with a clear error instead of contending with the real writer.
+func readOnlyDSN(dsn string) string {
+	params := "mode=ro" +
+		"&_pragma=busy_timeout(5000)" +
+		"&_pragma=foreign_keys(1)" +
+		"&_pragma=temp_store(2)" +
+		"&_pragma=cache_size(-16000)"
+
+	if strings.HasPrefix(dsn, "file:") {
+		if strings.Contains(dsn, "?") {
+			return dsn + "&" + params
+		}
+		return dsn + "?" + params
+	}
+	// A bare path. Percent-encode it into a file: URI so a path containing a
+	// '?' or '#' cannot be read as the start of the query string.
+	return "file:" + (&url.URL{Path: dsn}).EscapedPath() + "?" + params
 }
 
 func openPostgres(ctx context.Context, dsn string) (*DB, error) {
