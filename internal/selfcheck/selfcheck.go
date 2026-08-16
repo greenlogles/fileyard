@@ -13,7 +13,9 @@ package selfcheck
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"os"
 	"os/user"
@@ -23,6 +25,7 @@ import (
 	"time"
 
 	"github.com/greenlogles/dormer/internal/space"
+	"github.com/greenlogles/dormer/internal/storage"
 	"github.com/greenlogles/dormer/internal/vfs"
 )
 
@@ -229,9 +232,74 @@ func (r *Runner) checkSpaces(ctx context.Context) []Check {
 			})
 			continue
 		}
-		out = append(out, r.checkSpaceTree(ctx, sp.Name, backend.Root()))
+		// A remote store has no tree to walk and no uid to compare against;
+		// what matters there is whether the bucket answers at all.
+		tree, ok := backend.(storage.LocalTree)
+		if !ok {
+			out = append(out, r.checkRemoteSpace(ctx, sp.Name, backend))
+			continue
+		}
+		out = append(out, r.checkSpaceTree(ctx, sp.Name, tree.Root()))
 	}
 	return out
+}
+
+// checkRemoteSpace verifies a non-filesystem backend end to end: list, write,
+// read back, delete. Credentials that are merely wrong produce a space that
+// looks empty rather than an error, which is the same silent failure the
+// ownership check exists to catch on local disk.
+func (r *Runner) checkRemoteSpace(ctx context.Context, name string, backend storage.Backend) Check {
+	label := "Space: " + name
+	if d, ok := backend.(interface{ Describe() string }); ok {
+		label += " (" + d.Describe() + ")"
+	}
+
+	if _, err := backend.List(ctx, ""); err != nil {
+		return Check{
+			Name: label, Status: StatusError,
+			Detail: "cannot list the bucket: " + err.Error(),
+			Fix: "Check the endpoint, the bucket name, and that the access key may " +
+				"list and read it. Until this works the space will look empty.",
+		}
+	}
+
+	probe := ".dormer-selfcheck"
+	w, err := backend.Create(ctx, probe)
+	if err == nil {
+		_, werr := w.Write([]byte("ok"))
+		cerr := w.Close()
+		err = errors.Join(werr, cerr)
+	}
+	if err != nil {
+		return Check{
+			Name: label, Status: StatusError,
+			Detail: "reads work but writing failed: " + err.Error(),
+			Fix:    "The access key needs s3:PutObject on this bucket. Uploads will fail until it does.",
+		}
+	}
+	defer func() { _ = backend.Remove(ctx, probe) }()
+
+	rc, err := backend.Open(ctx, probe, 0, -1)
+	if err != nil {
+		return Check{
+			Name: label, Status: StatusError,
+			Detail: "wrote an object but could not read it back: " + err.Error(),
+			Fix:    "The access key needs s3:GetObject on this bucket.",
+		}
+	}
+	got, _ := io.ReadAll(rc)
+	rc.Close()
+	if string(got) != "ok" {
+		return Check{
+			Name: label, Status: StatusError,
+			Detail: fmt.Sprintf("read back %q after writing %q", got, "ok"),
+		}
+	}
+
+	return Check{
+		Name: label, Status: StatusOK,
+		Detail: "the bucket is reachable and the key can list, write, read, and delete",
+	}
 }
 
 func (r *Runner) checkSpaceTree(ctx context.Context, name, root string) Check {

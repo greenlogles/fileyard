@@ -5,13 +5,12 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
-	"os"
 	"path"
-	"path/filepath"
 	"time"
 
 	"github.com/greenlogles/dormer/internal/auth"
 	"github.com/greenlogles/dormer/internal/db"
+	"github.com/greenlogles/dormer/internal/storage"
 	"github.com/greenlogles/dormer/internal/vfs"
 )
 
@@ -75,17 +74,15 @@ func (t *TrashService) Delete(ctx context.Context, spaceID, filePath, userID str
 	now := db.Now()
 	purgeAt := now + t.retention.Milliseconds()
 
-	// Each item gets its own directory so two files deleted from different
-	// folders with the same name cannot collide in the trash.
-	trashDir := filepath.Join(backend.Root(), vfs.SidecarDir, "trash", id)
-	if err := os.MkdirAll(trashDir, 0o750); err != nil {
-		return nil, fmt.Errorf("create trash dir: %w", err)
+	sc, ok := backend.(storage.SidecarStore)
+	if !ok {
+		return nil, fmt.Errorf("this space's storage cannot hold a trash")
 	}
 
-	src := filepath.Join(backend.Root(), filepath.FromSlash(clean))
-	dst := filepath.Join(trashDir, path.Base(clean))
-	if err := os.Rename(src, dst); err != nil {
-		os.Remove(trashDir)
+	// Each item gets its own directory so two files deleted from different
+	// folders with the same name cannot collide in the trash.
+	rel := trashRel(id, path.Base(clean))
+	if err := sc.SidecarMoveIn(ctx, clean, rel); err != nil {
 		return nil, fmt.Errorf("move %q to trash: %w", clean, err)
 	}
 
@@ -106,8 +103,7 @@ func (t *TrashService) Delete(ctx context.Context, spaceID, filePath, userID str
 	if err != nil {
 		// Put it back rather than orphaning the bytes in a directory nothing
 		// references: an unreferenced trash dir is invisible and never purged.
-		os.Rename(dst, src)
-		os.Remove(trashDir)
+		_ = sc.SidecarMoveOut(ctx, rel, clean)
 		return nil, fmt.Errorf("record trash item: %w", err)
 	}
 
@@ -150,22 +146,21 @@ func (t *TrashService) Restore(ctx context.Context, spaceID, itemID string) (*En
 		return nil, err
 	}
 
-	src := filepath.Join(backend.Root(), vfs.SidecarDir, "trash", itemID, name)
-	dst := filepath.Join(backend.Root(), filepath.FromSlash(origPath))
+	sc, ok := backend.(storage.SidecarStore)
+	if !ok {
+		return nil, fmt.Errorf("this space's storage cannot hold a trash")
+	}
+	rel := trashRel(itemID, name)
 
 	// Something else may occupy the original path now. Overwriting it would
 	// destroy a file the user never asked to replace, so restore alongside.
 	target := origPath
-	if _, err := os.Lstat(dst); err == nil {
-		target = uniqueName(backend.Root(), origPath)
-		dst = filepath.Join(backend.Root(), filepath.FromSlash(target))
+	if _, err := backend.Stat(ctx, origPath); err == nil {
+		target = uniqueName(ctx, backend, origPath)
 	}
 
-	if err := os.MkdirAll(filepath.Dir(dst), 0o750); err != nil {
-		return nil, fmt.Errorf("recreate parent for restore: %w", err)
-	}
-	if err := os.Rename(src, dst); err != nil {
-		if os.IsNotExist(err) {
+	if err := sc.SidecarMoveOut(ctx, rel, target); err != nil {
+		if errors.Is(err, storage.ErrNotFound) {
 			// The row outlived its bytes; drop the row so the UI stops showing
 			// an item that cannot be restored.
 			t.db.ExecContext(ctx, `DELETE FROM trash WHERE id = ?`, itemID)
@@ -174,7 +169,7 @@ func (t *TrashService) Restore(ctx context.Context, spaceID, itemID string) (*En
 		return nil, fmt.Errorf("restore %q: %w", origPath, err)
 	}
 
-	os.Remove(filepath.Join(backend.Root(), vfs.SidecarDir, "trash", itemID))
+	_ = sc.SidecarRemoveAll(ctx, trashItemRel(itemID))
 	if _, err := t.db.ExecContext(ctx, `DELETE FROM trash WHERE id = ?`, itemID); err != nil {
 		return nil, fmt.Errorf("clear trash row: %w", err)
 	}
@@ -185,13 +180,20 @@ func (t *TrashService) Restore(ctx context.Context, spaceID, itemID string) (*En
 	return t.files.Stat(ctx, spaceID, target)
 }
 
+// trashItemRel is a trash item's own directory inside the sidecar, and
+// trashRel one entry within it. Both are defined here rather than assembled at
+// each call site so the layout on disk has one definition.
+func trashItemRel(itemID string) string { return "trash/" + itemID }
+
+func trashRel(itemID, name string) string { return trashItemRel(itemID) + "/" + name }
+
 // uniqueName finds a free "name (2).ext" style path next to the original.
-func uniqueName(root, origPath string) string {
+func uniqueName(ctx context.Context, backend storage.Backend, origPath string) string {
 	ext := path.Ext(origPath)
 	base := origPath[:len(origPath)-len(ext)]
 	for i := 2; i < 1000; i++ {
 		candidate := fmt.Sprintf("%s (%d)%s", base, i, ext)
-		if _, err := os.Lstat(filepath.Join(root, filepath.FromSlash(candidate))); os.IsNotExist(err) {
+		if _, err := backend.Stat(ctx, candidate); errors.Is(err, storage.ErrNotFound) {
 			return candidate
 		}
 	}
@@ -232,8 +234,11 @@ func (t *TrashService) Purge(ctx context.Context, spaceID, itemID string) error 
 	if err != nil {
 		return err
 	}
-	dir := filepath.Join(backend.Root(), vfs.SidecarDir, "trash", itemID)
-	if err := os.RemoveAll(dir); err != nil {
+	sc, ok := backend.(storage.SidecarStore)
+	if !ok {
+		return fmt.Errorf("this space's storage cannot hold a trash")
+	}
+	if err := sc.SidecarRemoveAll(ctx, trashItemRel(itemID)); err != nil {
 		return fmt.Errorf("purge trash contents: %w", err)
 	}
 	res, err := t.db.ExecContext(ctx, `DELETE FROM trash WHERE id = ? AND space_id = ?`, itemID, spaceID)

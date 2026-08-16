@@ -95,7 +95,7 @@ type Grant struct {
 type Service struct {
 	db       *db.DB
 	rootDir  string
-	backends map[string]*storage.Local
+	backends map[string]storage.Backend
 	mu       sync.RWMutex
 }
 
@@ -103,7 +103,7 @@ func NewService(database *db.DB, spacesDir string) *Service {
 	return &Service{
 		db:       database,
 		rootDir:  spacesDir,
-		backends: map[string]*storage.Local{},
+		backends: map[string]storage.Backend{},
 	}
 }
 
@@ -196,7 +196,7 @@ func slugify(s string) string {
 
 // Backend returns the storage rooted at a space, caching one per space so the
 // symlink-resolved root is computed once rather than per request.
-func (s *Service) Backend(ctx context.Context, spaceID string) (*storage.Local, error) {
+func (s *Service) Backend(ctx context.Context, spaceID string) (storage.Backend, error) {
 	s.mu.RLock()
 	b, ok := s.backends[spaceID]
 	s.mu.RUnlock()

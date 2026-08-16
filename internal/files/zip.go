@@ -88,7 +88,7 @@ func (s *Service) StreamZip(ctx context.Context, w io.Writer, spaceID string, pa
 	return zw.Close()
 }
 
-func (s *Service) addToZip(ctx context.Context, zw *zip.Writer, backend *storage.Local,
+func (s *Service) addToZip(ctx context.Context, zw *zip.Writer, backend storage.Backend,
 	fi storage.FileInfo, stripPrefix string, seen map[string]bool) error {
 
 	name := fi.Path

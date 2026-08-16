@@ -26,6 +26,7 @@ import (
 	"time"
 
 	"github.com/greenlogles/dormer/internal/space"
+	"github.com/greenlogles/dormer/internal/storage"
 	"github.com/greenlogles/dormer/internal/vfs"
 	"golang.org/x/net/webdav"
 )
@@ -84,14 +85,33 @@ func (f *FileSystem) resolve(ctx context.Context, name string, need space.Role) 
 }
 
 func (f *FileSystem) realPath(ctx context.Context, sp *space.Space, rel string) (string, error) {
-	backend, err := f.spaces.Backend(ctx, sp.ID)
+	root, err := f.spaceRoot(ctx, sp)
 	if err != nil {
 		return "", err
 	}
 	if rel == "" {
-		return backend.Root(), nil
+		return root, nil
 	}
-	return filepath.Join(backend.Root(), filepath.FromSlash(rel)), nil
+	return filepath.Join(root, filepath.FromSlash(rel)), nil
+}
+
+// spaceRoot returns the space's real directory, or refuses.
+//
+// WebDAV works on real paths throughout: golang.org/x/net/webdav hands clients
+// a file handle they seek and rewrite in arbitrary order, which an object store
+// cannot serve without buffering whole objects per open. A space on S3 is
+// therefore not reachable over WebDAV, and says so instead of failing in some
+// less legible way partway through a transfer.
+func (f *FileSystem) spaceRoot(ctx context.Context, sp *space.Space) (string, error) {
+	backend, err := f.spaces.Backend(ctx, sp.ID)
+	if err != nil {
+		return "", err
+	}
+	tree, ok := backend.(storage.LocalTree)
+	if !ok {
+		return "", os.ErrPermission
+	}
+	return tree.Root(), nil
 }
 
 func (f *FileSystem) Stat(ctx context.Context, name string) (os.FileInfo, error) {
@@ -222,11 +242,11 @@ func (f *FileSystem) OpenFile(ctx context.Context, name string, flag int, perm o
 		return &readFile{File: file}, nil
 	}
 
-	backend, err := f.spaces.Backend(ctx, sp.ID)
+	root, err := f.spaceRoot(ctx, sp)
 	if err != nil {
 		return nil, err
 	}
-	return newAtomicFile(backend.Root(), real, flag)
+	return newAtomicFile(root, real, flag)
 }
 
 // ---------------------------------------------------------------- file types

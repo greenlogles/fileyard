@@ -12,6 +12,7 @@ import (
 
 	"github.com/greenlogles/dormer/internal/auth"
 	"github.com/greenlogles/dormer/internal/db"
+	"github.com/greenlogles/dormer/internal/storage"
 	"github.com/greenlogles/dormer/internal/vfs"
 )
 
@@ -72,7 +73,7 @@ func (u *UploadService) Create(ctx context.Context, spaceID, filePath, userID st
 
 	id := auth.NewID()
 	tempName := "upload-" + id
-	tempPath := filepath.Join(backend.Root(), vfs.SidecarDir, "tmp", tempName)
+	tempPath := stagePath(backend, tempName)
 	if err := os.MkdirAll(filepath.Dir(tempPath), 0o750); err != nil {
 		return nil, fmt.Errorf("create staging dir: %w", err)
 	}
@@ -137,7 +138,7 @@ func (u *UploadService) WriteChunk(ctx context.Context, uploadID, userID string,
 	if err != nil {
 		return nil, err
 	}
-	tempPath := filepath.Join(backend.Root(), vfs.SidecarDir, "tmp", "upload-"+uploadID)
+	tempPath := stagePath(backend, "upload-"+uploadID)
 
 	f, err := os.OpenFile(tempPath, os.O_WRONLY, 0o640)
 	if err != nil {
@@ -191,7 +192,7 @@ func (u *UploadService) Complete(ctx context.Context, uploadID, userID string) (
 	if err != nil {
 		return nil, err
 	}
-	tempPath := filepath.Join(backend.Root(), vfs.SidecarDir, "tmp", "upload-"+uploadID)
+	tempPath := stagePath(backend, "upload-"+uploadID)
 
 	defer u.files.lock(up.SpaceID, up.Path)()
 
@@ -207,11 +208,7 @@ func (u *UploadService) Complete(ctx context.Context, uploadID, userID string) (
 	}
 	f.Close()
 
-	dst := filepath.Join(backend.Root(), filepath.FromSlash(up.Path))
-	if err := os.MkdirAll(filepath.Dir(dst), 0o750); err != nil {
-		return nil, fmt.Errorf("create destination directory: %w", err)
-	}
-	if err := os.Rename(tempPath, dst); err != nil {
+	if err := publishStaged(ctx, backend, tempPath, up.Path); err != nil {
 		return nil, fmt.Errorf("publish upload to %q: %w", up.Path, err)
 	}
 
@@ -231,7 +228,7 @@ func (u *UploadService) Abort(ctx context.Context, uploadID, userID string) erro
 	if err != nil {
 		return err
 	}
-	os.Remove(filepath.Join(backend.Root(), vfs.SidecarDir, "tmp", "upload-"+uploadID))
+	os.Remove(stagePath(backend, "upload-"+uploadID))
 	_, err = u.db.ExecContext(ctx, `DELETE FROM uploads WHERE id = ?`, uploadID)
 	return err
 }
@@ -259,11 +256,56 @@ func (u *UploadService) PurgeExpired(ctx context.Context) (int, error) {
 	purged := 0
 	for _, t := range targets {
 		if backend, err := u.files.spaces.Backend(ctx, t.spaceID); err == nil {
-			os.Remove(filepath.Join(backend.Root(), vfs.SidecarDir, "tmp", "upload-"+t.id))
+			os.Remove(stagePath(backend, "upload-"+t.id))
 		}
 		if _, err := u.db.ExecContext(ctx, `DELETE FROM uploads WHERE id = ?`, t.id); err == nil {
 			purged++
 		}
 	}
 	return purged, nil
+}
+
+// stagePath is where a resumable upload accumulates before it is published.
+//
+// LocalScratch is always a real directory, including for an object store: a
+// partially received upload cannot live in a bucket, because an object appears
+// only once it is complete and there is nothing to append to.
+func stagePath(backend storage.Backend, name string) string {
+	return filepath.Join(backend.LocalScratch(), "tmp", name)
+}
+
+// publishStaged moves a completed staging file to its final path.
+//
+// The two branches are a performance decision, not an accident. On a real tree
+// the staging file already sits on the destination filesystem, so rename(2)
+// publishes it instantly however large it is; streaming it through the backend
+// instead would copy every byte a second time. An object store has no rename,
+// so there the bytes genuinely have to be uploaded.
+func publishStaged(ctx context.Context, backend storage.Backend, tempPath, destPath string) error {
+	if tree, ok := backend.(storage.LocalTree); ok {
+		dst := filepath.Join(tree.Root(), filepath.FromSlash(destPath))
+		if err := os.MkdirAll(filepath.Dir(dst), 0o750); err != nil {
+			return fmt.Errorf("create destination directory: %w", err)
+		}
+		return os.Rename(tempPath, dst)
+	}
+
+	f, err := os.Open(tempPath)
+	if err != nil {
+		return err
+	}
+	defer func() {
+		f.Close()
+		os.Remove(tempPath)
+	}()
+
+	w, err := backend.Create(ctx, destPath)
+	if err != nil {
+		return err
+	}
+	if _, err := io.Copy(w, f); err != nil {
+		w.Abort()
+		return err
+	}
+	return w.Close()
 }

@@ -31,6 +31,7 @@ import (
 	"github.com/greenlogles/dormer/internal/settings"
 	"github.com/greenlogles/dormer/internal/share"
 	"github.com/greenlogles/dormer/internal/space"
+	"github.com/greenlogles/dormer/internal/storage"
 	"github.com/greenlogles/dormer/internal/thumb"
 	"github.com/greenlogles/dormer/internal/twofa"
 	// Aliased: main already has a linker-set `version` variable holding the
@@ -314,7 +315,13 @@ func runJanitor(ctx context.Context, cfg config.Config, authSvc *auth.Service,
 			if err != nil {
 				return "", false
 			}
-			return b.Root(), true
+			// Only a filesystem-backed space has versions to prune; an object
+			// store never captured any.
+			tree, ok := b.(storage.LocalTree)
+			if !ok {
+				return "", false
+			}
+			return tree.Root(), true
 		}); err != nil {
 			log.Warn("prune file versions failed", "error", err)
 		} else if n > 0 {

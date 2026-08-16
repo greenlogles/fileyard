@@ -3,6 +3,7 @@ package storage
 import (
 	"context"
 	"io"
+	"os"
 	"strings"
 	"testing"
 )
@@ -65,7 +66,8 @@ func (o *objectStore) RemoveAll(context.Context, string) error      { return nil
 func (o *objectStore) Walk(context.Context, string, func(FileInfo) error) error {
 	return nil
 }
-func (o *objectStore) Capabilities() Caps { return 0 }
+func (o *objectStore) LocalScratch() string { return os.TempDir() }
+func (o *objectStore) Capabilities() Caps   { return 0 }
 func (o *objectStore) Unsupported(c Caps) string {
 	if c.Has(CapVersioning) {
 		return ObjectStoreVersioningNote

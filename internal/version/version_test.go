@@ -11,6 +11,7 @@ import (
 	"github.com/greenlogles/dormer/internal/db"
 	"github.com/greenlogles/dormer/internal/dbtest"
 	"github.com/greenlogles/dormer/internal/space"
+	"github.com/greenlogles/dormer/internal/storage"
 	"github.com/greenlogles/dormer/internal/vfs"
 )
 
@@ -40,7 +41,13 @@ func newFixture(t *testing.T, policy Policy) *fixture {
 	if err != nil {
 		t.Fatal(err)
 	}
-	return &fixture{svc: NewService(d, policy), root: backend.Root(), spaceID: sp.ID, db: d}
+	// Versions are files under .yf, so this fixture is filesystem-only by
+	// nature -- which is exactly what CapVersioning declares.
+	tree, ok := backend.(storage.LocalTree)
+	if !ok {
+		t.Fatalf("versioning needs a filesystem-backed space, got %T", backend)
+	}
+	return &fixture{svc: NewService(d, policy), root: tree.Root(), spaceID: sp.ID, db: d}
 }
 
 func (f *fixture) write(t *testing.T, name, body string) string {

@@ -1,11 +1,13 @@
 package httpapi
 
 import (
+	"context"
 	"errors"
 	"net/http"
 	"strconv"
 
 	"github.com/greenlogles/dormer/internal/space"
+	"github.com/greenlogles/dormer/internal/storage"
 	"github.com/greenlogles/dormer/internal/version"
 )
 
@@ -72,12 +74,12 @@ func (s *Server) handleDownloadVersion(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	backend, err := s.spaces.Backend(r.Context(), spaceID)
+	root, err := s.spaceTreeRoot(r.Context(), spaceID)
 	if err != nil {
 		s.writeServiceErr(w, r, err)
 		return
 	}
-	f, v, err := s.versions.Open(r.Context(), spaceID, backend.Root(), r.PathValue("versionId"))
+	f, v, err := s.versions.Open(r.Context(), spaceID, root, r.PathValue("versionId"))
 	if err != nil {
 		writeErr(w, http.StatusNotFound, "no such version")
 		return
@@ -106,12 +108,12 @@ func (s *Server) handleRestoreVersion(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	backend, err := s.spaces.Backend(r.Context(), spaceID)
+	root, err := s.spaceTreeRoot(r.Context(), spaceID)
 	if err != nil {
 		s.writeServiceErr(w, r, err)
 		return
 	}
-	f, v, err := s.versions.Open(r.Context(), spaceID, backend.Root(), r.PathValue("versionId"))
+	f, v, err := s.versions.Open(r.Context(), spaceID, root, r.PathValue("versionId"))
 	if err != nil {
 		writeErr(w, http.StatusNotFound, "no such version")
 		return
@@ -142,12 +144,12 @@ func (s *Server) handleDeleteVersion(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	backend, err := s.spaces.Backend(r.Context(), spaceID)
+	root, err := s.spaceTreeRoot(r.Context(), spaceID)
 	if err != nil {
 		s.writeServiceErr(w, r, err)
 		return
 	}
-	if err := s.versions.Delete(r.Context(), spaceID, backend.Root(), r.PathValue("versionId")); err != nil {
+	if err := s.versions.Delete(r.Context(), spaceID, root, r.PathValue("versionId")); err != nil {
 		if errors.Is(err, version.ErrNotFound) {
 			writeErr(w, http.StatusNotFound, "no such version")
 			return
@@ -270,4 +272,20 @@ func lastDot(s string) int {
 		}
 	}
 	return -1
+}
+
+// spaceTreeRoot returns a space's real directory, for the few operations that
+// need one. Versions live as files under .yf/versions, so a space whose storage
+// is not a filesystem has none -- which is the same fact Capabilities reports,
+// surfaced here as a refusal rather than a nil dereference.
+func (s *Server) spaceTreeRoot(ctx context.Context, spaceID string) (string, error) {
+	backend, err := s.spaces.Backend(ctx, spaceID)
+	if err != nil {
+		return "", err
+	}
+	tree, ok := backend.(storage.LocalTree)
+	if !ok {
+		return "", version.ErrDisabled
+	}
+	return tree.Root(), nil
 }

@@ -14,6 +14,7 @@ import (
 
 	"github.com/fsnotify/fsnotify"
 	"github.com/greenlogles/dormer/internal/space"
+	"github.com/greenlogles/dormer/internal/storage"
 	"github.com/greenlogles/dormer/internal/vfs"
 )
 
@@ -179,7 +180,15 @@ func (w *Watcher) watchSpace(ctx context.Context, spaceID string) error {
 	if err != nil {
 		return err
 	}
-	root := backend.Root()
+	// Only a real directory tree can be watched. An object store has no
+	// filesystem to raise events, and no notification API this reaches, so it
+	// relies on the periodic rescan alone -- which is the mechanism that
+	// guarantees correctness anyway.
+	tree, ok := backend.(storage.LocalTree)
+	if !ok {
+		return nil
+	}
+	root := tree.Root()
 
 	return filepath.WalkDir(root, func(p string, d os.DirEntry, err error) error {
 		if err != nil {

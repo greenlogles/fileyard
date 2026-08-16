@@ -470,3 +470,152 @@ func TestBackendCapabilitiesAreDeclared(t *testing.T) {
 		}
 	})
 }
+
+// ---- sidecar --------------------------------------------------------------
+
+// The trash is a move into the sidecar and back. It has to behave the same on
+// both backends, including the awkward cases: restoring over something that
+// now exists, and trashing a whole folder.
+func TestBackendSidecarRoundTrip(t *testing.T) {
+	eachBackend(t, func(t *testing.T, b Backend) {
+		ctx := context.Background()
+		sc, ok := b.(SidecarStore)
+		if !ok {
+			t.Fatalf("%T cannot hold a sidecar, so it cannot support the trash", b)
+		}
+		writeBackendFile(t, b, "notes.txt", "keep me")
+
+		if err := sc.SidecarMoveIn(ctx, "notes.txt", "trash/item1/notes.txt"); err != nil {
+			t.Fatalf("move in: %v", err)
+		}
+		// Gone from the visible tree...
+		if _, err := b.Stat(ctx, "notes.txt"); !errors.Is(err, ErrNotFound) {
+			t.Errorf("the file is still visible after being trashed: %v", err)
+		}
+		// ...and invisible to a listing, since the sidecar is hidden.
+		entries, err := b.List(ctx, "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(entries) != 0 {
+			t.Errorf("listing after trashing = %v, want empty", entries)
+		}
+
+		// Still enumerable through the sidecar, which is how the trash view works.
+		items, err := sc.SidecarList(ctx, "trash/item1")
+		if err != nil {
+			t.Fatalf("sidecar list: %v", err)
+		}
+		if len(items) != 1 || items[0].Name != "notes.txt" {
+			t.Fatalf("sidecar list = %+v, want one notes.txt", items)
+		}
+
+		if err := sc.SidecarMoveOut(ctx, "trash/item1/notes.txt", "notes.txt"); err != nil {
+			t.Fatalf("move out: %v", err)
+		}
+		if got := readBackendFile(t, b, "notes.txt"); got != "keep me" {
+			t.Errorf("restored body = %q", got)
+		}
+	})
+}
+
+func TestBackendSidecarRefusesToRestoreOverSomethingElse(t *testing.T) {
+	eachBackend(t, func(t *testing.T, b Backend) {
+		ctx := context.Background()
+		sc := b.(SidecarStore)
+		writeBackendFile(t, b, "doc.txt", "old")
+
+		if err := sc.SidecarMoveIn(ctx, "doc.txt", "trash/i/doc.txt"); err != nil {
+			t.Fatal(err)
+		}
+		// Someone creates a new file at the same path before restoring.
+		writeBackendFile(t, b, "doc.txt", "new")
+
+		if err := sc.SidecarMoveOut(ctx, "trash/i/doc.txt", "doc.txt"); !errors.Is(err, ErrExists) {
+			t.Errorf("restore over an existing file = %v, want ErrExists", err)
+		}
+		if got := readBackendFile(t, b, "doc.txt"); got != "new" {
+			t.Errorf("the restore clobbered the newer file: %q", got)
+		}
+	})
+}
+
+func TestBackendSidecarHandlesFolders(t *testing.T) {
+	eachBackend(t, func(t *testing.T, b Backend) {
+		ctx := context.Background()
+		sc := b.(SidecarStore)
+		writeBackendFile(t, b, "project/a.txt", "1")
+		writeBackendFile(t, b, "project/sub/b.txt", "2")
+
+		if err := sc.SidecarMoveIn(ctx, "project", "trash/p"); err != nil {
+			t.Fatalf("trash a folder: %v", err)
+		}
+		if _, err := b.Stat(ctx, "project/a.txt"); !errors.Is(err, ErrNotFound) {
+			t.Errorf("folder contents survived trashing: %v", err)
+		}
+
+		if err := sc.SidecarMoveOut(ctx, "trash/p", "project"); err != nil {
+			t.Fatalf("restore a folder: %v", err)
+		}
+		if got := readBackendFile(t, b, "project/a.txt"); got != "1" {
+			t.Errorf("project/a.txt = %q", got)
+		}
+		if got := readBackendFile(t, b, "project/sub/b.txt"); got != "2" {
+			t.Errorf("project/sub/b.txt = %q", got)
+		}
+	})
+}
+
+func TestBackendSidecarRemoveAll(t *testing.T) {
+	eachBackend(t, func(t *testing.T, b Backend) {
+		ctx := context.Background()
+		sc := b.(SidecarStore)
+		writeBackendFile(t, b, "gone.txt", "x")
+		if err := sc.SidecarMoveIn(ctx, "gone.txt", "trash/g/gone.txt"); err != nil {
+			t.Fatal(err)
+		}
+		if err := sc.SidecarRemoveAll(ctx, "trash/g"); err != nil {
+			t.Fatalf("empty the trash: %v", err)
+		}
+		if items, err := sc.SidecarList(ctx, "trash/g"); err == nil && len(items) > 0 {
+			t.Errorf("trash item survived: %+v", items)
+		}
+	})
+}
+
+// A sidecar path is the application's own, but it must still be impossible to
+// aim one outside the sidecar.
+func TestBackendSidecarRefusesTraversal(t *testing.T) {
+	eachBackend(t, func(t *testing.T, b Backend) {
+		ctx := context.Background()
+		sc := b.(SidecarStore)
+		writeBackendFile(t, b, "f.txt", "x")
+
+		for _, rel := range []string{"../escape", "trash/../../escape", "", "/"} {
+			if err := sc.SidecarMoveIn(ctx, "f.txt", rel); err == nil {
+				t.Errorf("SidecarMoveIn to %q was allowed", rel)
+			}
+		}
+		if got := readBackendFile(t, b, "f.txt"); got != "x" {
+			t.Error("a refused sidecar move still damaged the file")
+		}
+	})
+}
+
+func TestBackendLocalScratchIsUsable(t *testing.T) {
+	eachBackend(t, func(t *testing.T, b Backend) {
+		dir := b.LocalScratch()
+		if dir == "" {
+			t.Fatal("no scratch directory; uploads and thumbnails have nowhere to go")
+		}
+		if err := os.MkdirAll(dir, 0o750); err != nil {
+			t.Fatalf("scratch dir unusable: %v", err)
+		}
+		f, err := os.CreateTemp(dir, "probe-*")
+		if err != nil {
+			t.Fatalf("cannot stage in the scratch dir: %v", err)
+		}
+		f.Close()
+		os.Remove(f.Name())
+	})
+}

@@ -65,7 +65,7 @@ func (s *Service) WithVersioning(v *version.Service, enabled func(context.Contex
 // A failure here is logged and otherwise ignored: refusing someone's upload
 // because the history copy did not work would trade the file they have for the
 // one they used to have.
-func (s *Service) captureVersion(ctx context.Context, w storage.AtomicWriter, backend *storage.Local, spaceID, clean string) {
+func (s *Service) captureVersion(ctx context.Context, w storage.AtomicWriter, backend storage.Backend, spaceID, clean string) {
 	if s.versions == nil || s.versioningFor == nil || !s.versioningFor(ctx, spaceID) {
 		return
 	}
@@ -80,8 +80,16 @@ func (s *Service) captureVersion(ctx context.Context, w storage.AtomicWriter, ba
 	if !ok {
 		return
 	}
+	// Version storage is a filesystem tree under .yf/versions. A backend that
+	// declared CapVersioning above is necessarily a local one, so this assertion
+	// cannot fail -- but it is checked rather than forced, because a future
+	// backend that gets the capability wrong should not panic a user's upload.
+	tree, ok := backend.(storage.LocalTree)
+	if !ok {
+		return
+	}
 	pp.PrePublish(func(dest string) error {
-		if _, err := s.versions.Capture(ctx, spaceID, backend.Root(), clean, dest, version.ActorFrom(ctx)); err != nil {
+		if _, err := s.versions.Capture(ctx, spaceID, tree.Root(), clean, dest, version.ActorFrom(ctx)); err != nil {
 			s.log.Warn("could not keep a version of the previous file",
 				"space", spaceID, "path", clean, "error", err)
 		}
@@ -421,7 +429,7 @@ func (s *Service) Copy(ctx context.Context, spaceID, from, to string) (*Entry, e
 	return s.Stat(ctx, spaceID, cleanTo)
 }
 
-func (s *Service) copyFile(ctx context.Context, backend *storage.Local, from, to string) error {
+func (s *Service) copyFile(ctx context.Context, backend storage.Backend, from, to string) error {
 	src, err := backend.Open(ctx, from, 0, -1)
 	if err != nil {
 		return mapStorageErr(err)

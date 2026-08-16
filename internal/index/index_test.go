@@ -45,10 +45,16 @@ func newFixture(t *testing.T) *fixture {
 	}
 
 	log := slog.New(slog.NewTextHandler(io.Discard, nil))
+	// These tests scan a real tree on purpose, so the fixture keeps the
+	// concrete backend rather than the interface.
+	local, ok := backend.(*storage.Local)
+	if !ok {
+		t.Fatalf("expected a filesystem-backed space, got %T", backend)
+	}
 	return &fixture{
 		scanner: NewScanner(d, spaces, log),
 		spaces:  spaces,
-		backend: backend,
+		backend: local,
 		spaceID: sp.ID,
 	}
 }

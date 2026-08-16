@@ -36,8 +36,6 @@ import (
 	_ "golang.org/x/image/webp"
 
 	xdraw "golang.org/x/image/draw"
-
-	"github.com/greenlogles/dormer/internal/vfs"
 )
 
 var (
@@ -89,14 +87,14 @@ func NewGenerator(workers, maxPixels int, log *slog.Logger) *Generator {
 // CachePath is where a thumbnail for a given etag and size lives inside the
 // space sidecar. Keyed by etag so a modified file gets a new thumbnail without
 // any explicit invalidation.
-func CachePath(spaceRoot, etag string, size Size) string {
+func CachePath(scratchDir, etag string, size Size) string {
 	// Two-level fanout: a flat directory with 100k thumbnails is slow to list
 	// and unpleasant on some filesystems.
 	prefix := etag
 	if len(prefix) > 2 {
 		prefix = prefix[:2]
 	}
-	return filepath.Join(spaceRoot, vfs.SidecarDir, "thumbs", prefix,
+	return filepath.Join(scratchDir, "thumbs", prefix,
 		fmt.Sprintf("%s-%d.jpg", etag, int(size)))
 }
 

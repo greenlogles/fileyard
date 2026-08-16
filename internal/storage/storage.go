@@ -96,6 +96,23 @@ type PrePublisher interface {
 	PrePublish(fn func(dest string) error)
 }
 
+// LocalTree is implemented by a backend whose contents are a real directory
+// tree, and reports its root.
+//
+// A few subsystems cannot be written against the Backend interface because they
+// do not go through it at all: the filesystem watcher needs inotify on real
+// paths, and WebDAV hands a *os.File-shaped view to a library that seeks and
+// rewrites arbitrary ranges. Rather than pretend an object store can satisfy
+// them, each asks for this and steps aside when the answer is no -- which is
+// why WebDAV is documented as unavailable on S3 spaces.
+//
+// Reach for this only when a real path is genuinely required. Anything
+// expressible through Backend or SidecarStore belongs there instead, or it will
+// silently work on one backend and not the other.
+type LocalTree interface {
+	Root() string
+}
+
 type Backend interface {
 	Stat(ctx context.Context, path string) (FileInfo, error)
 	List(ctx context.Context, path string) ([]FileInfo, error)
@@ -115,6 +132,13 @@ type Backend interface {
 	// Walk visits every entry beneath root in lexical order, skipping the
 	// sidecar directory.
 	Walk(ctx context.Context, root string, fn func(FileInfo) error) error
+
+	// LocalScratch is a directory on local disk the backend may use for
+	// buffering writes and for caches that can be rebuilt -- upload staging and
+	// thumbnails. Every backend has one, including remote ones: an object store
+	// cannot hold a partially written file, and caching a thumbnail in a bucket
+	// would charge network cost for data that is cheap to regenerate.
+	LocalScratch() string
 
 	// Capabilities reports the optional behaviours this backend supports.
 	Capabilities() Caps

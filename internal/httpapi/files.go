@@ -329,7 +329,7 @@ func (s *Server) handleThumb(w http.ResponseWriter, r *http.Request) {
 		s.writeServiceErr(w, r, err)
 		return
 	}
-	cachePath := thumb.CachePath(backend.Root(), entry.ETag, size)
+	cachePath := thumb.CachePath(backend.LocalScratch(), entry.ETag, size)
 
 	rc, err := s.thumbs.Get(r.Context(), cachePath, size, func() (io.ReadCloser, error) {
 		src, _, err := s.files.Open(r.Context(), spaceID, filePath, 0, -1)
