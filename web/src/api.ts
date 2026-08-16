@@ -186,6 +186,20 @@ async function request<T>(method: string, url: string, body?: unknown, extraHead
   return parsed as T;
 }
 
+// Where a space keeps its bytes. The secret key travels one way only: it is
+// sent when configuring and is never returned by a read.
+export type S3Settings = {
+  endpoint: string;
+  region: string;
+  bucket: string;
+  prefix: string;
+  accessKey: string;
+  secretKey?: string;
+  pathStyle: boolean;
+};
+
+export type StorageConfig = { kind: "local" | "s3"; s3: S3Settings };
+
 export const api = {
   // --- auth
   setupStatus: () =>
@@ -246,7 +260,12 @@ export const api = {
 
   // --- spaces
   listSpaces: () => request<{ spaces: Space[] }>("GET", "/api/spaces"),
-  createSpace: (name: string) => request<Space>("POST", "/api/spaces", { name }),
+  createSpace: (name: string, storage?: StorageConfig) =>
+    request<Space>("POST", "/api/spaces", storage ? { name, storage } : { name }),
+  spaceStorage: (spaceId: string) =>
+    request<StorageConfig>("GET", `/api/spaces/${spaceId}/storage`),
+  testStorage: (s3: S3Settings) =>
+    request<{ ok: boolean; message: string }>("POST", "/api/admin/storage/test", s3),
   renameSpace: (id: string, name: string) => request<Space>("PATCH", `/api/spaces/${id}`, { name }),
   deleteSpace: (id: string) => request<{ note: string }>("DELETE", `/api/spaces/${id}`),
   scanSpace: (id: string) =>

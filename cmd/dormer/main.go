@@ -125,12 +125,16 @@ func run(args []string) error {
 	}
 	notifier := notify.NewService(database, mailer, cfg.BaseURL, log)
 
-	// The key encrypts TOTP shared secrets, the one class of value that must be
-	// stored recoverably rather than hashed.
+	// The key encrypts TOTP shared secrets and object-storage credentials: the
+	// classes of value that must be stored recoverably rather than hashed.
 	box, err := secret.Load(cfg.Data, cfg.SecretKey)
 	if err != nil {
 		return fmt.Errorf("load encryption key: %w", err)
 	}
+	// Object-storage spaces need the box to decrypt their credentials and a
+	// local directory for staging and thumbnails, which a bucket cannot hold.
+	spaceSvc.WithObjectStorage(box, filepath.Join(cfg.Data, "s3-cache"))
+
 	twoFA := twofa.NewService(database, box, mailer, config.AppName)
 	settingsStore := settings.New(database)
 	auditLog := audit.New(database, log)

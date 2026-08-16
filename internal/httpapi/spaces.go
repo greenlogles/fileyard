@@ -25,13 +25,33 @@ func (s *Server) handleListSpaces(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleCreateSpace(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		Name string `json:"name"`
+		// Storage is optional; omitting it makes an ordinary local space, which
+		// is what nearly every space should be.
+		Storage *space.StorageConfig `json:"storage,omitempty"`
 	}
 	if err := decodeJSON(r, &req); err != nil {
 		writeErr(w, http.StatusBadRequest, "invalid request body")
 		return
 	}
 	u := userFrom(r.Context())
-	sp, err := s.spaces.Create(r.Context(), req.Name, u.ID, false)
+
+	// Only an admin may point a space at external storage: it means entering
+	// credentials the server will hold and use, which is not an ordinary
+	// member's decision to make.
+	if req.Storage != nil && req.Storage.Kind == space.BackendS3 && !u.IsAdmin {
+		writeErr(w, http.StatusForbidden, "only an administrator can create a space on object storage")
+		return
+	}
+
+	var (
+		sp  *space.Space
+		err error
+	)
+	if req.Storage != nil && req.Storage.Kind == space.BackendS3 {
+		sp, err = s.spaces.CreateWithStorage(r.Context(), req.Name, u.ID, false, *req.Storage)
+	} else {
+		sp, err = s.spaces.Create(r.Context(), req.Name, u.ID, false)
+	}
 	if err != nil {
 		s.writeServiceErr(w, r, err)
 		return
@@ -463,4 +483,40 @@ func displayOf(u *auth.User) string {
 		return u.DisplayName
 	}
 	return u.Email
+}
+
+// handleSpaceStorage reports where a space keeps its bytes, so the settings
+// panel can say "this space is on S3" instead of leaving it a mystery. The
+// secret key is never returned.
+func (s *Server) handleSpaceStorage(w http.ResponseWriter, r *http.Request) {
+	spaceID := r.PathValue("id")
+	if _, err := s.spaces.Require(r.Context(), userFrom(r.Context()).ID, spaceID, "", space.RoleViewer); err != nil {
+		s.writeServiceErr(w, r, err)
+		return
+	}
+	cfg, err := s.spaces.StorageOf(r.Context(), spaceID)
+	if err != nil {
+		s.writeServiceErr(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, cfg)
+}
+
+// handleTestStorage proves a bucket configuration before a space is created
+// with it, so the operator finds out while the form is still open rather than
+// when the first upload fails.
+func (s *Server) handleTestStorage(w http.ResponseWriter, r *http.Request) {
+	var req space.S3Settings
+	if err := decodeJSON(r, &req); err != nil {
+		writeErr(w, http.StatusBadRequest, "invalid request body")
+		return
+	}
+	if err := s.spaces.TestS3(r.Context(), req); err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok":      true,
+		"message": "The bucket is reachable and this key can list, write, and delete.",
+	})
 }

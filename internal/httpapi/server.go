@@ -139,6 +139,8 @@ func (s *Server) Handler() http.Handler {
 	authed.HandleFunc("POST /api/spaces", s.handleCreateSpace)
 	authed.HandleFunc("PATCH /api/spaces/{id}", s.handleRenameSpace)
 	authed.HandleFunc("DELETE /api/spaces/{id}", s.handleDeleteSpace)
+	authed.HandleFunc("GET /api/spaces/{id}/storage", s.handleSpaceStorage)
+	authed.HandleFunc("POST /api/admin/storage/test", s.requireAdmin(s.handleTestStorage))
 	authed.HandleFunc("POST /api/spaces/{id}/scan", s.handleScanSpace)
 	authed.HandleFunc("GET /api/spaces/{id}/members", s.handleListMembers)
 	authed.HandleFunc("POST /api/spaces/{id}/members", s.handleAddMember)

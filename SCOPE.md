@@ -501,7 +501,7 @@ the product.
 
 | Item | Notes |
 |---|---|
-| **S3 storage backend** | `storage.Backend` was designed for this, but the mirrored-tree promise does not survive it: an S3 space is not browsable with `ls`. Likely a per-space backend choice rather than a global one, so a local space keeps the guarantee. Also loses `rename(2)` atomicity, which several invariants lean on. **File history is settled: it declares no `CapVersioning` and points the admin at bucket versioning** (see below). |
+| ~~**S3 storage backend**~~ | **Built.** Per-space choice, as predicted. `internal/s3` signs its own requests; `storage.S3` implements `Backend` and `SidecarStore`. No file history (bucket versioning instead) and no WebDAV; trash, thumbnails, search, shares and zip all work. |
 | **User quotas** | Needs a running total per user, which the index can supply, plus enforcement at the upload and WebDAV write paths. Versions and trash have to count against it or the number lies. |
 | **`.deb` package** | `make release` already cross-compiles the binaries; this is packaging, a systemd unit, and a postinst that creates the service user. |
 | **`examples/` deployment recipes** | A folder of take-and-run compose files, one per setup: SQLite (the default), Postgres, and S3 with Garage as the object store. Everything configurable through variables with working defaults, so someone can evaluate the thing without first learning how to configure it. The Garage one doubles as a self-contained way to try an S3 space with no cloud account. Keep them separate from the two compose files at the root, which have jobs already: `docker-compose.yaml` pulls the published image for operators, `docker-compose.test.yaml` builds from the checkout for development. |

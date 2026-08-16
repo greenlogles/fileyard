@@ -81,7 +81,8 @@ shares pointing at it. Surface that as a broken-link state, never a 500.
 ```
 cmd/dormer/          entrypoint, wiring, janitor
 internal/vfs/        path validation -- everything from a client goes through this
-internal/storage/    Backend interface + local mirrored-tree implementation
+internal/storage/    Backend interface, local mirrored tree, and S3 object store
+internal/s3/         SigV4 signing and a minimal S3 client over net/http
 internal/db/         schema, migrations, sqlite pragmas
 internal/auth/       argon2id, sessions, invites, login throttling
 internal/space/      spaces, membership, folder grants, role resolution
@@ -98,6 +99,41 @@ internal/dbtest/     opens SQLite or Postgres for the shared test suite
 internal/webui/      embed shim for the built UI
 web/                 React + TypeScript + Vite
 ```
+
+## Two storage backends
+
+A space is `local` or `s3`, chosen per space and stored on the `spaces` row.
+Per space rather than per server on purpose: the mirrored-tree guarantee does
+not survive an object store, and a global switch would take it from every space
+to give it to one.
+
+Three interfaces divide the work, and which one a thing belongs in is the
+decision that keeps being made wrong:
+
+- **`Backend`** is everything expressible as a virtual path. Prefer it always.
+- **`SidecarStore`** is trash: moving user data in and out of `.yf`. It exists
+  because `vfs.CleanPath` refuses `.yf` for client input and must keep doing so,
+  so the trash needs its own door rather than a weakened check.
+- **`LocalScratch()`** is upload staging and thumbnails -- rebuildable caches
+  that live on local disk for *every* backend, including S3. A partially
+  received upload cannot live in a bucket. For local it resolves to the space's
+  own sidecar, so those paths are unchanged.
+
+`storage.LocalTree` is the escape hatch for the few things that genuinely need a
+real path: the fsnotify watcher, WebDAV, and version storage. Callers assert it
+and step aside when it is absent. Reach for it only when nothing else will do --
+anything expressible through the three above belongs there, or it will work on
+one backend and silently not on the other.
+
+S3 credentials are encrypted with the same `secret.Box` as TOTP secrets, and the
+secret key is never returned by any read. Configuration is proved against the
+bucket before a space row is written, because a wrong endpoint or a read-only
+key otherwise produces a space that merely looks empty.
+
+Publishing a finished resumable upload keeps two branches deliberately: on a
+real tree the staging file is already on the destination filesystem, so
+`rename(2)` publishes it at any size, while routing it through `Backend.Create`
+would copy every byte twice. Do not "simplify" that to one path.
 
 ## Two database backends
 
@@ -271,6 +307,11 @@ These are real and currently unfinished. Do not describe them as working.
 - **WebDAV folder grants**: WebDAV exposes spaces you are a member of. A grant
   covers a subtree of someone else's space and has no mount point; grantees use
   the web UI.
+- **S3 spaces over WebDAV**: not available, by declaration rather than by
+  accident. WebDAV hands clients a handle they seek and rewrite in arbitrary
+  order, which an object store cannot serve without buffering whole objects.
+- **Moving a space between backends**: there is no convert-in-place. A space is
+  created local or S3 and stays that way.
 
 ## Out of scope
 

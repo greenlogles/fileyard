@@ -210,6 +210,62 @@ runs as, whether every space is readable and writable, whether atomic writes
 work, and free space — naming the exact paths it cannot reach. It is the fastest
 way to diagnose a folder that looks empty.
 
+## Storing a space on S3
+
+A space can keep its files in an S3-compatible bucket instead of on this
+server's disk — MinIO, Garage, Ceph, Backblaze B2, or AWS itself. The choice is
+made **per space** when an admin creates it, so one install can keep photos on
+local disk and an archive in a bucket.
+
+Local disk stays the recommendation, and the reason is the same one the whole
+product is built on: local files are real files. You can `ls` them, rsync them,
+and restore them without this application existing. A bucket cannot offer that.
+
+**What is different on an S3 space**
+
+| | Local | S3 |
+|---|---|---|
+| Browse, upload, download, zip | yes | yes |
+| Search, shares, public links | yes | yes |
+| Trash and restore | yes | yes |
+| Thumbnails | yes | yes (cached on local disk) |
+| File history | yes | **no** — use bucket versioning |
+| WebDAV | yes | **no** |
+| Live pickup of outside changes | fsnotify | periodic rescan only |
+| Renaming a large folder | instant | copies every object |
+
+File history is the one worth reading twice. Dormer keeps a version by linking
+the old file aside in the instant before it is replaced, which an object store
+has no equivalent of. Rather than emulate it badly, S3 spaces turn it off and
+point you at the store's own feature, which does the job better:
+
+```bash
+# MinIO
+mc version enable myalias/mybucket
+# AWS: Properties -> Bucket Versioning -> Enable
+```
+
+Add a lifecycle rule expiring noncurrent versions, or old copies accumulate
+without limit.
+
+**Creating one.** Sign in as an admin, create a space, and switch Storage to
+"S3-compatible object storage". Fill in the endpoint, bucket and keys, then use
+**Test connection** — it checks the bucket answers *and* that the key can write,
+before the space exists. A read-only key otherwise produces a space that looks
+fine and fails on the first upload.
+
+Set a **prefix** if several spaces share one bucket. Leave **path-style
+addressing** on for MinIO, Garage, and Ceph; turn it off only for AWS or a
+provider with wildcard DNS.
+
+The secret key is encrypted with the same key that protects two-factor secrets
+(`<data>/secret.key`, or `DORMER_SECRET_KEY`) and is never shown again. **Back
+that key up** — without it a space's credentials cannot be decrypted and the
+space will not open.
+
+A space is created local or S3 and stays that way; there is no in-place
+conversion.
+
 ## Choosing a database
 
 SQLite is the default and is genuinely the better choice for a single-node

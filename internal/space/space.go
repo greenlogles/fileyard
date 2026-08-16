@@ -18,6 +18,7 @@ import (
 
 	"github.com/greenlogles/dormer/internal/auth"
 	"github.com/greenlogles/dormer/internal/db"
+	"github.com/greenlogles/dormer/internal/secret"
 	"github.com/greenlogles/dormer/internal/storage"
 	"github.com/greenlogles/dormer/internal/vfs"
 )
@@ -97,6 +98,11 @@ type Service struct {
 	rootDir  string
 	backends map[string]storage.Backend
 	mu       sync.RWMutex
+
+	// secrets and scratchDir are set by WithObjectStorage and are nil/empty on
+	// an install that has never configured an S3 space.
+	secrets    *secret.Box
+	scratchDir string
 }
 
 func NewService(database *db.DB, spacesDir string) *Service {
@@ -204,18 +210,13 @@ func (s *Service) Backend(ctx context.Context, spaceID string) (storage.Backend,
 		return b, nil
 	}
 
-	var slug string
-	err := s.db.QueryRowContext(ctx, `SELECT slug FROM spaces WHERE id = ?`, spaceID).Scan(&slug)
-	if errors.Is(err, sql.ErrNoRows) {
-		return nil, ErrNotFound
-	}
+	row, err := s.storageFor(ctx, spaceID)
 	if err != nil {
-		return nil, fmt.Errorf("look up space: %w", err)
+		return nil, err
 	}
-
-	b, err = storage.NewLocal(path.Join(s.rootDir, slug))
+	b, err = s.buildBackend(ctx, spaceID, row)
 	if err != nil {
-		return nil, fmt.Errorf("open space storage: %w", err)
+		return nil, err
 	}
 
 	s.mu.Lock()

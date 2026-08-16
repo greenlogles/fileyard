@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from "react";
-import { api, type Grant, type Space, type User } from "../api";
+import { api, type Grant, type Space, type StorageConfig, type User } from "../api";
 import { Browser } from "./Browser";
+import { StoragePicker } from "./StoragePicker";
 import { TrashView } from "./TrashView";
 import { SearchView } from "./SearchView";
 import { AdminView } from "./AdminView";
@@ -23,6 +24,7 @@ export function Workspace({ user, onSignOut }: { user: User; onSignOut: () => vo
   const [error, setError] = useState("");
   const [newSpaceOpen, setNewSpaceOpen] = useState(false);
   const [newSpaceName, setNewSpaceName] = useState("");
+  const [newSpaceStorage, setNewSpaceStorage] = useState<StorageConfig | null>(null);
   const [sidebarOpen, setSidebarOpen] = useState(false);
   const [search, setSearch] = useState("");
   const [spaceSettingsFor, setSpaceSettingsFor] = useState<Space | null>(null);
@@ -50,9 +52,10 @@ export function Workspace({ user, onSignOut }: { user: User; onSignOut: () => vo
     const name = newSpaceName.trim();
     if (!name) return;
     try {
-      const sp = await api.createSpace(name);
+      const sp = await api.createSpace(name, newSpaceStorage ?? undefined);
       setNewSpaceOpen(false);
       setNewSpaceName("");
+      setNewSpaceStorage(null);
       await loadSpaces();
       setView({ kind: "files", spaceId: sp.id, path: "" });
     } catch (err: any) {
@@ -249,6 +252,13 @@ export function Workspace({ user, onSignOut }: { user: User; onSignOut: () => vo
               The folder on disk is named after this, so keep it recognisable when browsing /data.
             </span>
           </div>
+
+          {/* Only an admin sees this: it takes credentials the server will
+              store and use, which is not an ordinary member's decision. The
+              server enforces the same rule. */}
+          {user.isAdmin && (
+            <StoragePicker value={newSpaceStorage} onChange={setNewSpaceStorage} />
+          )}
         </Modal>
       )}
     </div>
