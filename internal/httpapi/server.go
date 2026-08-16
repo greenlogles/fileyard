@@ -123,17 +123,20 @@ func (s *Server) Handler() http.Handler {
 
 	// --- authenticated ----------------------------------------------------
 	authed := http.NewServeMux()
+	// GET /api/me stays open to tokens: a client needs to resolve who it is
+	// authenticated as. Everything else under /api/me manages the credentials
+	// themselves and is closed until scopes exist -- see denyTokenAuth.
 	authed.HandleFunc("GET /api/me", s.handleMe)
-	authed.HandleFunc("POST /api/me/password", s.handleChangePassword)
-	authed.HandleFunc("GET /api/me/2fa", s.handleTwoFAStatus)
-	authed.HandleFunc("POST /api/me/2fa/begin", s.handleTwoFABegin)
-	authed.HandleFunc("POST /api/me/2fa/confirm", s.handleTwoFAConfirm)
-	authed.HandleFunc("POST /api/me/2fa/disable", s.handleTwoFADisable)
-	authed.HandleFunc("POST /api/me/2fa/recovery", s.handleTwoFARegenerateRecovery)
+	authed.HandleFunc("POST /api/me/password", denyTokenAuth(s.handleChangePassword))
+	authed.HandleFunc("GET /api/me/2fa", denyTokenAuth(s.handleTwoFAStatus))
+	authed.HandleFunc("POST /api/me/2fa/begin", denyTokenAuth(s.handleTwoFABegin))
+	authed.HandleFunc("POST /api/me/2fa/confirm", denyTokenAuth(s.handleTwoFAConfirm))
+	authed.HandleFunc("POST /api/me/2fa/disable", denyTokenAuth(s.handleTwoFADisable))
+	authed.HandleFunc("POST /api/me/2fa/recovery", denyTokenAuth(s.handleTwoFARegenerateRecovery))
 
-	authed.HandleFunc("GET /api/me/tokens", s.handleListAppTokens)
-	authed.HandleFunc("POST /api/me/tokens", s.handleCreateAppToken)
-	authed.HandleFunc("DELETE /api/me/tokens/{tokenId}", s.handleRevokeAppToken)
+	authed.HandleFunc("GET /api/me/tokens", denyTokenAuth(s.handleListAppTokens))
+	authed.HandleFunc("POST /api/me/tokens", denyTokenAuth(s.handleCreateAppToken))
+	authed.HandleFunc("DELETE /api/me/tokens/{tokenId}", denyTokenAuth(s.handleRevokeAppToken))
 
 	authed.HandleFunc("GET /api/spaces", s.handleListSpaces)
 	authed.HandleFunc("POST /api/spaces", s.handleCreateSpace)
@@ -235,6 +238,7 @@ type ctxKey int
 const (
 	ctxUser ctxKey = iota
 	ctxSession
+	ctxViaToken
 )
 
 func userFrom(ctx context.Context) *auth.User {
@@ -242,15 +246,47 @@ func userFrom(ctx context.Context) *auth.User {
 	return u
 }
 
+// sessionFrom returns nil for a token-authenticated request: a token is not a
+// session and has no CSRF secret. Callers must handle that.
 func sessionFrom(ctx context.Context) *auth.Session {
 	s, _ := ctx.Value(ctxSession).(*auth.Session)
 	return s
 }
 
-// requireSession authenticates from the session cookie and enforces CSRF on
-// state-changing methods.
+// viaToken reports that the caller authenticated with an app token rather than
+// a browser session.
+func viaToken(ctx context.Context) bool {
+	v, _ := ctx.Value(ctxViaToken).(bool)
+	return v
+}
+
+// requireSession authenticates a request and enforces CSRF where it applies.
+//
+// Two credentials are accepted. A session cookie is what the web UI uses. An
+// `Authorization: Bearer dmr_...` app token is what a sync client or a script
+// uses, because neither can drive a browser login flow and the WebDAV endpoint
+// carries no change journal.
 func (s *Server) requireSession(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if tok, ok := bearerToken(r); ok {
+			user, err := s.auth.VerifyAppToken(r.Context(), tok)
+			if err != nil {
+				writeErr(w, http.StatusUnauthorized, "invalid or expired token")
+				return
+			}
+			// No CSRF check, and this is the one exemption that is safe: CSRF
+			// exists because a cookie is ambient authority the browser attaches
+			// to a cross-site request on its own. An Authorization header is
+			// never attached automatically, so a hostile page cannot forge one.
+			// The exemption is tied to the header, not to the user -- a request
+			// bearing only a cookie still takes the branch below.
+			ctx := context.WithValue(r.Context(), ctxUser, user)
+			ctx = context.WithValue(ctx, ctxViaToken, true)
+			ctx = version.WithActor(ctx, user.ID)
+			next.ServeHTTP(w, r.WithContext(ctx))
+			return
+		}
+
 		cookie, err := r.Cookie(sessionCookie)
 		if err != nil || cookie.Value == "" {
 			writeErr(w, http.StatusUnauthorized, "not signed in")
@@ -284,6 +320,43 @@ func (s *Server) requireSession(next http.Handler) http.Handler {
 		ctx = version.WithActor(ctx, user.ID)
 		next.ServeHTTP(w, r.WithContext(ctx))
 	})
+}
+
+// bearerToken extracts an app token from the Authorization header. The prefix
+// check keeps an Authorization header meant for something else -- Basic, or a
+// bearer credential this server did not issue -- from being reported as an
+// invalid token when it was never a token at all.
+func bearerToken(r *http.Request) (string, bool) {
+	h := r.Header.Get("Authorization")
+	if len(h) < 7 || !strings.EqualFold(h[:7], "bearer ") {
+		return "", false
+	}
+	tok := strings.TrimSpace(h[7:])
+	if !auth.LooksLikeAppToken(tok) {
+		return "", false
+	}
+	return tok, true
+}
+
+// denyTokenAuth blocks an endpoint to app tokens.
+//
+// Until scopes exist a token carries the user's full authority, so the account
+// endpoints are fenced off by hand: without this a leaked sync token could mint
+// further tokens, revoke the real ones, or disable 2FA, turning the loss of one
+// device credential into permanent account takeover. Password change is fenced
+// too even though it demands the current password, so that the fence is the
+// whole of /api/me rather than a judgement call per handler.
+//
+// Replace this with a scope check, do not extend it.
+func denyTokenAuth(next http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if viaToken(r.Context()) {
+			writeErr(w, http.StatusForbidden,
+				"account settings require an interactive sign-in, not an app token")
+			return
+		}
+		next(w, r)
+	}
 }
 
 func (s *Server) requireAdmin(next http.HandlerFunc) http.HandlerFunc {

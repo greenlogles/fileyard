@@ -114,8 +114,13 @@ func (s *Server) handleLogout(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleMe(w http.ResponseWriter, r *http.Request) {
 	u := userFrom(r.Context())
-	sess := sessionFrom(r.Context())
-	writeJSON(w, http.StatusOK, sessionDTO{User: toUserDTO(u), CSRFToken: sess.CSRFToken})
+	// A token-authenticated caller has no session and no CSRF secret; it does
+	// not need one, because it is exempt from the check that consumes it.
+	dto := sessionDTO{User: toUserDTO(u)}
+	if sess := sessionFrom(r.Context()); sess != nil {
+		dto.CSRFToken = sess.CSRFToken
+	}
+	writeJSON(w, http.StatusOK, dto)
 }
 
 func (s *Server) handleChangePassword(w http.ResponseWriter, r *http.Request) {

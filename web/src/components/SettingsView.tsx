@@ -108,12 +108,19 @@ export function SettingsView({ user, onSignOut }: { user: User; onSignOut: () =>
 
         <TwoFactorSettings />
 
-        <h2>Connect a device (WebDAV)</h2>
+        <h2>Connect a device</h2>
         <p className="hint" style={{ marginBottom: 10 }}>
           Mount your files in Finder, Windows Explorer, the iOS Files app, or
-          rclone. Generate a token per device rather than using your account
-          password: the password never reaches the client, and you can revoke one
-          device without disturbing the others.
+          rclone over WebDAV, or call the API directly with{" "}
+          <code>Authorization: Bearer &lt;token&gt;</code>. Generate a token per
+          device rather than using your account password: the password never
+          reaches the client, and you can revoke one device without disturbing
+          the others.
+        </p>
+        <p className="hint" style={{ marginBottom: 10 }}>
+          A token carries your full access to files, but cannot change your
+          password, your two-factor settings, or your tokens — those need an
+          interactive sign-in.
         </p>
 
         <div style={{ display: "flex", gap: 6, marginBottom: 10, flexWrap: "wrap" }}>

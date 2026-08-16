@@ -184,6 +184,16 @@ Dialect traps already hit once each, so they are worth knowing:
   localStorage. `Secure` is per-request (`--secure-cookies=auto`), not
   unconditional: a browser discards a Secure cookie sent over plain HTTP, which
   breaks every LAN install while protecting nothing there.
+- App tokens (`dmr_` prefix) authenticate the JSON API as well as WebDAV, via
+  `Authorization: Bearer`. Bearer requests skip CSRF; **cookie requests never
+  do**. The exemption is keyed on the header being present, not on the user or
+  the route, because CSRF exists to defend ambient authority and a browser
+  never attaches an `Authorization` header by itself. Do not "unify" the two
+  branches of `requireSession`.
+- Until token scopes exist, `denyTokenAuth` closes `/api/me` (except `GET`) to
+  tokens, so a leaked device credential cannot mint tokens, revoke the others,
+  or disable 2FA. Replace it with a scope check; do not extend the hand-written
+  list.
 - Public share tokens: 128-bit from `crypto/rand`, compared with
   `subtle.ConstantTimeCompare`. Never a sequential ID or a hash of the path.
 - Decode image dimensions with `image.DecodeConfig` and reject oversized images

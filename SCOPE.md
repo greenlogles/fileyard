@@ -491,7 +491,8 @@ Also fixed along the way: session cookies were sent with `Secure`
 unconditionally, which a browser discards over plain HTTP -- every LAN install
 could sign in and then immediately could not.
 
-**Next, in order:** sync foundations → quotas → sync clients → SFTP.
+**Next, in order:** sync foundations → API documentation → quotas → sync
+clients → SFTP.
 
 Reordered once S3 landed. SFTP overlaps heavily with the WebDAV already built,
 and sync clients supersede both, so it moved behind the work those clients
@@ -499,12 +500,30 @@ need. Two of those are cheap now and painful later, because every write path
 added afterwards has to honour them:
 
 1. **Change journal** — built. `GET /api/spaces/{id}/changes?since=N`.
-2. **Stable file identity across renames** — not built. `files` is keyed on
+2. **App tokens on the JSON API** — built. `Authorization: Bearer dmr_...` is
+   accepted by `requireSession` alongside the session cookie. Until then the
+   journal existed but nothing that was not a browser could reach it: the API
+   was cookie-only and app tokens were honoured solely by WebDAV, which carries
+   no journal.
+
+   Bearer requests are exempt from CSRF, and the exemption is tied to the
+   *header*, not the user or the route — a cookie is ambient authority a browser
+   attaches to a cross-site request on its own, an `Authorization` header never
+   is. A request bearing only a cookie still takes the CSRF path.
+3. **Stable file identity across renames** — not built. `files` is keyed on
    `(space_id, path)` and the scanner upserts `ON CONFLICT (space_id, path)`,
    so a rename is a delete plus a create and a client re-downloads the file.
    This is the one remaining foundation.
-3. **Content hashes** — not built. The etag is size+mtime, fine for cache
+4. **Content hashes** — not built. The etag is size+mtime, fine for cache
    validation, not for deciding whether to upload.
+
+**Token scopes** are deliberately deferred, but their absence has a cost that
+had to be paid now: a token carries the user's entire authority, so a leaked
+sync credential could mint replacements, revoke the real ones, and turn off 2FA
+— the loss of one device becoming the loss of the account. `denyTokenAuth`
+fences the whole of `/api/me` except `GET /api/me` (a client must be able to
+resolve its own identity) by hand. That fence is a placeholder: replace it with
+a scope check, do not extend it endpoint by endpoint.
 
 **Conflict resolution**, researched before deciding: Syncthing renames the
 loser to `.sync-conflict-<date>-<device>` automatically and propagates it,
@@ -529,6 +548,8 @@ the product.
 | Item | Notes |
 |---|---|
 | ~~**S3 storage backend**~~ | **Built.** Per-space choice, as predicted. `internal/s3` signs its own requests; `storage.S3` implements `Backend` and `SidecarStore`. No file history (bucket versioning instead) and no WebDAV; trash, thumbnails, search, shares and zip all work. |
+| **OpenAPI spec and a browsable API reference** | Now that a token authenticates the JSON API, third-party and self-written clients are the expected consumers, and the API is the product surface for them. Write the spec by hand under `api/openapi.yaml` rather than generating it from handler reflection — the generators for stdlib `net/http` are weak, and a hand-written spec doubles as the place the conflict protocol and the journal's cursor semantics are actually documented. Serve a Swagger-UI-style page from the binary with the assets vendored, not from a CDN: the static-binary and works-offline properties are not worth losing to a docs page. **The page must be protected.** A homelab install ends up on the internet, and an unauthenticated reference enumerates every endpoint plus the shape of every request — free reconnaissance. Serve it behind `requireSession` and gate it on a setting (default off, or default admin-only); the spec file itself gets the same treatment, since it is the more useful half. |
+| **Token scopes** | Deferred deliberately, tracked because `denyTokenAuth` is standing in for it. A sync client wants files-read/files-write and nothing else; the account endpoints are hand-fenced until a scope column exists on `app_tokens` and the fence becomes a check. |
 | **User quotas** | Needs a running total per user, which the index can supply, plus enforcement at the upload and WebDAV write paths. Versions and trash have to count against it or the number lies. |
 | **`.deb` package** | `make release` already cross-compiles the binaries; this is packaging, a systemd unit, and a postinst that creates the service user. |
 | **`examples/` deployment recipes** | A folder of take-and-run compose files, one per setup: SQLite (the default), Postgres, and S3 with Garage as the object store. Everything configurable through variables with working defaults, so someone can evaluate the thing without first learning how to configure it. The Garage one doubles as a self-contained way to try an S3 space with no cloud account. Keep them separate from the two compose files at the root, which have jobs already: `docker-compose.yaml` pulls the published image for operators, `docker-compose.test.yaml` builds from the checkout for development. |
