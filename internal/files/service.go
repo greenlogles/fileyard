@@ -293,11 +293,16 @@ func (s *Service) Write(ctx context.Context, spaceID, filePath string, r io.Read
 
 	if expectedETag != "" {
 		fi, err := backend.Stat(ctx, clean)
+		exists := err == nil
 		if err != nil && !errors.Is(err, storage.ErrNotFound) {
 			return nil, mapStorageErr(err)
 		}
-		if err == nil && makeETag(fi) != expectedETag {
-			return nil, fmt.Errorf("%w: %q", ErrConflict, clean)
+		// A file that has since been deleted is a conflict too, not a free
+		// create: the client based its edit on a version someone has removed,
+		// and silently recreating it would undo their delete without telling
+		// anyone. The refusal carries a nil Current to say exactly that.
+		if !exists || makeETag(fi) != expectedETag {
+			return nil, s.newConflict(ctx, spaceID, clean, fi, exists)
 		}
 	}
 
@@ -312,6 +317,12 @@ func (s *Service) Write(ctx context.Context, spaceID, filePath string, r io.Read
 		// +1 so exceeding the limit is detectable rather than silently truncated.
 		src = io.LimitReader(r, s.maxUpload+1)
 	}
+	// The bytes are passing through anyway, so hashing them costs a memcpy
+	// against a disk write. Doing it here is what keeps hashing off the scanning
+	// path, where it would be unaffordable.
+	hasher := index.NewHasher()
+	src = io.TeeReader(src, hasher)
+
 	n, err := io.Copy(w, src)
 	if err != nil {
 		w.Abort()
@@ -325,7 +336,18 @@ func (s *Service) Write(ctx context.Context, spaceID, filePath string, r io.Read
 		return nil, err
 	}
 
-	return s.reindex(ctx, spaceID, clean)
+	e, err := s.reindex(ctx, spaceID, clean)
+	if err != nil {
+		return nil, err
+	}
+	// Cache against the etag as indexed, not one computed from what we think we
+	// wrote: if the file changed again in between, SetHash matches nothing and
+	// the hash is simply left uncached, which is correct.
+	if err := s.idx.SetHash(ctx, spaceID, clean, index.FormatHash(hasher), e.ETag); err != nil {
+		// A missing cache entry costs a later read, never correctness.
+		s.log.Warn("could not cache the content hash", "space", spaceID, "path", clean, "error", err)
+	}
+	return e, nil
 }
 
 func (s *Service) Mkdir(ctx context.Context, spaceID, dirPath string) (*Entry, error) {
@@ -533,4 +555,26 @@ func mapStorageErr(err error) error {
 	default:
 		return err
 	}
+}
+
+// Hash returns a file's content hash, computing it if it is not already cached.
+//
+// A sync client uses this to decide whether it needs to transfer anything at
+// all: size and mtime differ between two copies of identical content, so the
+// etag would have it upload files that are already on the server.
+func (s *Service) Hash(ctx context.Context, spaceID, filePath string) (string, error) {
+	return s.idx.Hash(ctx, spaceID, filePath, func(ctx context.Context, spaceID, p string) (io.ReadCloser, error) {
+		rc, _, err := s.Open(ctx, spaceID, p, 0, -1)
+		return rc, err
+	})
+}
+
+// Hashes returns the hashes already known for a set of paths, computing none.
+//
+// Deliberately cache-only. A client leads with this to find out what it can
+// settle for free, then asks for the gaps one at a time for the files it
+// actually intends to transfer. Computing here would let one cheap-looking
+// request read every byte in the space.
+func (s *Service) Hashes(ctx context.Context, spaceID string, paths []string) (map[string]string, error) {
+	return s.idx.HashesFor(ctx, spaceID, paths)
 }

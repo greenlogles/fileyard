@@ -2,6 +2,8 @@ package httpapi
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"io"
 	"log/slog"
@@ -208,5 +210,119 @@ func TestATokenCannotManageTheAccount(t *testing.T) {
 		if w.Code != http.StatusForbidden {
 			t.Errorf("%s %s with a token = %d, want 403", c.method, c.path, w.Code)
 		}
+	}
+}
+
+// The conflict response is the sync client's decision point, so what it carries
+// is part of the protocol, not an error message.
+func TestConflictResponseCarriesTheServerState(t *testing.T) {
+	f := newAPIFixture(t)
+
+	w := f.do(t, http.MethodPut, "/api/spaces/"+f.spaceID+"/file?path=doc.txt",
+		f.token, strings.NewReader("original"))
+	if w.Code != http.StatusCreated {
+		t.Fatalf("initial write = %d", w.Code)
+	}
+	var first map[string]any
+	json.Unmarshal(w.Body.Bytes(), &first)
+	staleETag, _ := first["etag"].(string)
+	if staleETag == "" {
+		t.Fatal("the write returned no etag")
+	}
+
+	// Someone else writes.
+	f.do(t, http.MethodPut, "/api/spaces/"+f.spaceID+"/file?path=doc.txt",
+		f.token, strings.NewReader("a different version entirely"))
+
+	r := httptest.NewRequest(http.MethodPut,
+		"/api/spaces/"+f.spaceID+"/file?path=doc.txt", strings.NewReader("mine"))
+	r.Header.Set("Authorization", "Bearer "+f.token)
+	r.Header.Set("If-Match", staleETag)
+	w = httptest.NewRecorder()
+	f.h.ServeHTTP(w, r)
+
+	if w.Code != http.StatusPreconditionFailed {
+		t.Fatalf("a stale write = %d, want 412; body %s", w.Code, w.Body.String())
+	}
+	var body map[string]any
+	if err := json.Unmarshal(w.Body.Bytes(), &body); err != nil {
+		t.Fatal(err)
+	}
+	current, ok := body["current"].(map[string]any)
+	if !ok {
+		t.Fatalf("the 412 does not say what the server holds: %s", w.Body.String())
+	}
+	if current["etag"] == staleETag {
+		t.Error("the 412 reports the client's stale etag as current")
+	}
+	if body["currentHash"] == nil {
+		t.Errorf("the 412 carries no content hash, so a client cannot tell an "+
+			"identical-content conflict from a real one: %s", w.Body.String())
+	}
+}
+
+// Forking is opt-in. A client that has not been told about a conflict must
+// never produce a second copy of a file by accident.
+func TestForkIsOptInAndKeepsBoth(t *testing.T) {
+	f := newAPIFixture(t)
+	f.do(t, http.MethodPut, "/api/spaces/"+f.spaceID+"/file?path=notes.txt",
+		f.token, strings.NewReader("server version"))
+
+	w := f.do(t, http.MethodPut,
+		"/api/spaces/"+f.spaceID+"/file?path=notes.txt&onConflict=fork&device=laptop",
+		f.token, strings.NewReader("my version"))
+	if w.Code != http.StatusCreated {
+		t.Fatalf("fork = %d, body %s", w.Code, w.Body.String())
+	}
+	var forked map[string]any
+	json.Unmarshal(w.Body.Bytes(), &forked)
+	p, _ := forked["path"].(string)
+	if p == "notes.txt" {
+		t.Fatal("the fork overwrote the original")
+	}
+	if !strings.Contains(p, "conflicted copy") || !strings.Contains(p, "laptop") {
+		t.Errorf("forked path = %q", p)
+	}
+
+	// The original is untouched.
+	w = f.do(t, http.MethodGet, "/api/spaces/"+f.spaceID+"/file?path=notes.txt", f.token, nil)
+	if got := w.Body.String(); got != "server version" {
+		t.Errorf("the original reads %q", got)
+	}
+}
+
+func TestHashEndpoints(t *testing.T) {
+	f := newAPIFixture(t)
+	f.do(t, http.MethodPut, "/api/spaces/"+f.spaceID+"/file?path=a.txt",
+		f.token, strings.NewReader("hello world"))
+
+	w := f.do(t, http.MethodGet, "/api/spaces/"+f.spaceID+"/hash?path=a.txt", f.token, nil)
+	if w.Code != http.StatusOK {
+		t.Fatalf("hash = %d, body %s", w.Code, w.Body.String())
+	}
+	var one map[string]any
+	json.Unmarshal(w.Body.Bytes(), &one)
+	sum := sha256.Sum256([]byte("hello world"))
+	if one["hash"] != hex.EncodeToString(sum[:]) {
+		t.Errorf("hash = %v", one["hash"])
+	}
+	if one["algorithm"] != "sha256" {
+		t.Errorf("algorithm = %v; a client cannot compute a hash it cannot name", one["algorithm"])
+	}
+
+	w = f.do(t, http.MethodPost, "/api/spaces/"+f.spaceID+"/hashes", f.token,
+		strings.NewReader(`{"paths":["a.txt","nope.txt"]}`))
+	if w.Code != http.StatusOK {
+		t.Fatalf("batch = %d, body %s", w.Code, w.Body.String())
+	}
+	var batch struct {
+		Hashes map[string]string `json:"hashes"`
+	}
+	json.Unmarshal(w.Body.Bytes(), &batch)
+	if batch.Hashes["a.txt"] != hex.EncodeToString(sum[:]) {
+		t.Errorf("batch hash = %q", batch.Hashes["a.txt"])
+	}
+	if _, ok := batch.Hashes["nope.txt"]; ok {
+		t.Error("a path that does not exist was given a hash")
 	}
 }

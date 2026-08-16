@@ -529,8 +529,23 @@ added afterwards has to honour them:
    journalled a create even when the row already existed, so a file changed
    identity on every interactive write — the journal would have been reporting
    nonsense to a client from the day it shipped.
-4. **Content hashes** — not built. The etag is size+mtime, fine for cache
-   validation, not for deciding whether to upload. This is now the last one.
+4. **Content hashes** — built. SHA-256, stdlib, cached on `files` against the
+   etag they were taken from, so an out-of-band write invalidates them with
+   nothing to remember to clear.
+
+   Never computed while scanning — that is what the etag is for, and hashing a
+   whole tree on every pass is the thing the etag exists to avoid. They are
+   filled in when the bytes are already moving (an interactive write hashes with
+   a `TeeReader`, for the cost of a memcpy against a disk write) and otherwise on
+   request. `POST /api/spaces/{id}/hashes` is deliberately cache-only, so one
+   cheap-looking request cannot read every byte in the space;
+   `GET /api/spaces/{id}/hash` computes, one file at a time, for the files a
+   client is actually about to transfer.
+
+   Not built: a background backfill for files that arrived over rsync and have
+   never been hashed. A client can force one file at a time, which is enough to
+   sync correctly, but a first sync of a large out-of-band library pays a read
+   per file. See the backlog.
 
 **Token scopes** are deliberately deferred, but their absence has a cost that
 had to be paid now: a token carries the user's entire authority, so a leaked
@@ -548,12 +563,31 @@ conflicted copy so everyone sees it. The failure mode of the automatic
 approaches is silence — conflicts pile up unnoticed, and Syncthing can even
 produce conflicts on conflicts.
 
-The chosen model is server-authoritative and explicit: a client pushes with the
-version it based its edit on, and the server refuses the write if the file has
-moved on. Resolution is then a deliberate client-side step, not something the
-server guesses. `files.ErrConflict` ("the file changed since it was read")
-already exists for exactly this. Versioning and
-OIDC are built.
+The chosen model is server-authoritative and explicit, and it is now built. A
+client writes with `If-Match: <etag>`, and a write that would clobber someone
+else's change is refused with 412. Resolution is a deliberate second call, never
+something the server guesses.
+
+Two details make that workable rather than merely strict:
+
+- **The refusal carries the server's state** — etag, size, mtime, and the
+  content hash when it is cached. A client decides in one round trip, and can
+  discover that the "conflict" is two copies of identical content, which is the
+  common case after a restore or a copy between machines and needs no resolution
+  at all.
+- **`?onConflict=fork`** writes the client's version beside the server's under a
+  name the *server* chooses and reserves. A client picking its own name races
+  every other client doing the same. The name is readable — `notes (conflicted
+  copy from laptop 2026-08-16).txt` — because a user meets it in an ordinary
+  folder listing with no other explanation. Repeated forks on the same day are
+  numbered rather than overwritten, since overwriting one would destroy exactly
+  what the mechanism exists to preserve.
+
+A deleted file is a conflict too, not a free create: recreating it would undo
+someone's delete and tell nobody. The 412 says `"deleted": true` for that case.
+
+What the server never does is merge, pick a winner, or resolve silently.
+Versioning and OIDC are built.
 
 ### Backlog
 
@@ -564,6 +598,7 @@ the product.
 |---|---|
 | ~~**S3 storage backend**~~ | **Built.** Per-space choice, as predicted. `internal/s3` signs its own requests; `storage.S3` implements `Backend` and `SidecarStore`. No file history (bucket versioning instead) and no WebDAV; trash, thumbnails, search, shares and zip all work. |
 | **OpenAPI spec and a browsable API reference** | Now that a token authenticates the JSON API, third-party and self-written clients are the expected consumers, and the API is the product surface for them. Write the spec by hand under `api/openapi.yaml` rather than generating it from handler reflection — the generators for stdlib `net/http` are weak, and a hand-written spec doubles as the place the conflict protocol and the journal's cursor semantics are actually documented. Serve a Swagger-UI-style page from the binary with the assets vendored, not from a CDN: the static-binary and works-offline properties are not worth losing to a docs page. **The page must be protected.** A homelab install ends up on the internet, and an unauthenticated reference enumerates every endpoint plus the shape of every request — free reconnaissance. Serve it behind `requireSession` and gate it on a setting (default off, or default admin-only); the spec file itself gets the same treatment, since it is the more useful half. |
+| **Background hash backfill** | Files that arrived over rsync are indexed but never hashed, so a client's first sync of a large out-of-band library pays a full read per file, one request at a time. A bounded background worker filling the gaps would fix that. It must stay off the scanning path and be rate-limited — the reason the etag is size+mtime is that touching every byte on a schedule is what makes a large tree unusable. |
 | **Token scopes** | Deferred deliberately, tracked because `denyTokenAuth` is standing in for it. A sync client wants files-read/files-write and nothing else; the account endpoints are hand-fenced until a scope column exists on `app_tokens` and the fence becomes a check. |
 | **User quotas** | Needs a running total per user, which the index can supply, plus enforcement at the upload and WebDAV write paths. Versions and trash have to count against it or the number lies. |
 | **`.deb` package** | `make release` already cross-compiles the binaries; this is packaging, a systemd unit, and a postinst that creates the service user. |

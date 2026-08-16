@@ -159,6 +159,8 @@ func (s *Server) Handler() http.Handler {
 	authed.HandleFunc("DELETE /api/spaces/{id}/file", s.handleDelete)
 	authed.HandleFunc("POST /api/spaces/{id}/zip", s.handleZip)
 	authed.HandleFunc("GET /api/spaces/{id}/thumb", s.handleThumb)
+	authed.HandleFunc("GET /api/spaces/{id}/hash", s.handleHash)
+	authed.HandleFunc("POST /api/spaces/{id}/hashes", s.handleHashes)
 
 	authed.HandleFunc("GET /api/spaces/{id}/versions", s.handleListVersions)
 	authed.HandleFunc("GET /api/spaces/{id}/versions/{versionId}", s.handleDownloadVersion)
@@ -574,6 +576,29 @@ func (s *Server) writeServiceErr(w http.ResponseWriter, r *http.Request, err err
 	case errors.Is(err, files.ErrExists):
 		writeErr(w, http.StatusConflict, "something already exists at that path")
 	case errors.Is(err, files.ErrConflict):
+		// A conflict carries the server's current state, so a client can decide
+		// what to do without a second round trip -- including discovering that
+		// the two versions are byte-identical and there is nothing to resolve.
+		var c *files.Conflict
+		if errors.As(err, &c) {
+			body := map[string]any{
+				"error": "the file changed since you loaded it",
+				"path":  c.Path,
+			}
+			if c.Current != nil {
+				body["current"] = c.Current
+				if c.Hash != "" {
+					body["currentHash"] = c.Hash
+					body["hashAlgorithm"] = index.HashAlgorithm
+				}
+			} else {
+				// Deleted rather than modified. A client must not read this as
+				// permission to recreate the file.
+				body["deleted"] = true
+			}
+			writeJSON(w, http.StatusPreconditionFailed, body)
+			return
+		}
 		writeErr(w, http.StatusPreconditionFailed, "the file changed since you loaded it")
 	case errors.Is(err, files.ErrOffsetMismatch):
 		writeErr(w, http.StatusConflict, err.Error())

@@ -155,12 +155,86 @@ func (s *Server) handleUpload(w http.ResponseWriter, r *http.Request) {
 	// into a detected conflict.
 	expected := strings.Trim(r.Header.Get("If-Match"), `"`)
 
+	// onConflict=fork is the deliberate resolution step: the client has already
+	// been refused once, has seen what the server holds, and is saying "keep
+	// both". It is never the default -- a client that has not been told there is
+	// a conflict must not silently produce a second copy of the file.
+	if r.URL.Query().Get("onConflict") == "fork" {
+		entry, err := s.files.Fork(r.Context(), spaceID, filePath, r.Body,
+			r.URL.Query().Get("device"))
+		if err != nil {
+			s.writeServiceErr(w, r, err)
+			return
+		}
+		writeJSON(w, http.StatusCreated, entry)
+		return
+	}
+
 	entry, err := s.files.Write(r.Context(), spaceID, filePath, r.Body, expected)
 	if err != nil {
 		s.writeServiceErr(w, r, err)
 		return
 	}
 	writeJSON(w, http.StatusCreated, entry)
+}
+
+// handleHashes returns the content hashes already known for a set of paths.
+//
+// Cache-only, and a POST because the path list can be long. A sync client leads
+// with this to find what it can settle for free, then asks GET .../hash for the
+// gaps among files it actually intends to transfer -- that one computes, and so
+// is one file at a time by design.
+func (s *Server) handleHashes(w http.ResponseWriter, r *http.Request) {
+	spaceID := r.PathValue("id")
+	if _, err := s.spaces.Require(r.Context(), userFrom(r.Context()).ID, spaceID, "", space.RoleViewer); err != nil {
+		s.writeServiceErr(w, r, err)
+		return
+	}
+	var req struct {
+		Paths []string `json:"paths"`
+	}
+	if err := decodeJSON(r, &req); err != nil {
+		writeErr(w, http.StatusBadRequest, "invalid request body")
+		return
+	}
+	const maxPaths = 5000
+	if len(req.Paths) > maxPaths {
+		writeErr(w, http.StatusBadRequest, "too many paths in one request")
+		return
+	}
+
+	hashes, err := s.files.Hashes(r.Context(), spaceID, req.Paths)
+	if err != nil {
+		s.writeServiceErr(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"algorithm": index.HashAlgorithm,
+		"hashes":    hashes,
+	})
+}
+
+// handleHash returns one file's content hash, computing it if it is not cached.
+//
+// Separate from the batch above because this one may read the whole file. A
+// client asks for it when it is about to transfer that file and needs to know
+// whether it really has to.
+func (s *Server) handleHash(w http.ResponseWriter, r *http.Request) {
+	spaceID, filePath, err := s.authorize(r, space.RoleViewer)
+	if err != nil {
+		s.writeServiceErr(w, r, err)
+		return
+	}
+	sum, err := s.files.Hash(r.Context(), spaceID, filePath)
+	if err != nil {
+		s.writeServiceErr(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"path":      filePath,
+		"algorithm": index.HashAlgorithm,
+		"hash":      sum,
+	})
 }
 
 func (s *Server) handleMkdir(w http.ResponseWriter, r *http.Request) {

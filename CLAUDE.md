@@ -244,6 +244,35 @@ stored `id` rather than minting one, and must journal nothing when the etag is
 unchanged — otherwise re-indexing after a move reports a create for every file
 that only moved, and a client re-downloads the tree it just moved.
 
+## Hashes are never computed on the scanning path
+
+The etag is size+mtime and stays that way: a scan touches every file, and
+hashing there is what makes a large tree unscannable. `content_hash` is SHA-256,
+cached on `files` against `hash_etag` — the etag it was taken from — so an
+out-of-band write invalidates it automatically and there is nothing to remember
+to clear. Never serve a hash when `hash_etag != etag`.
+
+Hashes are filled in where the bytes are already moving: `files.Service.Write`
+tees into a hasher for the cost of a memcpy. Everything else is on demand.
+`HashesFor` (the batch, `POST .../hashes`) is **cache-only on purpose** — making
+it compute would let one small request read every byte in the space. `Hash`
+(`GET .../hash`) computes, one file per request.
+
+## Conflicts are refused, described, and never resolved by the server
+
+A write with `If-Match` that no longer matches returns 412 carrying the server's
+current entry and its content hash, so a client decides in one round trip and
+can spot the identical-content case that needs no resolution. A file deleted
+underneath the client is also a conflict (`"deleted": true`), not a free create
+— recreating it would undo someone's delete silently.
+
+`?onConflict=fork` is the only resolution the server offers: write the client's
+copy beside the server's under a name the server chooses and reserves, because
+two clients picking their own would collide. Repeated forks are numbered, never
+overwritten. Do not add merging, last-writer-wins, or automatic forking — the
+failure mode of the automatic approaches (Syncthing, Nextcloud) is silence, and
+that is what this design rejects.
+
 ## The watcher is not the correctness mechanism
 
 `internal/index/watch.go` exists for latency only. The periodic rescan
