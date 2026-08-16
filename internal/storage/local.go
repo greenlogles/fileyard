@@ -49,6 +49,15 @@ func NewLocal(root string) (*Local, error) {
 
 func (l *Local) Root() string { return l.root }
 
+// Capabilities: the local backend publishes with rename(2), so the old file is
+// still intact and linkable at the instant the replacement is ready. That is
+// the whole requirement for keeping history, and it costs no data copy.
+func (l *Local) Capabilities() Caps { return CapVersioning }
+
+// Unsupported has nothing to report: this backend supports every capability
+// defined so far.
+func (l *Local) Unsupported(Caps) string { return "" }
+
 // resolve maps a virtual path to a real one, refusing anything that escapes the
 // root. CleanPath already makes lexical escape impossible, but a symlink placed
 // inside the tree — by rsync, by SMB, or by a user with shell access — can still

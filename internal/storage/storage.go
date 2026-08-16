@@ -6,6 +6,12 @@
 // of every object beneath it, and Create atomicity has to be emulated with
 // multipart uploads. A mirrored key layout is fine for reads and single-file
 // writes; folder moves on large trees will be slow.
+//
+// Not every backend can do everything, and the difference is declared through
+// Caps rather than discovered when a feature silently does nothing. File
+// history is the first such case: an S3 backend will report no CapVersioning
+// and point the operator at bucket versioning, which does the same job in the
+// place that can actually do it well.
 package storage
 
 import (
@@ -25,6 +31,43 @@ var (
 	ErrEscape   = errors.New("path resolves outside the space root")
 	ErrTooLarge = errors.New("exceeds the configured size limit")
 )
+
+// Caps is the set of optional behaviours a backend supports.
+//
+// A missing capability is not a slow path to be attempted and recovered from --
+// it does not work at all. Callers check first, and the UI renders the
+// corresponding setting read-only rather than accepting a choice it will then
+// quietly ignore.
+type Caps uint32
+
+const (
+	// CapVersioning means the backend can expose a file's previous contents in
+	// the moment before they are replaced -- the PrePublisher hook below.
+	//
+	// This is a property of the storage, not a policy. The local backend
+	// publishes with rename(2), which leaves the old inode intact and linkable
+	// for exactly that moment. An object store publishes by overwriting a key,
+	// so the moment does not exist and there is nothing to hook.
+	CapVersioning Caps = 1 << iota
+)
+
+// Has reports whether every capability in want is present.
+func (c Caps) Has(want Caps) bool { return c&want == want }
+
+// ObjectStoreVersioningNote is what an object-store backend reports from
+// Unsupported(CapVersioning).
+//
+// It lives here, beside the capability, because the advice does not vary by
+// vendor: the store already keeps old versions of an overwritten key, and does
+// it better than this application could from the outside. The right answer is
+// to turn that on, not to emulate it -- so the text names the setting rather
+// than only stating the refusal.
+const ObjectStoreVersioningNote = "File history is not kept by Dormer for object storage, " +
+	"because there is no moment between writing a new object and replacing the old one to " +
+	"capture it in. The store does this natively and better: enable versioning on the bucket " +
+	"(S3: Properties → Bucket Versioning → Enable; MinIO: mc version enable " +
+	"<alias>/<bucket>), and add a lifecycle rule expiring noncurrent versions so they do not " +
+	"grow without bound."
 
 // FileInfo describes one entry. Path is the virtual, slash-separated path
 // relative to the space root.
@@ -72,6 +115,15 @@ type Backend interface {
 	// Walk visits every entry beneath root in lexical order, skipping the
 	// sidecar directory.
 	Walk(ctx context.Context, root string, fn func(FileInfo) error) error
+
+	// Capabilities reports the optional behaviours this backend supports.
+	Capabilities() Caps
+
+	// Unsupported explains, for a capability this backend lacks, why it is
+	// missing and what the operator can do instead. The text is shown to an
+	// admin, so it names the alternative rather than only stating the refusal.
+	// It returns "" for a capability the backend has.
+	Unsupported(c Caps) string
 }
 
 // AtomicWriter stages a write and publishes it only on Close. Callers that abort

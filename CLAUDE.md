@@ -235,6 +235,17 @@ history copy failed trades the file they have for the one they used to have.
 Versions live under `.yf/`, so listings, search, zip and WebDAV exclude them
 through the existing `vfs.IsHidden` check rather than any new filtering.
 
+Because it rides on that invariant, versioning is a **storage capability, not a
+policy**. `Backend.Capabilities()` declares it and `Backend.Unsupported()`
+explains its absence; the local backend has it because `rename(2)` leaves the
+old inode linkable, and an object store will not, because overwriting a key
+leaves no such moment. Resolve it through `space.VersioningSupported` — never by
+type-asserting a backend — and remember that support outranks preference:
+`Versioning()` returns false when the storage cannot do it, whatever the admin
+or the server default says. Do not "fix" that by making the toggle writable
+again; a setting that saves and then does nothing is the exact failure the
+pinned-configuration rule above exists to prevent.
+
 ## The container is never root
 
 `docker-entrypoint.sh` runs as `dormer` (uid 1000) by default. `PUID`/`PGID` are

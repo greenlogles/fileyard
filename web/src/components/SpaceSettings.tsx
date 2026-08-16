@@ -247,6 +247,21 @@ function VersioningToggle({ spaceId }: { spaceId: string }) {
     }
   }
 
+  // Storage that cannot keep history at all is a different situation from
+  // history being switched off, and gets different wording: there is nothing
+  // here for the admin to toggle, only somewhere else to go.
+  if (!state.supported) {
+    return (
+      <div style={{ marginBottom: 16 }}>
+        <h3 style={{ fontSize: 13.5, margin: "0 0 8px" }}>File history</h3>
+        <div className="banner warn" style={{ margin: 0, display: "block" }}>
+          <strong>Not available for this space&rsquo;s storage.</strong>
+          <p style={{ margin: "6px 0 0" }}>{state.unsupportedReason}</p>
+        </div>
+      </div>
+    );
+  }
+
   return (
     <div style={{ marginBottom: 16 }}>
       <h3 style={{ fontSize: 13.5, margin: "0 0 8px" }}>File history</h3>

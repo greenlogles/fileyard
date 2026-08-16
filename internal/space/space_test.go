@@ -368,3 +368,32 @@ func TestListGrantsForUserExcludesMemberships(t *testing.T) {
 		t.Errorf("a full member still sees %d redundant grants", len(grants))
 	}
 }
+
+func TestVersioningSupportedOnLocalStorage(t *testing.T) {
+	f := newFixture(t)
+	ok, reason := f.svc.VersioningSupported(context.Background(), f.space.ID)
+	if !ok {
+		t.Fatalf("local storage must support history, got refusal: %s", reason)
+	}
+	if reason != "" {
+		t.Errorf("a supported capability carries no reason, got %q", reason)
+	}
+}
+
+// A space whose storage cannot be opened must not report history as available:
+// the preference would read back as "on" while nothing was ever captured.
+func TestVersioningSupportedFailsClosed(t *testing.T) {
+	f := newFixture(t)
+	ctx := context.Background()
+
+	ok, reason := f.svc.VersioningSupported(ctx, "no-such-space")
+	if ok {
+		t.Fatal("history was reported available for a space with no storage")
+	}
+	if reason == "" {
+		t.Error("the refusal must explain itself")
+	}
+	if f.svc.Versioning(ctx, "no-such-space", true) {
+		t.Error("the server default overrode a backend that cannot keep history")
+	}
+}

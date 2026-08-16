@@ -345,6 +345,10 @@ export const api = {
     request<{
       override: boolean | null; serverDefault: boolean; effective: boolean;
       keep: number; retention: string;
+      // supported is about the storage, not the setting: false means this
+      // space's backend cannot keep history at all, and unsupportedReason says
+      // what to do instead.
+      supported: boolean; unsupportedReason: string;
     }>("GET", `/api/spaces/${spaceId}/versioning`),
   setSpaceVersioning: (spaceId: string, override: boolean | null) =>
     request<{ override: boolean | null; effective: boolean }>(

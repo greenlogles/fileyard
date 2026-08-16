@@ -309,6 +309,40 @@ multipart uploads. A mirrored key layout on S3 works fine for reads and single-f
 writes; folder moves on large trees will be slow. If that becomes the main use case,
 the content-addressed layout is the right answer and it's a rewrite of this layer only.
 
+### Capabilities, and why file history is not one of them on S3
+
+Not every backend can do everything, so `Backend` declares what it supports through
+`Caps` rather than letting a feature quietly do nothing:
+
+```go
+Capabilities() Caps        // CapVersioning today
+Unsupported(c Caps) string // why it is missing, and what to do instead
+```
+
+Versioning is the first case, and it is a property of the storage rather than a
+policy. The local backend publishes with `rename(2)`, which leaves the old inode
+intact and linkable in the instant the replacement is ready — that moment is the
+entire requirement, and `link(2)` makes the copy free. An object store publishes by
+overwriting a key. There is no such moment, so there is nothing to hook, and
+emulating one would mean reading the old object back and rewriting it: a full copy
+over the network on every single overwrite.
+
+S3 already solves this natively and better, so the backend declares no
+`CapVersioning` and `Unsupported` returns `storage.ObjectStoreVersioningNote`,
+which tells the admin to enable bucket versioning and add a lifecycle rule
+expiring noncurrent versions. `space.VersioningSupported` resolves this once;
+`Versioning()` folds it in, so the toggle in space settings renders as an
+explanation instead of a control, the API refuses a `PUT` that would store a
+preference nothing acts on, and the history modal explains itself rather than
+showing an empty list. This is the same rule as pinned configuration in §runtime
+settings: a setting that appears to save and then does nothing is worse than a
+setting that is visibly unavailable.
+
+Note that rename is *not* versioning-specific — trash, moves, uploads, thumbnails
+and WebDAV all finish with it, so an S3 backend has to emulate it regardless.
+Dropping history buys nothing there; it is dropped because the capture point
+genuinely does not exist.
+
 ---
 
 ## 7. Milestones
@@ -467,7 +501,7 @@ the product.
 
 | Item | Notes |
 |---|---|
-| **S3 storage backend** | `storage.Backend` was designed for this, but the mirrored-tree promise does not survive it: an S3 space is not browsable with `ls`. Likely a per-space backend choice rather than a global one, so a local space keeps the guarantee. Also loses `rename(2)` atomicity, which several invariants lean on. |
+| **S3 storage backend** | `storage.Backend` was designed for this, but the mirrored-tree promise does not survive it: an S3 space is not browsable with `ls`. Likely a per-space backend choice rather than a global one, so a local space keeps the guarantee. Also loses `rename(2)` atomicity, which several invariants lean on. **File history is settled: it declares no `CapVersioning` and points the admin at bucket versioning** (see below). |
 | **User quotas** | Needs a running total per user, which the index can supply, plus enforcement at the upload and WebDAV write paths. Versions and trash have to count against it or the number lies. |
 | **`.deb` package** | `make release` already cross-compiles the binaries; this is packaging, a systemd unit, and a postinst that creates the service user. |
 | **ARM builds** | Already done — CI publishes `linux/arm64`, and `make release` covers arm64 for Linux and macOS. Nothing outstanding unless 32-bit armv7 is wanted. |

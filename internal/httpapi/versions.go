@@ -45,14 +45,19 @@ func (s *Server) handleListVersions(w http.ResponseWriter, r *http.Request) {
 		})
 	}
 
+	// Said plainly rather than left for someone to discover: a file changed by
+	// rsync or SMB has no version, because the old bytes were gone before this
+	// server heard about it.
+	note := "Versions are kept when a file is replaced through Dormer. " +
+		"Changes made directly on disk cannot be versioned."
+	if supported, reason := s.spaces.VersioningSupported(r.Context(), spaceID); !supported {
+		note = reason
+	}
+
 	writeJSON(w, http.StatusOK, map[string]any{
 		"versions": out,
 		"enabled":  s.versionsEnabled(r, spaceID),
-		// Said plainly rather than left for someone to discover: a file changed
-		// by rsync or SMB has no version, because the old bytes were gone
-		// before this server heard about it.
-		"note": "Versions are kept when a file is replaced through Dormer. " +
-			"Changes made directly on disk cannot be versioned.",
+		"note":     note,
 	})
 }
 
@@ -165,12 +170,18 @@ func (s *Server) handleGetSpaceVersioning(w http.ResponseWriter, r *http.Request
 		s.writeServiceErr(w, r, err)
 		return
 	}
+	supported, reason := s.spaces.VersioningSupported(r.Context(), spaceID)
 	writeJSON(w, http.StatusOK, map[string]any{
 		"override":      pref,
 		"serverDefault": s.cfg.Versioning,
 		"effective":     s.spaces.Versioning(r.Context(), spaceID, s.cfg.Versioning),
 		"keep":          s.cfg.VersionKeep,
 		"retention":     s.cfg.VersionRetention.String(),
+		// Reported separately from "effective" so the UI can tell "switched
+		// off" apart from "this storage cannot do it", which need different
+		// wording and different controls.
+		"supported":         supported,
+		"unsupportedReason": reason,
 	})
 }
 
@@ -187,6 +198,13 @@ func (s *Server) handleSetSpaceVersioning(w http.ResponseWriter, r *http.Request
 	}
 	if err := decodeJSON(r, &req); err != nil {
 		writeErr(w, http.StatusBadRequest, "invalid request body")
+		return
+	}
+	// The UI renders this control read-only when the storage cannot keep
+	// history; the API agrees rather than storing a preference that would read
+	// back as "on" while nothing is ever captured.
+	if supported, reason := s.spaces.VersioningSupported(r.Context(), spaceID); !supported {
+		writeErr(w, http.StatusBadRequest, reason)
 		return
 	}
 	if err := s.spaces.SetVersioning(r.Context(), spaceID, req.Override); err != nil {

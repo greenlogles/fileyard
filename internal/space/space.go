@@ -670,6 +670,13 @@ func boolInt(b bool) int {
 // server, which is why this is not a plain boolean: an admin who changes the
 // default must move every space that never chose, and only NULL records that.
 func (s *Service) Versioning(ctx context.Context, spaceID string, serverDefault bool) bool {
+	// Storage support outranks any preference. Resolving it here rather than at
+	// each caller keeps the answer the UI shows and the answer the upload path
+	// acts on from drifting apart.
+	if ok, _ := s.VersioningSupported(ctx, spaceID); !ok {
+		return false
+	}
+
 	var pref sql.NullInt64
 	err := s.db.QueryRowContext(ctx,
 		`SELECT versioning FROM spaces WHERE id = ?`, spaceID).Scan(&pref)
@@ -677,6 +684,24 @@ func (s *Service) Versioning(ctx context.Context, spaceID string, serverDefault 
 		return serverDefault
 	}
 	return pref.Int64 == 1
+}
+
+// VersioningSupported reports whether this space's storage can keep history at
+// all, and when it cannot, what the operator should do instead.
+//
+// This is deliberately separate from the preference. A setting that appears to
+// save and then does nothing is the failure mode the pinned-configuration rule
+// in CLAUDE.md exists to prevent, and an unsupported backend is the same
+// problem arriving from the other direction.
+func (s *Service) VersioningSupported(ctx context.Context, spaceID string) (bool, string) {
+	b, err := s.Backend(ctx, spaceID)
+	if err != nil {
+		return false, "This space's storage could not be opened, so history cannot be kept."
+	}
+	if b.Capabilities().Has(storage.CapVersioning) {
+		return true, ""
+	}
+	return false, b.Unsupported(storage.CapVersioning)
 }
 
 // SetVersioning records a space's preference. A nil pref clears the override

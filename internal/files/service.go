@@ -69,6 +69,13 @@ func (s *Service) captureVersion(ctx context.Context, w storage.AtomicWriter, ba
 	if s.versions == nil || s.versioningFor == nil || !s.versioningFor(ctx, spaceID) {
 		return
 	}
+	// The backend's own declaration, checked before the writer's. A backend
+	// that cannot keep history says so here; PrePublisher below is only the
+	// mechanical half, and an absent hook must not be read as "unsupported"
+	// when the real reason is that this writer happens not to implement it.
+	if !backend.Capabilities().Has(storage.CapVersioning) {
+		return
+	}
 	pp, ok := w.(storage.PrePublisher)
 	if !ok {
 		return
