@@ -1,8 +1,14 @@
 # Build pipeline for Gitea Actions.
 #
-# Three jobs: the test suite, cross-compiled binaries, and the container image.
-# Tests gate both build jobs -- pushing a `latest` tag that fails its own suite
-# is worse than publishing nothing.
+# Five jobs. Three test the code -- against SQLite, against Postgres, and
+# against a real MinIO -- and two build it: cross-compiled binaries and the
+# container image.
+#
+# All three test jobs gate the image push, because publishing a `latest` that
+# fails its own suite is worse than publishing nothing. The binaries job is
+# deliberately not gated: it catches a different class of failure (a
+# platform-specific syscall, say) and should report as early as it can. It
+# publishes nothing but a build artifact.
 #
 # Requires two repository secrets for the image push:
 #   REGISTRY_USERNAME  a Gitea account with write access to the package registry
@@ -124,14 +130,30 @@ jobs:
           mkdir -p internal/webui/dist
           touch internal/webui/dist/index.html
 
+      # Addressed by container IP rather than a published port. If the runner
+      # executes this job inside a container, `-p 127.0.0.1:9000:9000` would
+      # publish on the *host* and be unreachable from here; the container IP is
+      # routable in both that case and the host-executor case, and needs no
+      # port to be free.
       - name: Start MinIO
         run: |
-          docker run -d --name dormer-minio -p 127.0.0.1:9000:9000 \
+          docker run -d --name dormer-minio \
             -e MINIO_ROOT_USER=dormertest \
             -e MINIO_ROOT_PASSWORD=dormertest123 \
             quay.io/minio/minio:latest server /data
+
+          ip=$(docker inspect -f \
+            '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}' dormer-minio)
+          if [ -z "$ip" ]; then
+            echo "could not determine the MinIO container address" >&2
+            docker logs dormer-minio >&2 || true
+            exit 1
+          fi
+          echo "minio at $ip:9000"
+          echo "DORMER_TEST_S3_ENDPOINT=http://$ip:9000" >>"$GITHUB_ENV"
+
           for i in $(seq 1 30); do
-            if curl -sf http://127.0.0.1:9000/minio/health/live >/dev/null; then
+            if curl -sf "http://$ip:9000/minio/health/live" >/dev/null; then
               echo "minio is accepting connections"
               exit 0
             fi
@@ -141,12 +163,31 @@ jobs:
           docker logs dormer-minio >&2 || true
           exit 1
 
+      # DORMER_TEST_S3_ENDPOINT comes from the step above via $GITHUB_ENV. If it
+      # were unset the S3 tests would skip silently and this job would pass
+      # having tested nothing, so it is checked rather than trusted.
       - name: Test against MinIO
         env:
-          DORMER_TEST_S3_ENDPOINT: http://127.0.0.1:9000
           DORMER_TEST_S3_KEY: dormertest
           DORMER_TEST_S3_SECRET: dormertest123
-        run: go test ./internal/s3/ ./internal/storage/ -count=1
+        run: |
+          # pipefail, because the go test below is piped into tee: without it
+          # the step takes tee's exit code and a failing suite reports success.
+          set -o pipefail
+
+          if [ -z "${DORMER_TEST_S3_ENDPOINT}" ]; then
+            echo "no S3 endpoint; these tests would skip and prove nothing" >&2
+            exit 1
+          fi
+          go test ./internal/s3/ ./internal/storage/ -count=1 -v 2>&1 | tee out.log
+          # A pass with the S3 cases skipped is not a pass. Nothing in these two
+          # packages should skip when an endpoint is configured, so any SKIP at
+          # all means the job proved less than it appears to.
+          if grep -q -- "--- SKIP" out.log; then
+            echo "tests skipped despite an endpoint being set:" >&2
+            grep -- "--- SKIP" out.log >&2
+            exit 1
+          fi
 
       - name: Stop MinIO
         if: always()
@@ -206,7 +247,11 @@ jobs:
           retention-days: 30
 
   image:
-    needs: [test]
+    # Gated on every test job, not just the SQLite one. A migration that works
+    # on SQLite and fails on Postgres, or a signing bug that only a real S3
+    # server catches, would otherwise still publish `latest` -- which is the
+    # exact thing this pipeline exists to prevent.
+    needs: [test, test-postgres, test-s3]
     runs-on: ubuntu-latest
     # Pull requests build the image to prove the Dockerfile still works, but
     # never push: a fork must not be able to publish to the registry.
