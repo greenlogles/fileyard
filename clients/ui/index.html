@@ -73,10 +73,41 @@
 
   <!-- Sign in -->
   <section id="signin" hidden>
-    <div class="panel">
+    <div class="panel" id="signin-password">
       <div class="field">
         <label for="server">Server address</label>
         <input id="server" placeholder="https://files.example.com" autocomplete="off" spellcheck="false">
+      </div>
+      <div class="field">
+        <label for="email">Email</label>
+        <input id="email" type="email" autocomplete="username" spellcheck="false">
+      </div>
+      <div class="field">
+        <label for="password">Password</label>
+        <input id="password" type="password" autocomplete="current-password">
+        <p class="hint">
+          Used once, to mint a device token, then forgotten &mdash; the same trade
+          the Android app makes. Revoke the token from Settings &rarr; Connect a
+          device any time without changing your password.
+        </p>
+      </div>
+      <button class="primary" id="signin-password-btn">Sign in</button>
+      <p class="hint"><a href="#" id="use-token-link">Use an app token instead</a></p>
+    </div>
+
+    <div class="panel" id="signin-2fa" hidden>
+      <div class="field">
+        <label for="code">Six-digit code</label>
+        <input id="code" inputmode="numeric" autocomplete="one-time-code">
+        <p class="hint" id="code-hint"></p>
+      </div>
+      <button class="primary" id="verify-2fa-btn">Verify</button>
+    </div>
+
+    <div class="panel" id="signin-token" hidden>
+      <div class="field">
+        <label for="token-server">Server address</label>
+        <input id="token-server" placeholder="https://files.example.com" autocomplete="off" spellcheck="false">
       </div>
       <div class="field">
         <label for="token">App token</label>
@@ -88,6 +119,7 @@
         </p>
       </div>
       <button class="primary" id="signin-btn">Connect</button>
+      <p class="hint"><a href="#" id="use-password-link">Sign in with email and password instead</a></p>
     </div>
   </section>
 
@@ -295,12 +327,70 @@ async function loadSpaces() {
   if (previous) sel.value = previous;
 }
 
+// Three panels share the sign-in section: password (the default), the 2FA
+// follow-up, and the token fallback. Exactly one is visible at a time.
+function showSigninPanel(name) {
+  $("signin-password").hidden = name !== "password";
+  $("signin-2fa").hidden = name !== "2fa";
+  $("signin-token").hidden = name !== "token";
+}
+
+$("use-token-link").onclick = (e) => { e.preventDefault(); showSigninPanel("token"); };
+$("use-password-link").onclick = (e) => { e.preventDefault(); showSigninPanel("password"); };
+
+$("signin-password-btn").onclick = async () => {
+  const btn = $("signin-password-btn");
+  btn.disabled = true;
+  btn.textContent = "Signing in\u2026";
+  try {
+    const res = await api("POST", "/api/signin/password", {
+      serverUrl: $("server").value,
+      email: $("email").value,
+      password: $("password").value,
+    });
+    $("password").value = "";
+    if (res && res.twoFactorRequired) {
+      $("code-hint").textContent = res.sentTo
+        ? `Enter the code sent to ${res.sentTo}.`
+        : "Enter the code from your authenticator app.";
+      showSigninPanel("2fa");
+      $("code").focus();
+      return;
+    }
+    show("ok", "Connected.");
+    await refresh();
+  } catch (e) {
+    show("err", e.message);
+  } finally {
+    btn.disabled = false;
+    btn.textContent = "Sign in";
+  }
+};
+
+$("verify-2fa-btn").onclick = async () => {
+  const btn = $("verify-2fa-btn");
+  btn.disabled = true;
+  btn.textContent = "Verifying\u2026";
+  try {
+    await api("POST", "/api/signin/2fa", { code: $("code").value });
+    $("code").value = "";
+    showSigninPanel("password");
+    show("ok", "Connected.");
+    await refresh();
+  } catch (e) {
+    show("err", e.message);
+  } finally {
+    btn.disabled = false;
+    btn.textContent = "Verify";
+  }
+};
+
 $("signin-btn").onclick = async () => {
   const btn = $("signin-btn");
   btn.disabled = true;
   btn.textContent = "Checking\u2026";
   try {
-    await api("POST", "/api/signin", { serverUrl: $("server").value, token: $("token").value });
+    await api("POST", "/api/signin", { serverUrl: $("token-server").value, token: $("token").value });
     $("token").value = "";
     show("ok", "Connected.");
     await refresh();
@@ -314,8 +404,11 @@ $("signin-btn").onclick = async () => {
 
 $("signout-btn").onclick = async () => {
   if (!confirm("Sign out?\n\nSyncing stops. Files already on this computer are left alone.")) return;
-  try { await api("POST", "/api/signout"); await refresh(); }
-  catch (e) { show("err", e.message); }
+  try {
+    await api("POST", "/api/signout");
+    showSigninPanel("password");
+    await refresh();
+  } catch (e) { show("err", e.message); }
 };
 
 $("add-btn").onclick = async () => {

@@ -77,6 +77,14 @@ type State interface {
 	// verify before storing: a credential saved without being checked produces
 	// a client that looks configured and silently never syncs.
 	SignIn(ctx context.Context, serverURL, token string) error
+	// SignInWithPassword exchanges an email and password for an app token and
+	// stores it, the same as SignIn -- the password itself is never kept. If the
+	// account has a second factor enrolled it returns a TwoFactorPrompt instead
+	// of storing anything, and the caller must follow up with VerifyTwoFactor.
+	SignInWithPassword(ctx context.Context, serverURL, email, password string) (*TwoFactorPrompt, error)
+	// VerifyTwoFactor completes a sign-in that SignInWithPassword reported
+	// needed a code.
+	VerifyTwoFactor(ctx context.Context, code string) error
 	// SignOut discards the stored credential.
 	SignOut(ctx context.Context) error
 	// Spaces lists what the signed-in account can see on the server, so the
@@ -143,6 +151,15 @@ type MountRequest struct {
 	Prefix    string `json:"prefix"`
 	LocalPath string `json:"localPath"`
 	Mode      string `json:"mode"`
+}
+
+// TwoFactorPrompt says a password sign-in needs a code next. The challenge
+// itself stays server-side rather than round-tripping through the browser: the
+// State implementation holds the pending login and VerifyTwoFactor needs only
+// the code the user typed.
+type TwoFactorPrompt struct {
+	Method string `json:"method"`
+	SentTo string `json:"sentTo"`
 }
 
 // New builds the control server. The token is generated here and is the only
@@ -221,6 +238,8 @@ func (s *Server) handler() http.Handler {
 
 	mux.HandleFunc("GET /api/status", s.guard(s.handleStatus))
 	mux.HandleFunc("POST /api/signin", s.guard(s.handleSignIn))
+	mux.HandleFunc("POST /api/signin/password", s.guard(s.handleSignInPassword))
+	mux.HandleFunc("POST /api/signin/2fa", s.guard(s.handleVerifyTwoFactor))
 	mux.HandleFunc("POST /api/signout", s.guard(s.handleSignOut))
 	mux.HandleFunc("GET /api/spaces", s.guard(s.handleSpaces))
 	mux.HandleFunc("GET /api/mounts", s.guard(s.handleMounts))
@@ -316,6 +335,55 @@ func (s *Server) handleSignIn(w http.ResponseWriter, r *http.Request) {
 	// leaves a client that looks configured and never syncs, and the user has
 	// no way to tell which of the two fields was wrong.
 	if err := s.state.SignIn(r.Context(), req.ServerURL, req.Token); err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
+}
+
+func (s *Server) handleSignInPassword(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		ServerURL string `json:"serverUrl"`
+		Email     string `json:"email"`
+		Password  string `json:"password"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeErr(w, http.StatusBadRequest, "invalid request")
+		return
+	}
+	req.ServerURL = strings.TrimSpace(req.ServerURL)
+	req.Email = strings.TrimSpace(req.Email)
+	if req.ServerURL == "" || req.Email == "" || req.Password == "" {
+		writeErr(w, http.StatusBadRequest, "a server address, email and password are all required")
+		return
+	}
+
+	prompt, err := s.state.SignInWithPassword(r.Context(), req.ServerURL, req.Email, req.Password)
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	if prompt != nil {
+		writeJSON(w, http.StatusOK, map[string]any{"twoFactorRequired": true, "method": prompt.Method, "sentTo": prompt.SentTo})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
+}
+
+func (s *Server) handleVerifyTwoFactor(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Code string `json:"code"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeErr(w, http.StatusBadRequest, "invalid request")
+		return
+	}
+	req.Code = strings.TrimSpace(req.Code)
+	if req.Code == "" {
+		writeErr(w, http.StatusBadRequest, "a code is required")
+		return
+	}
+	if err := s.state.VerifyTwoFactor(r.Context(), req.Code); err != nil {
 		writeErr(w, http.StatusBadRequest, err.Error())
 		return
 	}

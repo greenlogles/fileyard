@@ -46,6 +46,14 @@ type daemon struct {
 	// Tying a sync engine to the request that configured it would stop it the
 	// moment the settings page finished loading.
 	runCtx context.Context
+
+	// pending is a password sign-in awaiting a two-factor code. Held here
+	// rather than round-tripped through the browser, because the challenge
+	// token is a server-side secret with no reason to pass through a page that
+	// only needs to relay the six digits the user typed.
+	pendingLogin     *core.LoginSession
+	pendingChallenge string
+	pendingServerURL string
 }
 
 // config is what persists across restarts.
@@ -205,6 +213,77 @@ func (d *daemon) SignIn(ctx context.Context, serverURL, token string) error {
 	// and moves nothing until it is restarted.
 	d.reconcile(d.lifetime())
 	d.mu.Lock()
+	return nil
+}
+
+// SignInWithPassword exchanges a password for an app token, the same trade the
+// Android app makes: the password is used once, immediately swapped for a
+// token, and nothing about the session outlives this sign-in.
+func (d *daemon) SignInWithPassword(ctx context.Context, serverURL, email, password string) (*ui.TwoFactorPrompt, error) {
+	l, err := core.NewLoginSession(serverURL)
+	if err != nil {
+		return nil, err
+	}
+	ch, user, err := l.SignIn(ctx, email, password)
+	if err != nil {
+		return nil, err
+	}
+	if ch != nil {
+		d.mu.Lock()
+		d.pendingLogin = l
+		d.pendingChallenge = ch.Token
+		d.pendingServerURL = serverURL
+		d.mu.Unlock()
+		return &ui.TwoFactorPrompt{Method: ch.Method, SentTo: ch.SentTo}, nil
+	}
+	return nil, d.finishPasswordSignIn(ctx, l, serverURL, user)
+}
+
+// VerifyTwoFactor completes a sign-in that SignInWithPassword reported needed
+// a code.
+func (d *daemon) VerifyTwoFactor(ctx context.Context, code string) error {
+	d.mu.Lock()
+	l := d.pendingLogin
+	challenge := d.pendingChallenge
+	serverURL := d.pendingServerURL
+	d.mu.Unlock()
+	if l == nil {
+		return errors.New("no sign-in in progress")
+	}
+
+	user, err := l.VerifyTwoFactor(ctx, challenge, code)
+	if err != nil {
+		return err
+	}
+
+	d.mu.Lock()
+	d.pendingLogin, d.pendingChallenge, d.pendingServerURL = nil, "", ""
+	d.mu.Unlock()
+	return d.finishPasswordSignIn(ctx, l, serverURL, user)
+}
+
+// finishPasswordSignIn mints the app token that replaces the session and
+// stores it exactly like SignIn does, so both paths end at the same place.
+func (d *daemon) finishPasswordSignIn(ctx context.Context, l *core.LoginSession, serverURL string, user *core.User) error {
+	token, err := l.CreateToken(ctx, hostname())
+	if err != nil {
+		return err
+	}
+
+	d.mu.Lock()
+	d.cfg.ServerURL = serverURL
+	d.cfg.Token = token
+	d.cfg.Account = user.Email
+	d.last = nil
+	d.log.Info("signed in", "server", serverURL, "account", user.Email)
+	err = d.save()
+	d.mu.Unlock()
+	if err != nil {
+		return err
+	}
+
+	// Same as SignIn: start syncing whatever was already configured.
+	d.reconcile(d.lifetime())
 	return nil
 }
 

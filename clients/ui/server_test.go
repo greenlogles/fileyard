@@ -36,6 +36,19 @@ func (f *fakeState) SignIn(_ context.Context, url, token string) error {
 	f.signedIn = true
 	return nil
 }
+func (f *fakeState) SignInWithPassword(_ context.Context, url, email, password string) (*TwoFactorPrompt, error) {
+	f.lastCall = "signin-password:" + url
+	if !f.signInOK {
+		return nil, errUnverified
+	}
+	f.signedIn = true
+	return nil, nil
+}
+func (f *fakeState) VerifyTwoFactor(_ context.Context, code string) error {
+	f.lastCall = "verify-2fa:" + code
+	f.signedIn = true
+	return nil
+}
 func (f *fakeState) SignOut(context.Context) error { f.signedIn = false; return nil }
 func (f *fakeState) Spaces(context.Context) ([]SpaceView, error) {
 	return []SpaceView{{ID: "sp1", Name: "My Files", Role: "manager"}}, nil
