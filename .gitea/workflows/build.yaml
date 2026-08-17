@@ -1,8 +1,9 @@
 # Build pipeline for Gitea Actions.
 #
-# Seven jobs. Three test the code -- against SQLite, against Postgres, and
-# against a real MinIO -- and four build it: server binaries, desktop clients,
-# the container image, and a release when a tag is pushed.
+# Eight jobs. Three test the code -- against SQLite, against Postgres, and
+# against a real MinIO -- and five build it: server binaries, desktop clients,
+# an Android debug APK, the container image, and a release when a tag is
+# pushed.
 #
 # All three test jobs gate the image push, because publishing a `latest` that
 # fails its own suite is worse than publishing nothing. The binaries job is
@@ -302,6 +303,90 @@ jobs:
         with:
           name: dormer-clients-${{ steps.version.outputs.version }}
           path: dist/
+          retention-days: 30
+
+  # A debug APK to sideload, and the app's unit tests.
+  #
+  # Not gated on anything and gating nothing: it fails for its own reasons -- a
+  # Kotlin compile error, a server field it reads changing shape -- and should
+  # report those as early as it can. Nothing else in the pipeline waits for it,
+  # and the release job does not publish it: this is a build to test with, not
+  # one to hand to anyone else. Signing it for that is a separate decision.
+  android:
+    needs: []
+    runs-on: ubuntu-latest
+    env:
+      # Inside the workspace because it is the one path guaranteed to exist and
+      # be writable on any runner.
+      ANDROID_HOME: ${{ github.workspace }}/.android-sdk
+      ANDROID_SDK_ROOT: ${{ github.workspace }}/.android-sdk
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          # The version string is derived from the commit, as in the other jobs.
+          fetch-depth: 0
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+
+      - name: Derive version
+        id: version
+        run: |
+          if [ "${GITHUB_REF_TYPE}" = "tag" ]; then
+            version="${GITHUB_REF_NAME#v}"
+          else
+            version="0.0.0-dev+$(git rev-parse --short HEAD)"
+          fi
+          echo "version=${version}" >>"$GITHUB_OUTPUT"
+
+      # Downloaded every run rather than cached. It is about 260 MB and a
+      # couple of minutes, against a cache that can half-restore and produce a
+      # confusing failure in a job nothing else depends on. Speed is not what
+      # this job is for.
+      #
+      # Only the platform and the build tools: no platform-tools, no emulator.
+      # Verified that this is enough to assemble from a clean SDK root.
+      - name: Install the Android SDK
+        run: |
+          set -eu
+          mkdir -p "$ANDROID_HOME/cmdline-tools"
+          curl -sSL -o /tmp/cmdline-tools.zip \
+            https://dl.google.com/android/repository/commandlinetools-linux-11076708_latest.zip
+          unzip -q /tmp/cmdline-tools.zip -d /tmp/cmdline-tools
+          mv /tmp/cmdline-tools/cmdline-tools "$ANDROID_HOME/cmdline-tools/latest"
+          sdkmanager="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
+          yes | "$sdkmanager" --sdk_root="$ANDROID_HOME" --licenses >/dev/null
+          "$sdkmanager" --sdk_root="$ANDROID_HOME" \
+            "platforms;android-35" "build-tools;35.0.0" >/dev/null
+
+      # ANDROID_HOME is enough; local.properties is machine-specific and is not
+      # committed, so there is deliberately none here.
+      #
+      # ProtocolTest needs a server and skips without DORMER_TEST_URL, so what
+      # runs here is the pure-JVM half. That is the half that catches a Kotlin
+      # break, which is the point of this job.
+      - name: Build and test
+        working-directory: clients/android
+        run: |
+          ./gradlew --no-daemon \
+            -PversionName=${{ steps.version.outputs.version }} \
+            assembleDebug testDebugUnitTest
+
+      # Named after the version, because "app-debug.apk" in a downloads folder
+      # is not identifiable a week later.
+      - name: Name the APK
+        run: |
+          mkdir -p apk
+          cp clients/android/app/build/outputs/apk/debug/app-debug.apk \
+             "apk/dormer-${{ steps.version.outputs.version }}-debug.apk"
+          sha256sum apk/*.apk
+
+      - uses: actions/upload-artifact@v3
+        with:
+          name: dormer-android-${{ steps.version.outputs.version }}
+          path: apk/
           retention-days: 30
 
   # Attach the built binaries to a Gitea release. Tags only: a release per push

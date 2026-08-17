@@ -519,7 +519,8 @@ code with `clients/`. What `clients/core` is good at -- folder scanning,
 conflict forking, following the journal -- is not what a camera-roll uploader
 does, and gomobile would put an NDK toolchain and a Go runtime in the APK to
 reuse the parts that do not apply. It needs a JDK and an Android SDK that no
-other part of this repo needs, so it is outside `make` and outside CI; see
+other part of this repo needs, so it is outside `make`; CI has its own `android`
+job that installs them and uploads a debug APK as an artifact. See
 `clients/android/README.md`.
 
 Three things there are load-bearing:

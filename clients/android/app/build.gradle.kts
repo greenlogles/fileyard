@@ -15,7 +15,10 @@ android {
         minSdk = 29
         targetSdk = 35
         versionCode = 1
-        versionName = "0.1.0"
+        // Overridden by CI with -PversionName=<derived version>, so a build on
+        // a device can be identified. Without it every APK reports the same
+        // string and there is no way to tell which one is installed.
+        versionName = (project.findProperty("versionName") as String?) ?: "0.1.0-dev"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
 
@@ -35,6 +38,8 @@ android {
     }
     buildFeatures {
         compose = true
+        // For BuildConfig.VERSION_NAME, shown on the home screen.
+        buildConfig = true
     }
     sourceSets {
         getByName("main").java.srcDirs("src/main/kotlin")

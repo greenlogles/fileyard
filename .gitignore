@@ -6,6 +6,9 @@ web/dist/
 web/node_modules/
 web/tsconfig.tsbuildinfo
 internal/webui/dist/
+# CI installs the Android SDK here and stages the APK here; never committed.
+/.android-sdk/
+/apk/
 
 # data + local state
 /data/

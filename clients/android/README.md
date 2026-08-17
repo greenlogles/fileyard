@@ -17,11 +17,30 @@ toolchain and a Go runtime to the APK to reuse the parts that do not apply.
   saves it to Downloads.
 - **Share sheet.** "Send to Dormer" from any app puts files in `Shared/`.
 
-## Building
+## Getting a build to test with
 
-There is no Android toolchain in the repo and none in CI. You need a JDK 17+ and
-an Android SDK with platform 35 and build-tools 35; either Android Studio or the
-command-line tools will do.
+CI builds a debug APK on every push and attaches it to the run as an artifact
+named `dormer-android-<version>`. Download it from the Gitea Actions run and
+sideload it -- that is the intended way to try a change on a real device, and
+it needs no toolchain at all.
+
+**Uninstall the previous build before installing a new one.** Each CI run
+generates its own debug signing key, so Android refuses to update-install one
+build over another (`INSTALL_FAILED_UPDATE_INCOMPATIBLE`). Uninstalling clears
+the app's data, so you sign in again; the backup queue is rebuilt on the next
+run and settles against what the server already has by name and size, so
+nothing is re-uploaded. Committing a fixed debug keystore would remove the
+annoyance and is the usual fix, but it puts a key file in the repository, so it
+has not been done without asking.
+
+The APK is a **debug** build: debuggable, unminified, and about 24 MB. It is
+not signed for distribution and the release job does not publish it.
+
+## Building it yourself
+
+You need a JDK 17+ and an Android SDK with platform 35 and build-tools 35;
+either Android Studio or the command-line tools will do. `ANDROID_HOME` alone is
+enough -- `local.properties` is only for Android Studio's convenience.
 
 ```bash
 export JAVA_HOME=/path/to/jdk

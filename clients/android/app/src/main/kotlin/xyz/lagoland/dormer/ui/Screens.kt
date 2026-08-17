@@ -148,6 +148,13 @@ fun HomeScreen(vm: AppViewModel, onRequestPermissions: () -> Unit) {
             "${prefs.username} at ${prefs.serverUrl}",
             style = MaterialTheme.typography.bodySmall,
         )
+        // Which build this is. Every CI run produces an APK that looks
+        // identical on the device otherwise, and a bug report against "the
+        // Android app" is not worth much without it.
+        Text(
+            "Version ${xyz.lagoland.dormer.BuildConfig.VERSION_NAME}",
+            style = MaterialTheme.typography.bodySmall,
+        )
 
         Card(Modifier.fillMaxWidth()) {
             Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
