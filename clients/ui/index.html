@@ -1,0 +1,274 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Dormer Sync</title>
+<style>
+  :root {
+    --bg: #ffffff; --fg: #1a1a1a; --muted: #6b7280; --line: #e5e7eb;
+    --accent: #2563eb; --ok: #059669; --warn: #b45309; --err: #dc2626;
+    --panel: #f9fafb;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --bg: #16181d; --fg: #e8eaed; --muted: #9aa0a6; --line: #2c2f36;
+      --accent: #60a5fa; --ok: #34d399; --warn: #fbbf24; --err: #f87171;
+      --panel: #1c1f26;
+    }
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; padding: 24px; background: var(--bg); color: var(--fg);
+    font: 14px/1.5 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  }
+  .wrap { max-width: 720px; margin: 0 auto; }
+  h1 { font-size: 20px; margin: 0 0 4px; }
+  h2 { font-size: 15px; margin: 28px 0 10px; font-weight: 600; }
+  .sub { color: var(--muted); margin: 0 0 24px; }
+  .panel { background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 16px; }
+  label { display: block; font-weight: 500; margin-bottom: 4px; }
+  .hint { color: var(--muted); font-size: 13px; margin: 4px 0 0; }
+  input, select {
+    width: 100%; padding: 8px 10px; border: 1px solid var(--line); border-radius: 6px;
+    background: var(--bg); color: var(--fg); font: inherit;
+  }
+  .field { margin-bottom: 14px; }
+  button {
+    padding: 8px 14px; border-radius: 6px; border: 1px solid var(--line);
+    background: var(--bg); color: var(--fg); font: inherit; cursor: pointer;
+  }
+  button.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
+  button.danger { color: var(--err); }
+  button:disabled { opacity: .55; cursor: default; }
+  .row { display: flex; gap: 8px; align-items: center; }
+  .between { display: flex; justify-content: space-between; align-items: center; gap: 12px; }
+  .msg { padding: 10px 12px; border-radius: 6px; margin-bottom: 14px; display: none; }
+  .msg.err { display: block; background: color-mix(in srgb, var(--err) 12%, transparent); color: var(--err); }
+  .msg.ok  { display: block; background: color-mix(in srgb, var(--ok) 12%, transparent); color: var(--ok); }
+  .mount { border: 1px solid var(--line); border-radius: 8px; padding: 12px; margin-bottom: 10px; }
+  .mount .path { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 13px; color: var(--muted); }
+  .badge { font-size: 12px; padding: 2px 8px; border-radius: 99px; border: 1px solid var(--line); }
+  .badge.syncing { color: var(--accent); }
+  .badge.error { color: var(--err); }
+  .badge.idle { color: var(--ok); }
+  .empty { color: var(--muted); padding: 20px; text-align: center; }
+  .grid { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+  @media (max-width: 560px) { .grid { grid-template-columns: 1fr; } }
+  code { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 13px; }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <h1>Dormer Sync</h1>
+  <p class="sub" id="subtitle">Connecting&hellip;</p>
+
+  <div class="msg" id="msg"></div>
+
+  <!-- Sign in -->
+  <section id="signin" hidden>
+    <div class="panel">
+      <div class="field">
+        <label for="server">Server address</label>
+        <input id="server" placeholder="https://files.example.com" autocomplete="off" spellcheck="false">
+      </div>
+      <div class="field">
+        <label for="token">App token</label>
+        <input id="token" type="password" placeholder="dmr_&hellip;" autocomplete="off" spellcheck="false">
+        <p class="hint">
+          Create one in the web interface under Settings &rarr; Connect a device.
+          A token can be revoked on its own, so your password never reaches this
+          computer and losing this machine does not mean changing it.
+        </p>
+      </div>
+      <button class="primary" id="signin-btn">Connect</button>
+    </div>
+  </section>
+
+  <!-- Signed in -->
+  <section id="main" hidden>
+    <div class="panel between">
+      <div>
+        <div id="account"></div>
+        <div class="path" id="server-url"></div>
+      </div>
+      <button id="signout-btn">Sign out</button>
+    </div>
+
+    <h2>Folders</h2>
+    <div id="mounts"></div>
+
+    <h2>Add a folder</h2>
+    <div class="panel">
+      <div class="grid">
+        <div class="field">
+          <label for="space">Space</label>
+          <select id="space"></select>
+        </div>
+        <div class="field">
+          <label for="mode">How to store it</label>
+          <select id="mode">
+            <option value="virtual">Online only &mdash; show everything, download on open</option>
+            <option value="sync">Always available &mdash; keep real files on this disk</option>
+          </select>
+        </div>
+      </div>
+      <div class="field">
+        <label for="local">Local folder</label>
+        <input id="local" placeholder="C:\Users\you\Dormer\Photos" spellcheck="false">
+      </div>
+      <div class="field">
+        <label for="prefix">Subfolder <span class="hint" style="display:inline">(optional &mdash; leave empty for the whole space)</span></label>
+        <input id="prefix" placeholder="Documents/Work" spellcheck="false">
+      </div>
+      <button class="primary" id="add-btn">Add folder</button>
+      <p class="hint" id="mode-hint"></p>
+    </div>
+  </section>
+</div>
+
+<script>
+// The token arrives in the URL fragment. Deliberately the fragment and not the
+// query string: a fragment is never sent to a server, so it cannot appear in an
+// access log, a Referer header, or a proxy's history.
+const token = location.hash.slice(1);
+if (token) history.replaceState(null, "", location.pathname);
+
+const $ = (id) => document.getElementById(id);
+
+function show(kind, text) {
+  const el = $("msg");
+  el.className = "msg " + kind;
+  el.textContent = text;
+  if (kind === "ok") setTimeout(() => { el.className = "msg"; }, 4000);
+}
+
+async function api(method, path, body) {
+  const res = await fetch(path, {
+    method,
+    headers: {
+      // A header, not a cookie. The browser attaches cookies to cross-site
+      // requests by itself and will not attach this, so a page on the internet
+      // cannot make an authenticated request to this daemon.
+      "X-Dormer-Local-Token": token,
+      ...(body ? { "Content-Type": "application/json" } : {}),
+    },
+    body: body ? JSON.stringify(body) : undefined,
+  });
+  const text = await res.text();
+  let data = null;
+  try { data = text ? JSON.parse(text) : null; } catch { /* not json */ }
+  if (!res.ok) throw new Error((data && data.error) || text || ("HTTP " + res.status));
+  return data;
+}
+
+function badge(state) {
+  const cls = state === "error" ? "error" : state === "idle" ? "idle" : "syncing";
+  return `<span class="badge ${cls}">${state}</span>`;
+}
+
+function renderMounts(mounts) {
+  const el = $("mounts");
+  if (!mounts.length) {
+    el.innerHTML = `<div class="panel empty">No folders yet. Add one below.</div>`;
+    return;
+  }
+  el.innerHTML = mounts.map((m) => `
+    <div class="mount">
+      <div class="between">
+        <div>
+          <strong>${escapeHTML(m.spaceName || m.spaceId)}</strong>
+          ${m.prefix ? ` / <span class="path">${escapeHTML(m.prefix)}</span>` : ""}
+          ${badge(m.state || "idle")}
+          <div class="path">${escapeHTML(m.localPath)}</div>
+          <div class="hint">
+            ${m.mode === "virtual" ? "Online only" : "Always available"}
+            ${m.detail ? " &mdash; " + escapeHTML(m.detail) : ""}
+          </div>
+        </div>
+        <button class="danger" data-remove="${escapeHTML(m.id)}">Remove</button>
+      </div>
+    </div>`).join("");
+
+  el.querySelectorAll("[data-remove]").forEach((b) => {
+    b.onclick = async () => {
+      // Worth confirming: the wording matters, because a user who thinks this
+      // deletes their files will not click it, and one who thinks it does not
+      // when it does would be furious.
+      if (!confirm("Stop syncing this folder?\n\nFiles already on this computer are left alone.")) return;
+      try { await api("DELETE", "/api/mounts/" + encodeURIComponent(b.dataset.remove)); await refresh(); }
+      catch (e) { show("err", e.message); }
+    };
+  });
+}
+
+function escapeHTML(s) {
+  return String(s ?? "").replace(/[&<>"']/g, (c) =>
+    ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+}
+
+async function refresh() {
+  const st = await api("GET", "/api/status");
+  $("signin").hidden = st.signedIn;
+  $("main").hidden = !st.signedIn;
+
+  if (!st.signedIn) {
+    $("subtitle").textContent = "Connect this computer to your Dormer server.";
+    return;
+  }
+  $("subtitle").textContent = "Syncing with your server.";
+  $("account").textContent = st.account || "Signed in";
+  $("server-url").textContent = st.serverUrl || "";
+  renderMounts(st.mounts || []);
+  if (st.lastError) show("err", st.lastError);
+}
+
+$("signin-btn").onclick = async () => {
+  const btn = $("signin-btn");
+  btn.disabled = true;
+  btn.textContent = "Checking\u2026";
+  try {
+    await api("POST", "/api/signin", { serverUrl: $("server").value, token: $("token").value });
+    $("token").value = "";
+    show("ok", "Connected.");
+    await refresh();
+  } catch (e) {
+    show("err", e.message);
+  } finally {
+    btn.disabled = false;
+    btn.textContent = "Connect";
+  }
+};
+
+$("signout-btn").onclick = async () => {
+  if (!confirm("Sign out?\n\nSyncing stops. Files already on this computer are left alone.")) return;
+  try { await api("POST", "/api/signout"); await refresh(); }
+  catch (e) { show("err", e.message); }
+};
+
+$("add-btn").onclick = async () => {
+  try {
+    await api("POST", "/api/mounts", {
+      spaceId: $("space").value,
+      prefix: $("prefix").value.trim(),
+      localPath: $("local").value.trim(),
+      mode: $("mode").value,
+    });
+    $("local").value = ""; $("prefix").value = "";
+    show("ok", "Folder added.");
+    await refresh();
+  } catch (e) { show("err", e.message); }
+};
+
+$("mode").onchange = () => {
+  $("mode-hint").textContent = $("mode").value === "virtual"
+    ? "Every file is listed but nothing is downloaded until you open it. Right for a library larger than this disk."
+    : "Real files on this disk, kept in step both ways. Right for a folder you need offline.";
+};
+$("mode").onchange();
+
+refresh().catch((e) => show("err", e.message));
+setInterval(() => refresh().catch(() => {}), 5000);
+</script>
+</body>
+</html>

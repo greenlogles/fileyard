@@ -1,0 +1,437 @@
+// Package ui is the client's local control interface: the login page, the
+// settings window, and the status the tray menu links to.
+//
+// It is a small HTTP server on the loopback interface, and the "windows" are
+// pages in the user's own browser. That choice is worth stating plainly,
+// because the alternative -- a native GUI toolkit -- is what most desktop sync
+// clients reach for.
+//
+// Three reasons for a local page instead:
+//
+//   - No GUI dependency, so the client keeps the static-binary property the
+//     server has, and there is nothing to compile per platform.
+//   - One implementation for Windows, macOS and Linux, rather than three that
+//     drift.
+//   - It is a proven model. Syncthing's entire interface works this way.
+//
+// The cost is honest and should be said: it is a browser tab, not a native
+// window, and it will not feel like one.
+//
+// # This server is dangerous by default, and most of this file is about that
+//
+// A server on 127.0.0.1 is not private. Every page the user visits can send
+// requests to it, because the browser is inside the machine. Sync clients have
+// shipped real vulnerabilities here, so the defences are deliberate:
+//
+//   - Bound to loopback only, never to 0.0.0.0.
+//   - Every request must carry a session token in a header. A header, not a
+//     cookie, because a cookie is attached automatically by the browser and a
+//     header is not -- which makes cross-site request forgery structurally
+//     impossible rather than merely defended against.
+//   - The Host header is checked, because DNS rebinding turns a name the
+//     attacker controls into 127.0.0.1 and gives their page a same-origin path
+//     to this server. Rejecting an unexpected Host closes it.
+//   - No CORS headers are ever sent. A cross-origin page therefore cannot read
+//     a response even if it manages to send a request.
+package ui
+
+import (
+	"context"
+	"crypto/rand"
+	"crypto/subtle"
+	_ "embed"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"log/slog"
+	"net"
+	"net/http"
+	"os"
+	"path/filepath"
+	"runtime"
+	"strings"
+	"time"
+)
+
+// Server is the local control interface.
+type Server struct {
+	log   *slog.Logger
+	token string
+
+	listener net.Listener
+	http     *http.Server
+
+	// state is whatever the daemon wants to expose and accept. Kept as an
+	// interface so this package does not depend on the engine, and can be
+	// tested with a fake.
+	state State
+}
+
+// State is what the UI reads and changes. The daemon implements it.
+type State interface {
+	// Status is the whole client's state, for the status page and the tray.
+	Status(ctx context.Context) (StatusReport, error)
+	// SignIn stores a server URL and token after verifying they work. It must
+	// verify before storing: a credential saved without being checked produces
+	// a client that looks configured and silently never syncs.
+	SignIn(ctx context.Context, serverURL, token string) error
+	// SignOut discards the stored credential.
+	SignOut(ctx context.Context) error
+	// Mounts lists configured mounts.
+	Mounts(ctx context.Context) ([]MountView, error)
+	// AddMount configures a new one.
+	AddMount(ctx context.Context, m MountRequest) error
+	// RemoveMount stops syncing one. It never deletes local files: a user
+	// removing a mount is saying "stop managing this", not "throw it away".
+	RemoveMount(ctx context.Context, id string) error
+}
+
+// StatusReport is the client's overall state.
+type StatusReport struct {
+	SignedIn  bool        `json:"signedIn"`
+	ServerURL string      `json:"serverUrl,omitempty"`
+	Account   string      `json:"account,omitempty"`
+	Mounts    []MountView `json:"mounts"`
+	// LastError is the most recent failure, shown so a user is never left with
+	// a client that is quietly doing nothing.
+	LastError string `json:"lastError,omitempty"`
+}
+
+// MountView is one mount as the UI shows it.
+type MountView struct {
+	ID        string `json:"id"`
+	SpaceID   string `json:"spaceId"`
+	SpaceName string `json:"spaceName"`
+	Prefix    string `json:"prefix,omitempty"`
+	LocalPath string `json:"localPath"`
+	Mode      string `json:"mode"`
+	// State is idle, walking, syncing, or error.
+	State   string `json:"state"`
+	Detail  string `json:"detail,omitempty"`
+	Cursor  int64  `json:"cursor"`
+	Synced  bool   `json:"synced"`
+	Pending int    `json:"pending"`
+}
+
+// MountRequest is a new mount from the settings page.
+type MountRequest struct {
+	SpaceID   string `json:"spaceId"`
+	Prefix    string `json:"prefix"`
+	LocalPath string `json:"localPath"`
+	Mode      string `json:"mode"`
+}
+
+// New builds the control server. The token is generated here and is the only
+// credential; it never leaves this machine.
+func New(state State, log *slog.Logger) (*Server, error) {
+	if log == nil {
+		log = slog.Default()
+	}
+	raw := make([]byte, 32)
+	if _, err := rand.Read(raw); err != nil {
+		return nil, fmt.Errorf("generate a local control token: %w", err)
+	}
+	return &Server{
+		log:   log,
+		token: hex.EncodeToString(raw),
+		state: state,
+	}, nil
+}
+
+// Token is the credential the UI must present. Written to the config directory
+// so the tray and the CLI can open a browser already authenticated.
+func (s *Server) Token() string { return s.token }
+
+// URL is where the UI lives, once Start has run.
+func (s *Server) URL() string {
+	if s.listener == nil {
+		return ""
+	}
+	return "http://" + s.listener.Addr().String()
+}
+
+// Start listens on a loopback port chosen by the OS.
+//
+// Port zero on purpose: a fixed port is one a hostile page can guess, and
+// there is no reason to be findable. The real address is written to the config
+// directory for the tray to read.
+func (s *Server) Start(ctx context.Context) error {
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		return fmt.Errorf("listen on loopback: %w", err)
+	}
+	s.listener = ln
+
+	s.http = &http.Server{
+		Handler: s.handler(),
+		// A local UI has no excuse for a slow request, and a bounded read
+		// header timeout closes a trivial way to tie the daemon up.
+		ReadHeaderTimeout: 5 * time.Second,
+	}
+	go func() {
+		if err := s.http.Serve(ln); err != nil && !errors.Is(err, http.ErrServerClosed) {
+			s.log.Error("the local control server stopped", "error", err)
+		}
+	}()
+	s.log.Info("local control interface listening", "url", s.URL())
+	return nil
+}
+
+// Stop shuts the server down.
+func (s *Server) Stop(ctx context.Context) error {
+	if s.http == nil {
+		return nil
+	}
+	return s.http.Shutdown(ctx)
+}
+
+func (s *Server) handler() http.Handler {
+	mux := http.NewServeMux()
+
+	// The page itself. Served without the token check, because the browser has
+	// to load something before it can send a header -- but it contains no data
+	// and every call it makes is authenticated.
+	mux.HandleFunc("GET /", s.serveIndex)
+
+	mux.HandleFunc("GET /api/status", s.guard(s.handleStatus))
+	mux.HandleFunc("POST /api/signin", s.guard(s.handleSignIn))
+	mux.HandleFunc("POST /api/signout", s.guard(s.handleSignOut))
+	mux.HandleFunc("GET /api/mounts", s.guard(s.handleMounts))
+	mux.HandleFunc("POST /api/mounts", s.guard(s.handleAddMount))
+	mux.HandleFunc("DELETE /api/mounts/{id}", s.guard(s.handleRemoveMount))
+
+	return s.checkHost(mux)
+}
+
+// checkHost rejects a request whose Host is not a loopback address.
+//
+// This is the DNS rebinding defence and it is not optional. An attacker points
+// evil.example.com at 127.0.0.1, the user's browser treats their page as
+// same-origin with this server, and the token check below is the only thing
+// left. Requiring the Host to be loopback means their page cannot reach here
+// at all, because the browser sends the name they used.
+func (s *Server) checkHost(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		host := r.Host
+		if h, _, err := net.SplitHostPort(host); err == nil {
+			host = h
+		}
+		switch host {
+		case "127.0.0.1", "[::1]", "::1", "localhost":
+		default:
+			// Deliberately terse. A page probing for a local service learns
+			// nothing from this.
+			http.Error(w, "bad host", http.StatusForbidden)
+			s.log.Warn("rejected a request with an unexpected Host header",
+				"host", r.Host, "path", r.URL.Path)
+			return
+		}
+		next.ServeHTTP(w, r)
+	})
+}
+
+// guard requires the local control token.
+//
+// In a header rather than a cookie, which is the whole CSRF defence: a browser
+// attaches cookies to cross-site requests on its own and will not attach this.
+// A hostile page therefore cannot make an authenticated request no matter what
+// it does, without a CORS preflight this server never answers.
+func (s *Server) guard(next http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		got := r.Header.Get("X-Dormer-Local-Token")
+		if subtle.ConstantTimeCompare([]byte(got), []byte(s.token)) != 1 {
+			http.Error(w, "unauthorized", http.StatusUnauthorized)
+			return
+		}
+		next(w, r)
+	}
+}
+
+func writeJSON(w http.ResponseWriter, code int, v any) {
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	// A local page must never be cached; a stale status is worse than none.
+	w.Header().Set("Cache-Control", "no-store")
+	w.WriteHeader(code)
+	json.NewEncoder(w).Encode(v)
+}
+
+func writeErr(w http.ResponseWriter, code int, msg string) {
+	writeJSON(w, code, map[string]string{"error": msg})
+}
+
+func (s *Server) handleStatus(w http.ResponseWriter, r *http.Request) {
+	st, err := s.state.Status(r.Context())
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, st)
+}
+
+func (s *Server) handleSignIn(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		ServerURL string `json:"serverUrl"`
+		Token     string `json:"token"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeErr(w, http.StatusBadRequest, "invalid request")
+		return
+	}
+	req.ServerURL = strings.TrimSpace(req.ServerURL)
+	req.Token = strings.TrimSpace(req.Token)
+	if req.ServerURL == "" || req.Token == "" {
+		writeErr(w, http.StatusBadRequest, "a server address and an app token are both required")
+		return
+	}
+
+	// SignIn verifies before storing. A credential saved without being checked
+	// leaves a client that looks configured and never syncs, and the user has
+	// no way to tell which of the two fields was wrong.
+	if err := s.state.SignIn(r.Context(), req.ServerURL, req.Token); err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
+}
+
+func (s *Server) handleSignOut(w http.ResponseWriter, r *http.Request) {
+	if err := s.state.SignOut(r.Context()); err != nil {
+		writeErr(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
+}
+
+func (s *Server) handleMounts(w http.ResponseWriter, r *http.Request) {
+	m, err := s.state.Mounts(r.Context())
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	if m == nil {
+		m = []MountView{}
+	}
+	writeJSON(w, http.StatusOK, m)
+}
+
+func (s *Server) handleAddMount(w http.ResponseWriter, r *http.Request) {
+	var req MountRequest
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeErr(w, http.StatusBadRequest, "invalid request")
+		return
+	}
+	if err := s.state.AddMount(r.Context(), req); err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusCreated, map[string]bool{"ok": true})
+}
+
+func (s *Server) handleRemoveMount(w http.ResponseWriter, r *http.Request) {
+	if err := s.state.RemoveMount(r.Context(), r.PathValue("id")); err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
+}
+
+// --- where the address and token live ---------------------------------------
+
+// Endpoint is what a second process -- the tray, or `dormer-sync ui` -- needs to
+// reach a running daemon.
+type Endpoint struct {
+	URL   string `json:"url"`
+	Token string `json:"token"`
+}
+
+// WriteEndpoint records the address and token for the tray and the CLI.
+//
+// Written with owner-only permissions, because anything that can read this file
+// can control the daemon: add a mount pointing anywhere, or read which server
+// the user syncs with. On a shared machine that matters.
+func (s *Server) WriteEndpoint(dir string) error {
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return fmt.Errorf("create config directory: %w", err)
+	}
+	payload, err := json.Marshal(Endpoint{URL: s.URL(), Token: s.token})
+	if err != nil {
+		return err
+	}
+	path := filepath.Join(dir, "endpoint.json")
+
+	// Written to a temp file and renamed, so a reader never sees a half-written
+	// file -- the same discipline the server applies to user data.
+	tmp := path + ".tmp"
+	if err := os.WriteFile(tmp, payload, 0o600); err != nil {
+		return fmt.Errorf("write endpoint: %w", err)
+	}
+	if err := os.Rename(tmp, path); err != nil {
+		os.Remove(tmp)
+		return fmt.Errorf("publish endpoint: %w", err)
+	}
+	return nil
+}
+
+// ReadEndpoint loads a running daemon's address and token.
+func ReadEndpoint(dir string) (*Endpoint, error) {
+	payload, err := os.ReadFile(filepath.Join(dir, "endpoint.json"))
+	if err != nil {
+		return nil, err
+	}
+	var e Endpoint
+	if err := json.Unmarshal(payload, &e); err != nil {
+		return nil, fmt.Errorf("read endpoint: %w", err)
+	}
+	return &e, nil
+}
+
+// RemoveEndpoint clears the file on shutdown, so the tray does not offer to
+// open a UI that is no longer listening.
+func RemoveEndpoint(dir string) error {
+	err := os.Remove(filepath.Join(dir, "endpoint.json"))
+	if err != nil && !os.IsNotExist(err) {
+		return err
+	}
+	return nil
+}
+
+// ConfigDir is where this client keeps its state, per platform convention.
+func ConfigDir() (string, error) {
+	base, err := os.UserConfigDir()
+	if err != nil {
+		return "", fmt.Errorf("locate the configuration directory: %w", err)
+	}
+	name := "dormer-sync"
+	if runtime.GOOS == "windows" || runtime.GOOS == "darwin" {
+		// Both conventionally use a capitalised vendor-style directory name.
+		name = "Dormer"
+	}
+	return filepath.Join(base, name), nil
+}
+
+// --- the page ---------------------------------------------------------------
+
+//go:embed index.html
+var indexHTML []byte
+
+// serveIndex returns the control page.
+//
+// A strict Content-Security-Policy, because this page holds a credential that
+// controls the daemon. Nothing is loaded from anywhere: no CDN, no font host,
+// no analytics. If a future version needs a script it goes in the file.
+func (s *Server) serveIndex(w http.ResponseWriter, r *http.Request) {
+	if r.URL.Path != "/" {
+		http.NotFound(w, r)
+		return
+	}
+	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	w.Header().Set("Content-Security-Policy",
+		"default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; "+
+			"connect-src 'self'; form-action 'none'; frame-ancestors 'none'; base-uri 'none'")
+	// Not embeddable, so a hostile page cannot frame this and read it.
+	w.Header().Set("X-Frame-Options", "DENY")
+	w.Header().Set("Referrer-Policy", "no-referrer")
+	w.Header().Set("Cache-Control", "no-store")
+	w.Write(indexHTML)
+}
