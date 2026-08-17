@@ -1,8 +1,8 @@
 # Build pipeline for Gitea Actions.
 #
-# Five jobs. Three test the code -- against SQLite, against Postgres, and
-# against a real MinIO -- and two build it: cross-compiled binaries and the
-# container image.
+# Seven jobs. Three test the code -- against SQLite, against Postgres, and
+# against a real MinIO -- and four build it: server binaries, desktop clients,
+# the container image, and a release when a tag is pushed.
 #
 # All three test jobs gate the image push, because publishing a `latest` that
 # fails its own suite is worse than publishing nothing. The binaries job is
@@ -247,6 +247,147 @@ jobs:
           name: dormer-binaries-${{ steps.version.outputs.version }}
           path: dist/
           retention-days: 30
+
+  # The desktop sync client. Its own module under clients/, so its dependencies
+  # never reach the server binary, which stays pure Go and static.
+  clients:
+    needs: []
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          # `make release-clients` stamps the commit via git rev-parse.
+          fetch-depth: 0
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version: ${{ env.GO_VERSION }}
+          cache: true
+
+      - name: Derive version
+        id: version
+        run: |
+          if [ "${GITHUB_REF_TYPE}" = "tag" ]; then
+            version="${GITHUB_REF_NAME#v}"
+          else
+            version="0.0.0-dev+$(git rev-parse --short HEAD)"
+          fi
+          echo "version=${version}" >>"$GITHUB_OUTPUT"
+
+      - name: Vet and test the client
+        working-directory: clients
+        run: |
+          go vet ./...
+          go test ./... -count=1
+
+      # No macOS target here, and not by oversight: the tray needs cgo on
+      # darwin, so it cannot be cross-compiled from this runner and wants a
+      # macOS machine of its own. Everything else builds with CGO_ENABLED=0 and
+      # stays a static binary. Adding darwin means adding a runner, not a line.
+      - name: Cross-compile the clients
+        run: make release-clients VERSION=${{ steps.version.outputs.version }}
+
+      - name: Checksums
+        run: |
+          cd dist
+          sha256sum dormer-sync-* >SHA256SUMS-clients
+          cat SHA256SUMS-clients
+
+      - uses: actions/upload-artifact@v3
+        with:
+          name: dormer-clients-${{ steps.version.outputs.version }}
+          path: dist/
+          retention-days: 30
+
+  # Attach the built binaries to a Gitea release. Tags only: a release per push
+  # to main would bury the real ones.
+  release:
+    needs: [clients, binaries, test, test-postgres, test-s3]
+    runs-on: ubuntu-latest
+    if: github.event_name == 'push' && github.ref_type == 'tag'
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/download-artifact@v3
+        with:
+          path: artifacts
+
+      - name: Collect the files to publish
+        run: |
+          mkdir -p publish
+          # download-artifact@v3 unpacks each artifact into its own directory,
+          # so flatten them and drop anything that is not a released file.
+          find artifacts -type f \( -name 'dormer-*' -o -name 'SHA256SUMS*' \) \
+            -exec cp {} publish/ \;
+          ls -lh publish/
+          test -n "$(ls -A publish/)" || { echo "nothing to publish" >&2; exit 1; }
+
+      # The Gitea API rather than a third-party action: this runs against a
+      # self-hosted instance whose version we control, and an action that
+      # assumes GitHub's release API would fail in a way that is tedious to
+      # diagnose from a runner.
+      # The Gitea API rather than a third-party action: this runs against a
+      # self-hosted instance whose version we control, and an action written for
+      # GitHub's release API would fail in a way that is tedious to diagnose
+      # from a runner.
+      - name: Publish the release
+        env:
+          # Provided by act_runner. A PAT with write:repository works too if the
+          # instance does not inject one.
+          TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+
+          api="${GITHUB_SERVER_URL}/api/v1/repos/${GITHUB_REPOSITORY}"
+          tag="${GITHUB_REF_NAME}"
+          auth="Authorization: token ${TOKEN}"
+
+          # Two things this deliberately is not:
+          #
+          #   sed 's/.*"id":\([0-9]*\).*/\1/' -- .* is greedy, so it matches the
+          #   *last* id in the response (an asset's, or the author's) and the
+          #   upload then goes somewhere unrelated.
+          #
+          #   '"id":[0-9]*' -- assumes no space after the colon. Go's encoder is
+          #   compact so Gitea almost certainly emits that, but depending on it
+          #   buys nothing and fails silently by returning an empty id.
+          #
+          # Both were caught by running this against a stub before trusting it.
+          first_id() { grep -o '"id":[[:space:]]*[0-9]\+' | head -1 | grep -o '[0-9]\+'; }
+
+          # The release may already exist: creating a tag through the web UI
+          # makes one. Reuse it rather than failing or creating a second.
+          id=$(curl -sf -H "$auth" "${api}/releases/tags/${tag}" | first_id || true)
+
+          if [ -z "$id" ]; then
+            echo "creating release ${tag}"
+            id=$(curl -sf -X POST -H "$auth" -H 'Content-Type: application/json' \
+              -d "{\"tag_name\":\"${tag}\",\"name\":\"${tag}\",\"draft\":false,\"prerelease\":false}" \
+              "${api}/releases" | first_id)
+          else
+            echo "reusing release ${tag} (id ${id})"
+          fi
+          test -n "$id" || { echo "could not resolve a release id" >&2; exit 1; }
+
+          assets=$(curl -sf -H "$auth" "${api}/releases/${id}/assets" || echo '[]')
+
+          for f in publish/*; do
+            name=$(basename "$f")
+            # Replace an asset of the same name rather than leaving two that
+            # differ only by an invisible id, which is what re-running this job
+            # would otherwise produce. Splitting on { puts one asset per line so
+            # the id read belongs to the object whose name matched.
+            old=$(printf '%s' "$assets" | tr '{' '\n' \
+                  | grep "\"name\":\"${name}\"" | first_id || true)
+            if [ -n "$old" ]; then
+              echo "  replacing ${name}"
+              curl -sf -X DELETE -H "$auth" "${api}/releases/${id}/assets/${old}" >/dev/null || true
+            fi
+            echo "  uploading ${name}"
+            curl -sf -X POST -H "$auth" -F "attachment=@${f}" \
+              "${api}/releases/${id}/assets?name=${name}" >/dev/null
+          done
+          echo "published $(ls publish | wc -l) files to ${tag}"
 
   image:
     # Gated on every test job, not just the SQLite one. A migration that works

@@ -25,6 +25,14 @@ import (
 	"github.com/greenlogles/dormer/clients/ui"
 )
 
+// Set by the linker at release time; see the Makefile. Declared here because
+// -X on a variable that does not exist is silently ignored, which would leave
+// the build stamping nothing and nobody noticing.
+var (
+	version = "dev"
+	commit  = "unknown"
+)
+
 func main() {
 	if err := run(os.Args[1:]); err != nil {
 		fmt.Fprintf(os.Stderr, "dormer-sync: %v\n", err)
@@ -38,8 +46,13 @@ func run(args []string) error {
 	openUI := fs.Bool("open", false, "open the settings page in a browser at startup")
 	logLevel := fs.String("log-level", "info", "debug, info, warn, or error")
 	configDir := fs.String("config", "", "configuration directory (defaults to the platform's own)")
+	showVersion := fs.Bool("version", false, "print the version and exit")
 	if err := fs.Parse(args); err != nil {
 		return err
+	}
+	if *showVersion {
+		fmt.Printf("dormer-sync %s (%s)\n", version, commit)
+		return nil
 	}
 
 	log := newLogger(*logLevel)

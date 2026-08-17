@@ -3,7 +3,12 @@ COMMIT  ?= $(shell git rev-parse --short HEAD 2>/dev/null || echo unknown)
 LDFLAGS := -s -w -X main.version=$(VERSION) -X main.commit=$(COMMIT)
 PLATFORMS := linux/amd64 linux/arm64 darwin/amd64 darwin/arm64 windows/amd64
 
-.PHONY: help web build run test tidy fmt vet clean release docker
+# The desktop client's targets, and deliberately not a copy of PLATFORMS above.
+# darwin is missing because the tray needs cgo there, so it cannot be
+# cross-compiled from a Linux runner and needs a macOS machine of its own.
+CLIENT_PLATFORMS := linux/amd64 linux/arm64 windows/amd64 windows/arm64
+
+.PHONY: help web build run test tidy fmt vet clean release release-clients docker
 
 help:
 	@grep -E '^[a-z-]+:.*?## ' $(MAKEFILE_LIST) | awk 'BEGIN{FS=":.*?## "}{printf "  %-12s %s\n", $$1, $$2}'
@@ -45,6 +50,17 @@ release: web ## cross-compile static binaries for all platforms into dist/
 			-ldflags="$(LDFLAGS)" -o dist/dormer-$$os-$$arch$$ext ./cmd/dormer || exit 1; \
 	done
 	@echo "done:" && ls -lh dist/
+
+release-clients: ## cross-compile the desktop sync client into dist/
+	@mkdir -p dist
+	@for p in $(CLIENT_PLATFORMS); do \
+		os=$${p%/*}; arch=$${p#*/}; ext=""; \
+		[ "$$os" = "windows" ] && ext=".exe"; \
+		echo "  building dist/dormer-sync-$$os-$$arch$$ext"; \
+		( cd clients && CGO_ENABLED=0 GOOS=$$os GOARCH=$$arch go build -trimpath \
+			-ldflags="$(LDFLAGS)" -o ../dist/dormer-sync-$$os-$$arch$$ext ./cmd/dormer-sync ) || exit 1; \
+	done
+	@echo "done:" && ls -lh dist/dormer-sync-*
 
 docker: ## build the runtime image
 	docker build --build-arg VERSION=$(VERSION) --build-arg COMMIT=$(COMMIT) -t dormer:$(VERSION) .
