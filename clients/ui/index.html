@@ -62,6 +62,24 @@
     word-break: break-word; color: var(--muted);
   }
   h2.between { margin-bottom: 10px; }
+
+  .tree { max-height: 260px; overflow: auto; }
+  .tree-row {
+    display: flex; align-items: center; gap: 6px;
+    padding: 5px 6px; border-radius: 6px; cursor: pointer;
+  }
+  .tree-row:hover { background: var(--bg); }
+  .tree-row .twist {
+    width: 16px; flex: none; text-align: center; color: var(--muted);
+    font-size: 11px; cursor: pointer;
+  }
+  .tree-row .twist.leaf { visibility: hidden; }
+  .tree-row .name { flex: 1; }
+  .tree-children { margin-left: 20px; }
+  .tree-foot {
+    display: flex; justify-content: space-between; align-items: center;
+    border-top: 1px solid var(--line); margin-top: 8px; padding-top: 8px;
+  }
 </style>
 </head>
 <body>
@@ -153,11 +171,18 @@
       </div>
       <div class="field">
         <label for="local">Local folder</label>
-        <input id="local" placeholder="C:\Users\you\Dormer\Photos" spellcheck="false">
+        <div class="row">
+          <input id="local" placeholder="C:\Users\you\Dormer\Photos" spellcheck="false" style="flex:1">
+          <button id="browse-local-btn" type="button">Browse&hellip;</button>
+        </div>
       </div>
       <div class="field">
         <label for="prefix">Subfolder <span class="hint" style="display:inline">(optional &mdash; leave empty for the whole space)</span></label>
-        <input id="prefix" placeholder="Documents/Work" spellcheck="false">
+        <div class="row">
+          <input id="prefix" placeholder="Documents/Work" spellcheck="false" style="flex:1">
+          <button id="browse-prefix-btn" type="button" disabled>Browse&hellip;</button>
+        </div>
+        <div id="folder-tree" class="panel" style="margin-top:8px" hidden></div>
       </div>
       <button class="primary" id="add-btn">Add folder</button>
       <p class="hint" id="mode-hint"></p>
@@ -325,6 +350,9 @@ async function loadSpaces() {
     ? spaces.map((s) => `<option value="${escapeHTML(s.id)}">${escapeHTML(s.name)}</option>`).join("")
     : `<option value="">No spaces on this account</option>`;
   if (previous) sel.value = previous;
+  // A <select>'s value can change programmatically without firing "change",
+  // so the browse button's enabled state is refreshed here explicitly too.
+  updatePrefixBrowseAvailability();
 }
 
 // Three panels share the sign-in section: password (the default), the 2FA
@@ -411,6 +439,150 @@ $("signout-btn").onclick = async () => {
   } catch (e) { show("err", e.message); }
 };
 
+// The settings page is a browser tab with no filesystem access of its own,
+// so picking a local folder means asking the daemon to open a native OS
+// dialog on the machine it's actually running on.
+$("browse-local-btn").onclick = async () => {
+  const btn = $("browse-local-btn");
+  btn.disabled = true;
+  try {
+    const res = await api("POST", "/api/browse/local");
+    if (res.path) $("local").value = res.path;
+  } catch (e) {
+    show("err", e.message || "No folder picker is available on this system. Type the path instead.");
+  } finally {
+    btn.disabled = false;
+  }
+};
+
+// A subfolder that does not exist on the server sends a mount into a
+// permanent 404 retry loop (it happened), so this browses the space's real
+// folders instead of trusting a typed path.
+$("space").addEventListener("change", () => {
+  closeTree();
+  updatePrefixBrowseAvailability();
+});
+
+function updatePrefixBrowseAvailability() {
+  $("browse-prefix-btn").disabled = !$("space").value;
+}
+
+let treeSpaceId = "";
+const treeExpanded = new Set();
+
+$("browse-prefix-btn").onclick = () => {
+  if ($("folder-tree").hidden) openTree(); else closeTree();
+};
+
+function closeTree() {
+  $("folder-tree").hidden = true;
+  $("folder-tree").innerHTML = "";
+  treeExpanded.clear();
+}
+
+async function openTree() {
+  treeSpaceId = $("space").value;
+  if (!treeSpaceId) return;
+  const box = $("folder-tree");
+  box.hidden = false;
+  box.innerHTML = `<p class="hint">Loading&hellip;</p>`;
+  try {
+    const root = await api("GET", `/api/spaces/${encodeURIComponent(treeSpaceId)}/folders?path=`);
+    renderTree(root);
+  } catch (e) {
+    box.innerHTML = `<p class="hint">Could not load folders: ${escapeHTML(e.message)}</p>`;
+  }
+}
+
+function renderTree(rootFolders) {
+  const box = $("folder-tree");
+  box.innerHTML = "";
+
+  const list = document.createElement("div");
+  list.className = "tree";
+  box.appendChild(list);
+
+  const root = document.createElement("div");
+  root.className = "tree-row";
+  root.innerHTML = `<span class="twist leaf"></span><span class="name">Whole space (root)</span>`;
+  root.onclick = () => selectPrefix("");
+  list.appendChild(root);
+
+  buildLevel(list, "", rootFolders);
+
+  const foot = document.createElement("div");
+  foot.className = "tree-foot";
+  foot.innerHTML = `<span class="hint">Click a folder to use it.</span>`;
+  const closeBtn = document.createElement("button");
+  closeBtn.textContent = "Close";
+  closeBtn.onclick = closeTree;
+  foot.appendChild(closeBtn);
+  box.appendChild(foot);
+}
+
+function buildLevel(container, atPath, folders) {
+  for (const f of folders) {
+    const row = document.createElement("div");
+    row.className = "tree-row";
+
+    const twist = document.createElement("span");
+    twist.className = "twist";
+    twist.textContent = "▸"; // ▸
+    row.appendChild(twist);
+
+    const name = document.createElement("span");
+    name.className = "name";
+    name.textContent = f.name;
+    row.appendChild(name);
+
+    const children = document.createElement("div");
+    children.className = "tree-children";
+    children.hidden = true;
+
+    async function toggle() {
+      const open = !children.hidden;
+      if (open) {
+        children.hidden = true;
+        twist.textContent = "▸";
+        treeExpanded.delete(f.path);
+        return;
+      }
+      treeExpanded.add(f.path);
+      twist.textContent = "▾"; // ▾
+      children.hidden = false;
+      if (!children.dataset.loaded) {
+        children.innerHTML = `<p class="hint" style="margin-left:20px">Loading&hellip;</p>`;
+        try {
+          const sub = await api("GET", `/api/spaces/${encodeURIComponent(treeSpaceId)}/folders?path=${encodeURIComponent(f.path)}`);
+          children.innerHTML = "";
+          buildLevel(children, f.path, sub);
+          children.dataset.loaded = "1";
+        } catch (e) {
+          children.innerHTML = `<p class="hint" style="margin-left:20px">${escapeHTML(e.message)}</p>`;
+        }
+      }
+    }
+
+    twist.onclick = (ev) => { ev.stopPropagation(); toggle(); };
+    name.onclick = () => selectPrefix(f.path);
+
+    container.appendChild(row);
+    container.appendChild(children);
+  }
+  if (folders.length === 0 && atPath !== "") {
+    const empty = document.createElement("p");
+    empty.className = "hint";
+    empty.style.marginLeft = "20px";
+    empty.textContent = "No subfolders.";
+    container.appendChild(empty);
+  }
+}
+
+function selectPrefix(path) {
+  $("prefix").value = path;
+  closeTree();
+}
+
 $("add-btn").onclick = async () => {
   try {
     await api("POST", "/api/mounts", {
@@ -420,6 +592,7 @@ $("add-btn").onclick = async () => {
       mode: $("mode").value,
     });
     $("local").value = ""; $("prefix").value = "";
+    closeTree();
     show("ok", "Folder added.");
     await refresh();
   } catch (e) { show("err", e.message); }

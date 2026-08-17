@@ -332,6 +332,41 @@ func (d *daemon) Spaces(ctx context.Context) ([]ui.SpaceView, error) {
 	return out, nil
 }
 
+// ListFolders lists the direct subfolders of path within a space, so the
+// settings page can offer a folder tree instead of a freely typed path --
+// the mistake that sends a mount into a permanent 404 retry loop against a
+// subfolder that does not exist.
+func (d *daemon) ListFolders(ctx context.Context, spaceID, path string) ([]ui.FolderView, error) {
+	d.mu.Lock()
+	c, err := d.client()
+	d.mu.Unlock()
+	if err != nil {
+		return nil, err
+	}
+
+	page, err := c.List(ctx, spaceID, path, "", 0)
+	if err != nil {
+		return nil, fmt.Errorf("list folders: %w", err)
+	}
+	out := make([]ui.FolderView, 0, len(page.Entries))
+	for _, e := range page.Entries {
+		if e.IsDir {
+			out = append(out, ui.FolderView{Name: e.Name, Path: e.Path})
+		}
+	}
+	return out, nil
+}
+
+// PickLocalFolder opens a native OS folder-choose dialog on the machine this
+// daemon runs on. The settings page is a browser tab with no filesystem
+// access of its own, so this is the one place that access has to come from
+// outside the browser sandbox. Returns "" with no error if the user
+// cancelled; a non-nil error means no native picker could be invoked at all,
+// and the caller falls back to the manually typed field.
+func (d *daemon) PickLocalFolder(ctx context.Context) (string, error) {
+	return pickLocalFolder(ctx)
+}
+
 func (d *daemon) Mounts(ctx context.Context) ([]ui.MountView, error) {
 	d.mu.Lock()
 	defer d.mu.Unlock()

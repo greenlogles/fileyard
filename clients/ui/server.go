@@ -90,6 +90,16 @@ type State interface {
 	// Spaces lists what the signed-in account can see on the server, so the
 	// settings page can offer a choice rather than asking for an opaque id.
 	Spaces(ctx context.Context) ([]SpaceView, error)
+	// ListFolders lists the direct subfolders of path within a space, so the
+	// settings page can offer a folder tree instead of a freely typed
+	// subfolder that might not exist -- the mistake that sends a mount into
+	// a permanent 404 retry loop.
+	ListFolders(ctx context.Context, spaceID, path string) ([]FolderView, error)
+	// PickLocalFolder opens a native OS folder-choose dialog on the machine
+	// running this daemon, since the settings page is a browser tab with no
+	// filesystem access of its own. Returns "" with a nil error when the
+	// user cancelled; a non-nil error means no picker is available at all.
+	PickLocalFolder(ctx context.Context) (string, error)
 	// Mounts lists configured mounts.
 	Mounts(ctx context.Context) ([]MountView, error)
 	// AddMount configures a new one.
@@ -136,6 +146,12 @@ type SpaceView struct {
 	ID   string `json:"id"`
 	Name string `json:"name"`
 	Role string `json:"role"`
+}
+
+// FolderView is one subfolder, for the settings page's folder-tree picker.
+type FolderView struct {
+	Name string `json:"name"`
+	Path string `json:"path"`
 }
 
 // LogView is the tail of the log file, plus where it lives so a user can attach
@@ -242,6 +258,8 @@ func (s *Server) handler() http.Handler {
 	mux.HandleFunc("POST /api/signin/2fa", s.guard(s.handleVerifyTwoFactor))
 	mux.HandleFunc("POST /api/signout", s.guard(s.handleSignOut))
 	mux.HandleFunc("GET /api/spaces", s.guard(s.handleSpaces))
+	mux.HandleFunc("GET /api/spaces/{id}/folders", s.guard(s.handleListFolders))
+	mux.HandleFunc("POST /api/browse/local", s.guard(s.handlePickLocalFolder))
 	mux.HandleFunc("GET /api/mounts", s.guard(s.handleMounts))
 	mux.HandleFunc("POST /api/mounts", s.guard(s.handleAddMount))
 	mux.HandleFunc("DELETE /api/mounts/{id}", s.guard(s.handleRemoveMount))
@@ -408,6 +426,27 @@ func (s *Server) handleSpaces(w http.ResponseWriter, r *http.Request) {
 		sp = []SpaceView{}
 	}
 	writeJSON(w, http.StatusOK, sp)
+}
+
+func (s *Server) handleListFolders(w http.ResponseWriter, r *http.Request) {
+	folders, err := s.state.ListFolders(r.Context(), r.PathValue("id"), r.URL.Query().Get("path"))
+	if err != nil {
+		writeErr(w, http.StatusBadGateway, err.Error())
+		return
+	}
+	if folders == nil {
+		folders = []FolderView{}
+	}
+	writeJSON(w, http.StatusOK, folders)
+}
+
+func (s *Server) handlePickLocalFolder(w http.ResponseWriter, r *http.Request) {
+	path, err := s.state.PickLocalFolder(r.Context())
+	if err != nil {
+		writeErr(w, http.StatusNotImplemented, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]string{"path": path})
 }
 
 func (s *Server) handleMounts(w http.ResponseWriter, r *http.Request) {

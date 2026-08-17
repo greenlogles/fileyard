@@ -3,6 +3,7 @@ package ui
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"log/slog"
 	"net/http"
@@ -23,6 +24,9 @@ type fakeState struct {
 	mounts   []MountView
 	signInOK bool
 	lastCall string
+	folders  []FolderView
+	pickPath string
+	pickErr  error
 }
 
 func (f *fakeState) Status(context.Context) (StatusReport, error) {
@@ -49,7 +53,12 @@ func (f *fakeState) VerifyTwoFactor(_ context.Context, code string) error {
 	f.signedIn = true
 	return nil
 }
-func (f *fakeState) SignOut(context.Context) error { f.signedIn = false; return nil }
+func (f *fakeState) ListFolders(_ context.Context, spaceID, path string) ([]FolderView, error) {
+	f.lastCall = "folders:" + spaceID + ":" + path
+	return f.folders, nil
+}
+func (f *fakeState) PickLocalFolder(context.Context) (string, error) { return f.pickPath, f.pickErr }
+func (f *fakeState) SignOut(context.Context) error                   { f.signedIn = false; return nil }
 func (f *fakeState) Spaces(context.Context) ([]SpaceView, error) {
 	return []SpaceView{{ID: "sp1", Name: "My Files", Role: "manager"}}, nil
 }
@@ -381,5 +390,71 @@ func TestTheLogTailIsBounded(t *testing.T) {
 	}
 	if view.Path == "" || len(view.Lines) == 0 {
 		t.Errorf("the page got nothing useful back: %+v", view)
+	}
+}
+
+func TestListFoldersRoutesSpaceAndPath(t *testing.T) {
+	s, st, h := newTestServer(t)
+	st.folders = []FolderView{{Name: "Photos", Path: "Photos"}, {Name: "2026", Path: "Photos/2026"}}
+
+	w := req(t, h, "GET", "/api/spaces/sp1/folders?path=Photos", s.Token(), "127.0.0.1:1234", "")
+	if w.Code != http.StatusOK {
+		t.Fatalf("list folders = %d: %s", w.Code, w.Body.String())
+	}
+	if want := "folders:sp1:Photos"; st.lastCall != want {
+		t.Errorf("daemon asked for %q, want %q", st.lastCall, want)
+	}
+
+	var got []FolderView
+	if err := json.Unmarshal(w.Body.Bytes(), &got); err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 2 || got[0].Name != "Photos" || got[1].Path != "Photos/2026" {
+		t.Errorf("unexpected folders in response: %+v", got)
+	}
+}
+
+// A nil slice from the daemon (an empty folder) must still be a JSON array,
+// not null -- the settings page renders it with .map, which throws on null.
+func TestListFoldersNeverReturnsNull(t *testing.T) {
+	s, _, h := newTestServer(t)
+
+	w := req(t, h, "GET", "/api/spaces/sp1/folders?path=", s.Token(), "127.0.0.1:1234", "")
+	if w.Code != http.StatusOK {
+		t.Fatalf("list folders = %d: %s", w.Code, w.Body.String())
+	}
+	if got := strings.TrimSpace(w.Body.String()); got != "[]" {
+		t.Errorf("body = %q, want []", got)
+	}
+}
+
+func TestPickLocalFolderReturnsThePath(t *testing.T) {
+	s, st, h := newTestServer(t)
+	st.pickPath = "/home/alice/Photos"
+
+	w := req(t, h, "POST", "/api/browse/local", s.Token(), "127.0.0.1:1234", "{}")
+	if w.Code != http.StatusOK {
+		t.Fatalf("pick local folder = %d: %s", w.Code, w.Body.String())
+	}
+	var got struct {
+		Path string `json:"path"`
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &got); err != nil {
+		t.Fatal(err)
+	}
+	if got.Path != "/home/alice/Photos" {
+		t.Errorf("path = %q, want /home/alice/Photos", got.Path)
+	}
+}
+
+// Cancelling the dialog is an ordinary outcome, not an error: an empty path
+// with a 200 must not be confused with "no picker is available at all".
+func TestPickLocalFolderReportsUnavailableSeparatelyFromCancel(t *testing.T) {
+	s, st, h := newTestServer(t)
+	st.pickErr = errors.New("no folder picker is available on this system")
+
+	w := req(t, h, "POST", "/api/browse/local", s.Token(), "127.0.0.1:1234", "{}")
+	if w.Code != http.StatusNotImplemented {
+		t.Fatalf("pick local folder with no picker = %d, want 501: %s", w.Code, w.Body.String())
 	}
 }
