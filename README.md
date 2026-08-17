@@ -39,9 +39,11 @@ automatic purge after a configurable retention window.
 SQLite FTS5. Accent-insensitive, so `cafe` finds `café`. Not full-text inside
 documents.
 
-**Preview** — image thumbnails generated and cached on demand, a full-screen
-viewer with keyboard navigation, video and audio players with seek support,
-PDFs, and a text/code viewer.
+**Preview** — image thumbnails generated and cached on demand, including HEIC
+(iPhone photos, decoded in a WebAssembly sandbox so a malformed file can't
+become a native-code exploit) and the embedded JPEG preview inside Canon,
+Nikon and Sony RAW files. A full-screen viewer with keyboard navigation, video
+and audio players with seek support, PDFs, and a text/code viewer.
 
 **Sharing** — share a space or any folder inside it with another user as viewer,
 editor, or manager. Or create an unlisted public link with an optional password,
@@ -51,6 +53,11 @@ contributors nothing about the folder's contents.
 **Multi-user** — email and password sign-in, admin-issued invite links, per-user
 personal spaces, space membership with viewer/editor/manager roles, and an admin
 panel for users, invites, storage usage, runtime settings, and the audit log.
+
+**Storage quotas** — cap how much each user's spaces may hold; 0 is unlimited,
+the default. Charged to whoever owns a space, so a shared space's storage cost
+belongs to the person who created it. A user sees their own usage in Settings;
+an admin sets and sees everyone's from Administration.
 
 **File history** — turn on versioning and replacing a file keeps the old copy,
 restorable from the file's history. On most filesystems a version is a *second
@@ -81,6 +88,11 @@ rclone at `/dav/`. Generate a per-device token in Settings rather than handing a
 client your account password: the password never reaches the client, and each
 device is revocable on its own.
 
+**Sync clients** — a desktop client (Windows, macOS, Linux) that keeps a real
+folder in step with a space in both directions, and an Android app for
+background camera-roll backup plus browsing and uploading. See
+[Sync clients](#sync-clients) below.
+
 **Out-of-band changes** — drop files in over `rsync`, SMB, or `mv` and they show
 up within seconds, via a filesystem watcher that is on by default. On network
 storage (NFS, SMB, sshfs) the watcher turns itself off, because inotify there
@@ -94,10 +106,22 @@ Stated plainly so nothing here is a surprise:
 
 | Not built | Notes |
 |---|---|
-| **Email invites** | Notification emails work when SMTP is set. Invites are still links you copy and send yourself. |
-| **HEIC / camera RAW thumbnails** | Needs libvips or ffmpeg, which would end the static single binary. **iPhone photos will not get thumbnails.** |
 | **Video transcoding** | Direct play only: H.264/AAC in MP4, VP9/Opus in WebM. An MKV with DTS audio will download but not play. |
-| **Sync clients, versioning, quotas, OIDC, S3** | Planned. See `SCOPE.md`. |
+| **AVIF thumbnails** | The WASM decoder handles HEIC (HEVC), not AVIF (AV1). Browsers render AVIF natively, so it previews but has no grid tile. |
+| **A virtual "online only" drive** | The desktop client only offers a real folder kept in sync (`ModeSync`). Windows CloudFilter, macOS File Provider, and FUSE mounts are design notes, not code. |
+| **WebDAV for a folder grant, or for an S3 space** | WebDAV exposes whole spaces you're a member of; a folder shared with you shows up in the web UI, not `/dav/`. S3 spaces don't mount over WebDAV at all — see [Storing a space on S3](#storing-a-space-on-s3). |
+| **Converting a space between local and S3** | A space is created as one or the other and stays that way; no in-place migration. |
+| **Token scopes** | An app token (used by WebDAV, the sync clients, and the JSON API) currently carries your full account authority except account management itself, which is hand-fenced. A leaked device token is a bigger problem than it will be once scopes land. |
+
+Two more worth knowing, both narrower than they sound:
+
+- **Canon CR3, Fuji RAF, Olympus ORF and Panasonic RW2 previews are untested
+  against real files.** DNG, NEF, CR2 and ARW have been. The mechanism is the
+  same container walk for all of them; only the untested ones might turn up a
+  format quirk.
+- **A file replaced by `rsync` or SMB has no version history** — the old bytes
+  are gone before the scanner sees the change. File history only ever sees
+  writes made through the app, WebDAV, or a sync client.
 
 A streamed ZIP also has no `Content-Length`, so your browser shows no progress
 bar while it downloads. That is inherent to generating it on the fly.
@@ -127,11 +151,15 @@ Every flag has a `DORMER_`-prefixed environment variable.
 | `--oidc-admin-groups` | `DORMER_OIDC_ADMIN_GROUPS` | — | Comma-separated groups granting admin. Empty keeps admin entirely local |
 | `--trust-proxy` | `DORMER_TRUST_PROXY` | `false` | Trust `X-Forwarded-For`. **Only enable behind a proxy you control** — otherwise clients spoof their address and bypass login throttling |
 | — | `DORMER_ADMIN_EMAIL` / `_PASSWORD` | — | Creates the first admin, applied only while no users exist |
-| — | `DORMER_SMTP_HOST` / `_PORT` / `_USER` / `_PASS` / `_FROM` | — | Optional. Sends notification emails. Nothing breaks when unset |
+| — | `DORMER_SMTP_HOST` / `_PORT` / `_USER` / `_PASS` / `_FROM` | — | Optional. Sends notification and invite emails. Nothing breaks when unset — invites fall back to a link you copy yourself |
 
 Behind a reverse proxy, set `--base-url` so share links are correct, and do not
 impose a request timeout on `/api/spaces/*/zip` or file downloads — they are
 legitimately long-lived.
+
+SMTP is set with the flags above, not from the web UI — but once it's set,
+**Administration → Email** sends a one-off test message so you find out
+whether it actually delivers before an invite silently goes nowhere.
 
 ## File history
 
@@ -179,6 +207,30 @@ shared with other applications.
 Two-factor authentication is not asked for on top of SSO: how strongly the
 person was authenticated is the provider's decision, and it already has that
 policy.
+
+## Storage quotas
+
+Unlimited by default. From Administration, set a user's cap in GB; 0 clears
+it. The number charged against it is current files plus trash plus kept
+versions in every space that user **owns** — a shared space's storage cost
+belongs to whoever created it, not to whoever happens to upload into it,
+because there is no separate per-uploader accounting to charge instead.
+
+A write that would go over is refused before anything lands on disk — at
+`Content-Length` for a single PUT, at the declared size for a resumable
+upload, and at the moment a WebDAV client closes the file, before the rename
+that would publish it. The JSON API answers with `507 Insufficient Storage`;
+WebDAV clients see whatever their library maps a write failure to, which for
+most is a generic error rather than a specific "you're full" message.
+
+Test the whole path with `curl` before relying on it for someone else's
+account:
+
+```bash
+curl -s -X PUT https://your-host/api/admin/users/<userId>/quota \
+  -H "Authorization: Bearer <an-admin-app-token>" \
+  -H 'Content-Type: application/json' -d '{"quotaBytes": 5368709120}'
+```
 
 ## Running as the right user
 
@@ -303,6 +355,30 @@ registry change; `rclone mount` is the better experience there. Folder shares
 that were granted to you do not appear over WebDAV — only spaces you are a
 member of — so use the web UI for those.
 
+## Sync clients
+
+`clients/` in this repo builds two things beyond the server:
+
+**Desktop** (`dormer-sync`, Windows/macOS/Linux) keeps a real folder on disk in
+step with a space, both directions. It pulls the server's changes, then pushes
+local edits, in that order, so "both sides changed it" is a real conflict and
+not an artifact of stale state — never a silent last-writer-wins. Its settings
+live at a local page (`dormer-sync --open`, or the tray icon), which supports
+signing in with an app token or with your email and password directly; a
+password is traded for a token immediately and then forgotten, the same way
+the web UI's own login does. Build with `make release-clients`, or
+`cd clients && go build ./cmd/dormer-sync`.
+
+**Android** backs up a phone's camera roll in the background — optionally into
+a per-device subfolder, so two phones backing up to one space don't collide —
+and can browse, download, and upload to any space you belong to. A share-sheet
+target ("Send to Dormer") uploads from any other app. CI attaches a debug APK
+to every build as an artifact; there is no Play Store listing yet (see
+`clients/android/README.md`).
+
+Neither client exists on iOS. See `SCOPE.md` §5 for the reasoning behind
+building these instead of, say, mimicking an existing sync protocol.
+
 ## Backup
 
 Your files are plain files, so restic, borg, kopia, rclone, rsync, and
@@ -412,10 +488,14 @@ run as artifacts, with a `SHA256SUMS` file.
 Needs Go 1.25+ (`golang.org/x/image` requires it) and Node 20+.
 
 ```bash
-make build      # UI + binary, output at bin/dormer
-make test       # go test ./...
-make release    # static binaries for linux/darwin/windows into dist/
+make build            # UI + binary, output at bin/dormer
+make test             # go test ./...
+make release          # static binaries for linux/darwin/windows into dist/
+make release-clients  # desktop sync client binaries into dist/
 ```
+
+The Android app is a separate build with its own toolchain (JDK, Android SDK)
+and is not part of `make`; see `clients/android/README.md`.
 
 `make web` copies the Vite output into `internal/webui/dist`, which is what
 `embed.FS` reads. Building Go without that step embeds a stale UI.
