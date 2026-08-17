@@ -25,7 +25,9 @@ object Naming {
      */
     fun remotePath(folder: String, takenAt: Long, name: String, zone: ZoneId = ZoneId.systemDefault()): String {
         val at = Instant.ofEpochMilli(takenAt).atZone(zone)
-        val dir = "${folder.trim('/')}/${YEAR.format(at)}/${MONTH.format(at)}"
+        val trimmed = folder.trim('/')
+        val root = trimmed.ifEmpty { "Camera" }
+        val dir = "$root/${YEAR.format(at)}/${MONTH.format(at)}"
         return "$dir/${sanitize(name)}"
     }
 

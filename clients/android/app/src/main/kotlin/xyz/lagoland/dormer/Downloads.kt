@@ -2,10 +2,14 @@ package xyz.lagoland.dormer
 
 import android.content.ContentValues
 import android.content.Context
+import android.net.Uri
 import android.os.Environment
 import android.provider.MediaStore
 import java.io.IOException
 import java.io.InputStream
+
+/** A file saved into Downloads: its display name and the content URI to open it by. */
+data class SavedDownload(val name: String, val uri: Uri)
 
 /**
  * Saves a downloaded file into the device's Downloads collection.
@@ -20,7 +24,7 @@ import java.io.InputStream
  */
 object Downloads {
 
-    fun save(context: Context, name: String, mimeType: String, body: InputStream): String {
+    fun save(context: Context, name: String, mimeType: String, body: InputStream): SavedDownload {
         val resolver = context.contentResolver
         val values = ContentValues().apply {
             put(MediaStore.MediaColumns.DISPLAY_NAME, name)
@@ -45,6 +49,6 @@ object Downloads {
         }
 
         resolver.update(uri, ContentValues().apply { put(MediaStore.MediaColumns.IS_PENDING, 0) }, null, null)
-        return name
+        return SavedDownload(name, uri)
     }
 }

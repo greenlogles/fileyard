@@ -24,6 +24,7 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Divider
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.FloatingActionButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
@@ -131,9 +132,97 @@ fun SignInScreen(vm: AppViewModel) {
 @Composable
 fun HomeScreen(vm: AppViewModel, onRequestPermissions: () -> Unit) {
     val prefs = vm.prefs
-    var backupOn by remember { mutableStateOf(prefs.backupEnabled) }
+
+    Column(
+        Modifier
+            .fillMaxSize()
+            .padding(20.dp)
+            .verticalScroll(rememberScrollState()),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        Row(
+            Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Column {
+                Text("Dormer", style = MaterialTheme.typography.headlineMedium)
+                Text(
+                    "${prefs.username} at ${prefs.serverUrl}",
+                    style = MaterialTheme.typography.bodySmall,
+                )
+                // Which build this is. Every CI run produces an APK that looks
+                // identical on the device otherwise, and a bug report against "the
+                // Android app" is not worth much without it.
+                Text(
+                    "Version ${xyz.lagoland.dormer.BuildConfig.VERSION_NAME}",
+                    style = MaterialTheme.typography.bodySmall,
+                )
+            }
+            TextButton(onClick = { vm.openSettings() }) { Text("Backup settings") }
+        }
+
+        Text("Spaces", style = MaterialTheme.typography.titleMedium)
+        vm.spaces.forEach { space ->
+            Card(
+                Modifier
+                    .fillMaxWidth()
+                    .clickable { vm.open(space, "") }
+            ) {
+                Column(Modifier.padding(16.dp)) {
+                    Text(space.name, style = MaterialTheme.typography.titleSmall)
+                    Text(
+                        if (space.isPersonal) "Personal" else space.role,
+                        style = MaterialTheme.typography.bodySmall,
+                    )
+                }
+            }
+        }
+
+        // A compact status line rather than the full backup card: the toggle
+        // is the one control worth having on the front screen, everything else
+        // lives one tap away in Settings now.
+        Card(Modifier.fillMaxWidth()) {
+            Row(
+                Modifier
+                    .fillMaxWidth()
+                    .padding(16.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Column {
+                    Text("Back up photos", style = MaterialTheme.typography.titleSmall)
+                    Text(
+                        prefs.lastRun.ifEmpty { "No backup has run yet." },
+                        style = MaterialTheme.typography.bodySmall,
+                    )
+                }
+                Switch(
+                    checked = vm.backupEnabled,
+                    onCheckedChange = {
+                        if (it) onRequestPermissions()
+                        vm.setBackupEnabled(it)
+                    },
+                )
+            }
+        }
+
+        if (vm.busy) CircularProgressIndicator()
+        vm.error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            OutlinedButton(onClick = { vm.refresh() }) { Text("Refresh") }
+            TextButton(onClick = { vm.signOut() }) { Text("Sign out") }
+        }
+    }
+}
+
+@Composable
+fun SettingsScreen(vm: AppViewModel, onRequestPermissions: () -> Unit, onBack: () -> Unit) {
+    val prefs = vm.prefs
     var wifiOnly by remember { mutableStateOf(prefs.wifiOnly) }
     var video by remember { mutableStateOf(prefs.includeVideo) }
+    var folder by remember { mutableStateOf(prefs.backupFolder) }
     var pickingSpace by remember { mutableStateOf(false) }
 
     Column(
@@ -143,18 +232,10 @@ fun HomeScreen(vm: AppViewModel, onRequestPermissions: () -> Unit) {
             .verticalScroll(rememberScrollState()),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        Text("Dormer", style = MaterialTheme.typography.headlineMedium)
-        Text(
-            "${prefs.username} at ${prefs.serverUrl}",
-            style = MaterialTheme.typography.bodySmall,
-        )
-        // Which build this is. Every CI run produces an APK that looks
-        // identical on the device otherwise, and a bug report against "the
-        // Android app" is not worth much without it.
-        Text(
-            "Version ${xyz.lagoland.dormer.BuildConfig.VERSION_NAME}",
-            style = MaterialTheme.typography.bodySmall,
-        )
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            TextButton(onClick = onBack) { Text("< Back") }
+            Text("Backup settings", style = MaterialTheme.typography.headlineSmall)
+        }
 
         Card(Modifier.fillMaxWidth()) {
             Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -165,9 +246,8 @@ fun HomeScreen(vm: AppViewModel, onRequestPermissions: () -> Unit) {
                 ) {
                     Text("Back up photos", style = MaterialTheme.typography.titleMedium)
                     Switch(
-                        checked = backupOn,
+                        checked = vm.backupEnabled,
                         onCheckedChange = {
-                            backupOn = it
                             if (it) onRequestPermissions()
                             vm.setBackupEnabled(it)
                         },
@@ -204,6 +284,19 @@ fun HomeScreen(vm: AppViewModel, onRequestPermissions: () -> Unit) {
                     }
                 }
 
+                OutlinedTextField(
+                    value = folder,
+                    onValueChange = { folder = it; vm.setBackupFolder(it) },
+                    label = { Text("Subfolder") },
+                    placeholder = { Text("Camera") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                Text(
+                    "Where backed-up photos land inside the space, e.g. \"Camera\" or \"Camera-${android.os.Build.MODEL}\" if more than one device backs up here. Leave blank for the default.",
+                    style = MaterialTheme.typography.bodySmall,
+                )
+
                 Row(
                     Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
@@ -232,65 +325,52 @@ fun HomeScreen(vm: AppViewModel, onRequestPermissions: () -> Unit) {
                 )
                 OutlinedButton(
                     onClick = { onRequestPermissions(); vm.backUpNow() },
-                    enabled = backupOn && prefs.backupSpaceId.isNotEmpty(),
+                    enabled = vm.backupEnabled && prefs.backupSpaceId.isNotEmpty(),
                 ) { Text("Back up now") }
-            }
-        }
-
-        Text("Spaces", style = MaterialTheme.typography.titleMedium)
-        vm.spaces.forEach { space ->
-            Card(
-                Modifier
-                    .fillMaxWidth()
-                    .clickable { vm.open(space, "") }
-            ) {
-                Column(Modifier.padding(16.dp)) {
-                    Text(space.name, style = MaterialTheme.typography.titleSmall)
-                    Text(
-                        if (space.isPersonal) "Personal" else space.role,
-                        style = MaterialTheme.typography.bodySmall,
-                    )
-                }
             }
         }
 
         if (vm.busy) CircularProgressIndicator()
         vm.error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
-
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            OutlinedButton(onClick = { vm.refresh() }) { Text("Refresh") }
-            TextButton(onClick = { vm.signOut() }) { Text("Sign out") }
-        }
     }
 }
 
 @Composable
-fun BrowseScreen(vm: AppViewModel, space: Space, path: String, thumbs: ThumbLoader) {
-    Column(Modifier.fillMaxSize()) {
-        Column(Modifier.padding(16.dp)) {
-            Text(space.name, style = MaterialTheme.typography.titleMedium)
-            Text(
-                if (path.isEmpty()) "/" else "/$path",
-                style = MaterialTheme.typography.bodySmall,
-            )
-        }
-        Divider()
-        if (vm.busy) CircularProgressIndicator(Modifier.padding(16.dp))
-        vm.error?.let { Text(it, color = MaterialTheme.colorScheme.error, modifier = Modifier.padding(16.dp)) }
-        vm.notice?.let { Text(it, Modifier.padding(horizontal = 16.dp), style = MaterialTheme.typography.bodySmall) }
+fun BrowseScreen(vm: AppViewModel, space: Space, path: String, thumbs: ThumbLoader, onUpload: () -> Unit) {
+    Box(Modifier.fillMaxSize()) {
+        Column(Modifier.fillMaxSize()) {
+            Column(Modifier.padding(16.dp)) {
+                Text(space.name, style = MaterialTheme.typography.titleMedium)
+                Text(
+                    if (path.isEmpty()) "/" else "/$path",
+                    style = MaterialTheme.typography.bodySmall,
+                )
+            }
+            Divider()
+            if (vm.busy) CircularProgressIndicator(Modifier.padding(16.dp))
+            vm.error?.let { Text(it, color = MaterialTheme.colorScheme.error, modifier = Modifier.padding(16.dp)) }
+            vm.notice?.let { Text(it, Modifier.padding(horizontal = 16.dp), style = MaterialTheme.typography.bodySmall) }
 
-        LazyColumn(Modifier.fillMaxSize()) {
-            items(vm.entries, key = { it.path }) { entry ->
-                EntryRow(entry, space, thumbs) {
-                    if (entry.isDir) vm.open(space, entry.path) else vm.download(space, entry)
+            LazyColumn(Modifier.fillMaxSize()) {
+                items(vm.entries, key = { it.path }) { entry ->
+                    EntryRow(entry, space, thumbs) {
+                        if (entry.isDir) vm.open(space, entry.path) else vm.download(space, entry)
+                    }
                 }
-            }
-            if (vm.entries.isEmpty() && !vm.busy) {
-                item {
-                    Text("Empty folder.", Modifier.padding(16.dp), style = MaterialTheme.typography.bodySmall)
+                if (vm.entries.isEmpty() && !vm.busy) {
+                    item {
+                        Text("Empty folder.", Modifier.padding(16.dp), style = MaterialTheme.typography.bodySmall)
+                    }
                 }
             }
         }
+
+        FloatingActionButton(
+            onClick = onUpload,
+            modifier = Modifier
+                .align(Alignment.BottomEnd)
+                .padding(20.dp),
+        ) { Text("+") }
     }
 }
 

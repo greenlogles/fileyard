@@ -36,6 +36,10 @@ private fun App() {
         ActivityResultContracts.RequestMultiplePermissions()
     ) { /* A refusal is not fatal: the backup reports what it could not read. */ }
 
+    val filePicker = rememberLauncherForActivityResult(
+        ActivityResultContracts.OpenDocument()
+    ) { uri -> if (uri != null) vm.uploadFile(uri) }
+
     LaunchedEffect(vm.prefs.signedIn) {
         if (vm.prefs.signedIn) {
             vm.refresh()
@@ -50,13 +54,17 @@ private fun App() {
     when (val screen = vm.screen) {
         is Screen.SignIn -> SignInScreen(vm)
         is Screen.Home -> HomeScreen(vm) { permissions.launch(mediaPermissions()) }
+        is Screen.Settings -> {
+            BackHandler { vm.closeSettings() }
+            SettingsScreen(vm, onRequestPermissions = { permissions.launch(mediaPermissions()) }, onBack = { vm.closeSettings() })
+        }
         is Screen.Browse -> {
             // Built here rather than alongside the view model: a client cannot
             // be constructed before there is a server address, and on first
             // launch there is not one.
             val thumbs = remember(vm.prefs.serverUrl, vm.prefs.token) { ThumbLoader(vm.client()) }
             BackHandler { vm.up() }
-            BrowseScreen(vm, screen.space, screen.path, thumbs)
+            BrowseScreen(vm, screen.space, screen.path, thumbs) { filePicker.launch(arrayOf("*/*")) }
         }
     }
 }

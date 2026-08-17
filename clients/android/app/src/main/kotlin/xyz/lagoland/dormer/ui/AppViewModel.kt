@@ -9,19 +9,26 @@ import androidx.lifecycle.viewModelScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import android.net.Uri
+import android.provider.OpenableColumns
 import xyz.lagoland.dormer.Downloads
+import xyz.lagoland.dormer.Notifications
 import xyz.lagoland.dormer.Prefs
 import xyz.lagoland.dormer.backup.BackupQueue
 import xyz.lagoland.dormer.backup.BackupWorker
+import xyz.lagoland.dormer.backup.Naming
 import xyz.lagoland.dormer.net.ApiException
 import xyz.lagoland.dormer.net.DormerClient
 import xyz.lagoland.dormer.net.Entry
 import xyz.lagoland.dormer.net.SignIn
 import xyz.lagoland.dormer.net.Space
+import xyz.lagoland.dormer.net.Uploader
+import java.io.IOException
 
 sealed interface Screen {
     data object SignIn : Screen
     data object Home : Screen
+    data object Settings : Screen
     data class Browse(val space: Space, val path: String) : Screen
 }
 
@@ -41,6 +48,8 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     var entries by mutableStateOf<List<Entry>>(emptyList())
         private set
     var uploadedCount by mutableStateOf(0)
+        private set
+    var backupEnabled by mutableStateOf(prefs.backupEnabled)
         private set
 
     /**
@@ -120,12 +129,52 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         work { entries = client().listAll(space.id, path) }
     }
 
-    /** Saves a file into the device's Downloads folder. */
+    /** Saves a file into the device's Downloads folder and notifies when it's ready to open. */
     fun download(space: Space, entry: Entry) = work {
-        val name = client().open(space.id, entry.path).use { body ->
+        val saved = client().open(space.id, entry.path).use { body ->
             Downloads.save(getApplication(), entry.name, entry.mimeType, body.byteStream())
         }
-        notice = "Saved $name to Downloads"
+        notice = "Saved ${saved.name} to Downloads"
+        Notifications.notifyDownloaded(getApplication(), saved, entry.mimeType)
+    }
+
+    /**
+     * Uploads a document picked from outside the app into the folder currently
+     * being browsed.
+     *
+     * Mirrors [xyz.lagoland.dormer.ui.ShareActivity]'s send(): a picked URI
+     * carries a display name and size and nothing else dependable, and the size
+     * is what the resumable upload must declare up front.
+     */
+    fun uploadFile(uri: Uri) {
+        val s = screen
+        if (s !is Screen.Browse) return
+        work {
+            val resolver = getApplication<android.app.Application>().contentResolver
+            var name = "upload"
+            var size = -1L
+            resolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE), null, null, null)
+                ?.use { c ->
+                    if (c.moveToFirst()) {
+                        val n = c.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                        val sz = c.getColumnIndex(OpenableColumns.SIZE)
+                        if (n >= 0 && !c.isNull(n)) name = c.getString(n)
+                        if (sz >= 0 && !c.isNull(sz)) size = c.getLong(sz)
+                    }
+                }
+            if (size < 0) throw IOException("$name: the app that shared this did not say how large it is")
+
+            val c = client()
+            val existing = entries.associate { it.name to it.size }
+            val unique = Naming.uniqueName(Naming.sanitize(name), size, existing)
+            val dest = if (s.path.isEmpty()) unique else "${s.path}/$unique"
+
+            Uploader(c).upload(s.space.id, dest, size) {
+                resolver.openInputStream(uri) ?: throw IOException("cannot read $name")
+            }
+            notice = "Uploaded $unique"
+            entries = c.listAll(s.space.id, s.path)
+        }
     }
 
     var notice by mutableStateOf<String?>(null)
@@ -148,6 +197,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
     fun setBackupEnabled(on: Boolean) {
         prefs.backupEnabled = on
+        backupEnabled = on
         reschedule()
     }
 
@@ -160,12 +210,26 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         prefs.includeVideo = on
     }
 
+    /**
+     * Blank is left as-is rather than forced back to "Camera" here: [Naming]
+     * already falls back to "Camera" for an empty folder, so a device mid-typing
+     * a name does not get overwritten out from under it.
+     */
+    fun setBackupFolder(folder: String) {
+        prefs.backupFolder = folder
+    }
+
+    fun openSettings() { screen = Screen.Settings }
+
+    fun closeSettings() { screen = Screen.Home }
+
     fun backUpNow() = BackupWorker.runNow(getApplication(), prefs)
 
     private fun reschedule() = BackupWorker.schedule(getApplication(), prefs)
 
     fun signOut() {
         prefs.signOut()
+        backupEnabled = false
         BackupWorker.schedule(getApplication(), prefs)
         spaces = emptyList()
         entries = emptyList()
