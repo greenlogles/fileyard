@@ -195,7 +195,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         reschedule()
     }
 
-    fun setBackupEnabled(on: Boolean) {
+    fun updateBackupEnabled(on: Boolean) {
         prefs.backupEnabled = on
         backupEnabled = on
         reschedule()

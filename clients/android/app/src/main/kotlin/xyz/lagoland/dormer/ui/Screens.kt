@@ -201,7 +201,7 @@ fun HomeScreen(vm: AppViewModel, onRequestPermissions: () -> Unit) {
                     checked = vm.backupEnabled,
                     onCheckedChange = {
                         if (it) onRequestPermissions()
-                        vm.setBackupEnabled(it)
+                        vm.updateBackupEnabled(it)
                     },
                 )
             }
@@ -249,7 +249,7 @@ fun SettingsScreen(vm: AppViewModel, onRequestPermissions: () -> Unit, onBack: (
                         checked = vm.backupEnabled,
                         onCheckedChange = {
                             if (it) onRequestPermissions()
-                            vm.setBackupEnabled(it)
+                            vm.updateBackupEnabled(it)
                         },
                     )
                 }
