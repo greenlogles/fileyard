@@ -298,13 +298,18 @@
         "summary": "List spaces you can see",
         "responses": {
           "200": {
-            "description": "Spaces.",
+            "description": "Spaces, wrapped in an object rather than returned as a bare array. Decoding this as an array does not fail -- it yields nothing, and a client reports no spaces with no error to explain why.",
             "content": {
               "application/json": {
                 "schema": {
-                  "type": "array",
-                  "items": {
-                    "$ref": "#/components/schemas/Space"
+                  "type": "object",
+                  "properties": {
+                    "spaces": {
+                      "type": "array",
+                      "items": {
+                        "$ref": "#/components/schemas/Space"
+                      }
+                    }
                   }
                 }
               }

@@ -1,19 +1,28 @@
 // Command dormer-sync is the desktop sync client.
 //
-// Scaffolding: it connects and reports what it finds, which is enough to prove
-// the client module builds and the token works end to end. The engine and the
-// platform backends are not wired in yet.
+// It runs as one process holding three things: the sync engine, a local control
+// server that serves the settings and login pages, and a notification-area icon.
+//
+// The tray is the reason the process is shaped this way. systray takes over the
+// main thread -- macOS requires UI work there -- so the engine and the control
+// server run in goroutines and the tray owns main. On a headless machine
+// --no-tray skips it and the client is an ordinary daemon.
 package main
 
 import (
 	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"flag"
 	"fmt"
+	"log/slog"
 	"os"
 	"os/signal"
 	"syscall"
+	"time"
 
-	"github.com/greenlogles/dormer/clients/core"
+	"github.com/greenlogles/dormer/clients/tray"
+	"github.com/greenlogles/dormer/clients/ui"
 )
 
 func main() {
@@ -25,59 +34,102 @@ func main() {
 
 func run(args []string) error {
 	fs := flag.NewFlagSet("dormer-sync", flag.ContinueOnError)
-	server := fs.String("server", os.Getenv("DORMER_SERVER"), "server URL, e.g. https://files.example.com")
-	token := fs.String("token", os.Getenv("DORMER_TOKEN"), "app token (dmr_...), created under Settings")
-	device := fs.String("device", hostname(), "this device's name, used in conflicted-copy filenames")
+	noTray := fs.Bool("no-tray", false, "run without a notification-area icon")
+	openUI := fs.Bool("open", false, "open the settings page in a browser at startup")
+	logLevel := fs.String("log-level", "info", "debug, info, warn, or error")
+	configDir := fs.String("config", "", "configuration directory (defaults to the platform's own)")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
-	if *server == "" || *token == "" {
-		return fmt.Errorf("--server and --token are required (or DORMER_SERVER / DORMER_TOKEN)")
+
+	log := newLogger(*logLevel)
+
+	dir := *configDir
+	if dir == "" {
+		var err error
+		if dir, err = ui.ConfigDir(); err != nil {
+			return err
+		}
+	}
+
+	// A daemon already running owns the config and the control port. Starting a
+	// second one would have two processes writing one config file and syncing
+	// the same folders against each other. So: hand the user the running one's
+	// settings page instead, which is what they wanted by launching it again.
+	if existing, err := ui.DialConfig(dir); err == nil {
+		probe, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		alive := existing.Alive(probe)
+		cancel()
+		if alive {
+			log.Info("a sync client is already running; opening its settings")
+			return openBrowser(context.Background(), existing.URL(), existing.Token())
+		}
+		// Not alive: a stale file from a crash. Clearing it keeps the next
+		// start from taking this branch forever.
+		ui.RemoveEndpoint(dir)
 	}
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
-	c, err := core.New(*server, *token, core.WithDevice(*device))
+	d, err := newDaemon(dir, log)
 	if err != nil {
 		return err
 	}
 
-	// Resolve the account first: the cheapest way to find out that a token has
-	// been revoked, and it fails clearly here rather than at the first file.
-	user, err := c.Me(ctx)
+	control, err := ui.New(d, log)
 	if err != nil {
-		if core.IsUnauthorized(err) {
-			return fmt.Errorf("the server rejected this token; create a new one under Settings: %w", err)
+		return err
+	}
+	if err := control.Start(ctx); err != nil {
+		return err
+	}
+	defer control.Stop(context.Background())
+
+	// Published for the tray and for a second launch to find.
+	if err := control.WriteEndpoint(dir); err != nil {
+		return err
+	}
+	defer ui.RemoveEndpoint(dir)
+
+	if *openUI {
+		if err := openBrowser(ctx, control.URL(), control.Token()); err != nil {
+			log.Warn("could not open a browser", "error", err)
 		}
-		return err
 	}
-	fmt.Printf("connected to %s as %s\n", *server, user.Email)
 
-	spaces, err := c.Spaces(ctx)
-	if err != nil {
-		return err
-	}
-	if len(spaces) == 0 {
-		fmt.Println("no spaces are visible to this account")
+	// TODO: start an engine per configured mount once a platform backend
+	// exists. Until then the client serves its interface and syncs nothing,
+	// which is the honest state of it.
+	log.Info("dormer-sync started", "config", dir, "ui", control.URL())
+
+	if *noTray {
+		<-ctx.Done()
 		return nil
 	}
-	fmt.Printf("\n%-38s %-8s %s\n", "SPACE", "ROLE", "NAME")
-	for _, sp := range spaces {
-		fmt.Printf("%-38s %-8s %s\n", sp.ID, sp.Role, sp.Name)
-	}
 
-	// Where the engine will pick up: a cursor per mount, then the journal.
-	fmt.Println()
-	for _, sp := range spaces {
-		feed, err := c.Changes(ctx, sp.ID, core.FromNow, 0)
-		if err != nil {
-			fmt.Printf("  %s: could not read the journal: %v\n", sp.Name, err)
-			continue
-		}
-		fmt.Printf("  %s: journal is at cursor %d\n", sp.Name, feed.Cursor)
-	}
+	// Blocks on the main goroutine until the user quits.
+	tray.Run(ctx, tray.Options{
+		Client: ui.Dial(ui.Endpoint{URL: control.URL(), Token: control.Token()}),
+		Log:    log,
+		OnQuit: stop,
+	})
 	return nil
+}
+
+func newLogger(level string) *slog.Logger {
+	var lvl slog.Level
+	switch level {
+	case "debug":
+		lvl = slog.LevelDebug
+	case "warn":
+		lvl = slog.LevelWarn
+	case "error":
+		lvl = slog.LevelError
+	default:
+		lvl = slog.LevelInfo
+	}
+	return slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: lvl}))
 }
 
 func hostname() string {
@@ -86,4 +138,13 @@ func hostname() string {
 		return "unknown-device"
 	}
 	return h
+}
+
+func newID() string {
+	raw := make([]byte, 8)
+	if _, err := rand.Read(raw); err != nil {
+		// Only on a broken system, and a mount id is not security-sensitive.
+		return fmt.Sprintf("m%d", time.Now().UnixNano())
+	}
+	return hex.EncodeToString(raw)
 }

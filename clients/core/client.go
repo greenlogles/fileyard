@@ -321,12 +321,20 @@ func (c *Client) Me(ctx context.Context) (*User, error) {
 }
 
 // Spaces lists what this account can see.
+//
+// The response is an object wrapping the array, not a bare array. Worth a
+// comment because decoding it as an array does not fail -- it yields an empty
+// slice and a client that reports no spaces at all, with no error anywhere to
+// explain why. This was written wrong first and only a call against a real
+// server found it.
 func (c *Client) Spaces(ctx context.Context) ([]Space, error) {
-	var out []Space
+	var out struct {
+		Spaces []Space `json:"spaces"`
+	}
 	if err := c.getJSON(ctx, "/api/spaces", &out); err != nil {
 		return nil, err
 	}
-	return out, nil
+	return out.Spaces, nil
 }
 
 // List returns one page of a directory.
