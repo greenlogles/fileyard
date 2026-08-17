@@ -471,6 +471,10 @@ needs neither Go nor Node:
 docker compose up -d
 ```
 
+For a take-and-run setup with a bind-mounted data folder instead of a named
+volume, or to try Postgres or an S3-backed space without configuring anything
+by hand first, see [`examples/`](examples/).
+
 Images are published to `git.lagoland.xyz/greenlogles/dormer` for `linux/amd64`
 and `linux/arm64`. `:latest` follows the tip of `main`; to hold an install still,
 pin a version:

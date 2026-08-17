@@ -1,0 +1,27 @@
+# The default setup: SQLite, no other services, files on a bind-mounted
+# folder next to this file. Start it:
+#
+#   export DORMER_UID=$(id -u) DORMER_GID=$(id -g)
+#   docker compose up -d
+#
+# Then open http://localhost:8080 and create the admin account.
+services:
+  dormer:
+    image: ${DORMER_IMAGE:-git.lagoland.xyz/greenlogles/dormer}:${DORMER_TAG:-latest}
+    restart: unless-stopped
+    # Runs as your own user so files under ./data are yours, not root's or a
+    # container-only uid's. See the top-level examples/README.md.
+    user: "${DORMER_UID:-1000}:${DORMER_GID:-1000}"
+    ports:
+      - "${DORMER_PORT:-8080}:8080"
+    volumes:
+      # A real folder, not a named volume -- ls it, back it up with any
+      # ordinary tool, or delete it to start over.
+      - ./data:/data
+    environment:
+      DORMER_DATA: /data
+      DORMER_ADDR: ":8080"
+      DORMER_LOG_LEVEL: ${DORMER_LOG_LEVEL:-info}
+      # Set this once you put the server behind a reverse proxy, so invite
+      # and share links point at the right address instead of the container.
+      DORMER_BASE_URL: ${DORMER_BASE_URL:-}

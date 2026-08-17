@@ -15,6 +15,12 @@ internal/webui/dist/
 *.db
 *.db-shm
 *.db-wal
+# what running the examples/ compose files writes -- generated locally,
+# never meant to be committed (this covers examples/*/data,
+# examples/*/garage-data, examples/*/garage-meta)
+examples/*/data/
+examples/*/garage-data/
+examples/*/garage-meta/
 
 # env / secrets
 .env

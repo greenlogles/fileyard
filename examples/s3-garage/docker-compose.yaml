@@ -1,0 +1,48 @@
+# Dormer with an S3-compatible space backed by Garage, a self-hosted object
+# store -- the cheapest way to try an S3 space with no cloud account. Start
+# it with ./setup.sh, not `docker compose up` directly: Garage needs a
+# one-time cluster layout and a bucket/key before it will serve anything, and
+# the script does both.
+services:
+  dormer:
+    image: ${DORMER_IMAGE:-git.lagoland.xyz/greenlogles/dormer}:${DORMER_TAG:-latest}
+    restart: unless-stopped
+    user: "${DORMER_UID:-1000}:${DORMER_GID:-1000}"
+    depends_on:
+      - garage
+    ports:
+      - "${DORMER_PORT:-8080}:8080"
+    volumes:
+      - ./data:/data
+    environment:
+      DORMER_DATA: /data
+      DORMER_ADDR: ":8080"
+      DORMER_LOG_LEVEL: ${DORMER_LOG_LEVEL:-info}
+      DORMER_BASE_URL: ${DORMER_BASE_URL:-}
+
+  garage:
+    image: dxflrs/garage:v1.0.1
+    restart: unless-stopped
+    # Runs as you too, so ./garage-data and ./garage-meta are yours -- same
+    # reason the dormer service does.
+    user: "${DORMER_UID:-1000}:${DORMER_GID:-1000}"
+    environment:
+      # setup.sh writes these into .env; docker compose loads it automatically.
+      GARAGE_RPC_SECRET: ${GARAGE_RPC_SECRET:?run ./setup.sh first}
+      GARAGE_ADMIN_TOKEN: ${GARAGE_ADMIN_TOKEN:?run ./setup.sh first}
+    volumes:
+      - ./garage.toml:/etc/garage.toml:ro
+      - ./garage-meta:/data/meta
+      - ./garage-data:/data/data
+    ports:
+      # Only the S3 API needs to be reachable from Dormer, which is on the
+      # same compose network as "garage:3900" -- these host ports exist so
+      # setup.sh (running on the host) can reach the admin API, and so you
+      # can point another S3 client (mc, rclone) at this Garage too.
+      - "127.0.0.1:3900:3900"
+      - "127.0.0.1:3903:3903"
+    healthcheck:
+      test: ["CMD", "/garage", "status"]
+      interval: 3s
+      timeout: 3s
+      retries: 20
