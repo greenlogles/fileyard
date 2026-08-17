@@ -51,14 +51,20 @@ release: web ## cross-compile static binaries for all platforms into dist/
 	done
 	@echo "done:" && ls -lh dist/
 
+# -H windowsgui on Windows, so launching it does not open a console window
+# behind the tray icon. That also removes stderr entirely, which is why the
+# client logs to a file and opens its settings page itself on a first run --
+# with no console, a printed address reaches nobody.
 release-clients: ## cross-compile the desktop sync client into dist/
 	@mkdir -p dist
 	@for p in $(CLIENT_PLATFORMS); do \
 		os=$${p%/*}; arch=$${p#*/}; ext=""; \
 		[ "$$os" = "windows" ] && ext=".exe"; \
+		flags="$(LDFLAGS)"; \
+		if [ "$$os" = "windows" ]; then flags="$$flags -H windowsgui"; fi; \
 		echo "  building dist/dormer-sync-$$os-$$arch$$ext"; \
 		( cd clients && CGO_ENABLED=0 GOOS=$$os GOARCH=$$arch go build -trimpath \
-			-ldflags="$(LDFLAGS)" -o ../dist/dormer-sync-$$os-$$arch$$ext ./cmd/dormer-sync ) || exit 1; \
+			-ldflags="$$flags" -o ../dist/dormer-sync-$$os-$$arch$$ext ./cmd/dormer-sync ) || exit 1; \
 	done
 	@echo "done:" && ls -lh dist/dormer-sync-*
 

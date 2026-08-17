@@ -36,6 +36,9 @@ func (f *fakeState) SignIn(_ context.Context, url, token string) error {
 	return nil
 }
 func (f *fakeState) SignOut(context.Context) error { f.signedIn = false; return nil }
+func (f *fakeState) Spaces(context.Context) ([]SpaceView, error) {
+	return []SpaceView{{ID: "sp1", Name: "My Files", Role: "manager"}}, nil
+}
 func (f *fakeState) Mounts(context.Context) ([]MountView, error) {
 	return f.mounts, nil
 }
@@ -265,6 +268,27 @@ func TestEmptyMountsSerializeAsAnArray(t *testing.T) {
 	w := req(t, h, "GET", "/api/mounts", s.Token(), "127.0.0.1:1234", "")
 	if got := strings.TrimSpace(w.Body.String()); got != "[]" {
 		t.Errorf("empty mounts = %q, want []", got)
+	}
+}
+
+func TestSpacesAreOfferedToTheSettingsPage(t *testing.T) {
+	s, _, h := newTestServer(t)
+
+	w := req(t, h, "GET", "/api/spaces", s.Token(), "127.0.0.1:1234", "")
+	if w.Code != http.StatusOK {
+		t.Fatalf("spaces = %d, body %s", w.Code, w.Body.String())
+	}
+	var spaces []SpaceView
+	if err := json.Unmarshal(w.Body.Bytes(), &spaces); err != nil {
+		t.Fatal(err)
+	}
+	if len(spaces) != 1 || spaces[0].Name != "My Files" {
+		t.Errorf("spaces = %+v; the page would have nothing to choose from", spaces)
+	}
+
+	// And it needs the token like everything else.
+	if w := req(t, h, "GET", "/api/spaces", "", "127.0.0.1:1234", ""); w.Code != http.StatusUnauthorized {
+		t.Errorf("unauthenticated spaces = %d, want 401", w.Code)
 	}
 }
 

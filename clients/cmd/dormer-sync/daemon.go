@@ -166,6 +166,34 @@ func (d *daemon) SignOut(ctx context.Context) error {
 	return d.save()
 }
 
+// Spaces asks the server what this account can see.
+//
+// Not cached beyond the name lookup: a space added on the server should appear
+// in the settings page without restarting the client, and this is one small
+// request made only while someone is looking at the page.
+func (d *daemon) Spaces(ctx context.Context) ([]ui.SpaceView, error) {
+	d.mu.Lock()
+	c, err := d.client()
+	d.mu.Unlock()
+	if err != nil {
+		return nil, err
+	}
+
+	spaces, err := c.Spaces(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("list spaces: %w", err)
+	}
+
+	out := make([]ui.SpaceView, 0, len(spaces))
+	d.mu.Lock()
+	for _, sp := range spaces {
+		d.spaceNames[sp.ID] = sp.Name
+		out = append(out, ui.SpaceView{ID: sp.ID, Name: sp.Name, Role: sp.Role})
+	}
+	d.mu.Unlock()
+	return out, nil
+}
+
 func (d *daemon) Mounts(ctx context.Context) ([]ui.MountView, error) {
 	d.mu.Lock()
 	defer d.mu.Unlock()

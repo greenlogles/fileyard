@@ -221,6 +221,36 @@ async function refresh() {
   $("server-url").textContent = st.serverUrl || "";
   renderMounts(st.mounts || []);
   if (st.lastError) show("err", st.lastError);
+  await loadSpaces();
+}
+
+// Populated from the server rather than left for the user to paste an id into.
+// Refreshed only when the list is empty or has changed, so the five-second
+// poll does not reset a selection the user is in the middle of making.
+let spacesLoaded = "";
+async function loadSpaces() {
+  let spaces;
+  try {
+    spaces = await api("GET", "/api/spaces");
+  } catch (e) {
+    // The server may be unreachable while the rest of the page still works.
+    // Say so on the field rather than blanking the whole page.
+    const sel = $("space");
+    if (!sel.options.length) {
+      sel.innerHTML = `<option value="">Could not reach the server</option>`;
+    }
+    return;
+  }
+  const key = spaces.map((s) => s.id).join(",");
+  if (key === spacesLoaded) return;
+  spacesLoaded = key;
+
+  const sel = $("space");
+  const previous = sel.value;
+  sel.innerHTML = spaces.length
+    ? spaces.map((s) => `<option value="${escapeHTML(s.id)}">${escapeHTML(s.name)}</option>`).join("")
+    : `<option value="">No spaces on this account</option>`;
+  if (previous) sel.value = previous;
 }
 
 $("signin-btn").onclick = async () => {
@@ -267,8 +297,27 @@ $("mode").onchange = () => {
 };
 $("mode").onchange();
 
-refresh().catch((e) => show("err", e.message));
-setInterval(() => refresh().catch(() => {}), 5000);
+function noToken() {
+  // Reached when the page is opened without the token in the fragment --
+  // typically by copying the bare address out of a log. Previously this left a
+  // dead page: every call returned 401, neither section was ever unhidden, and
+  // there was nothing to click. Say what happened and how to get in.
+  $("subtitle").textContent = "This page needs the key the app prints when it starts.";
+  $("signin").hidden = true;
+  $("main").hidden = true;
+  $("msg").className = "msg err";
+  $("msg").innerHTML =
+    "Open this page from the <strong>Settings</strong> item in the Dormer Sync " +
+    "tray menu, or use the full address the app printed when it started &mdash; " +
+    "the part after the <code>#</code> is required.";
+}
+
+if (!token) {
+  noToken();
+} else {
+  refresh().catch((e) => show("err", e.message));
+  setInterval(() => refresh().catch(() => {}), 5000);
+}
 </script>
 </body>
 </html>

@@ -15,9 +15,11 @@ import (
 	"encoding/hex"
 	"flag"
 	"fmt"
+	"io"
 	"log/slog"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"syscall"
 	"time"
 
@@ -55,8 +57,6 @@ func run(args []string) error {
 		return nil
 	}
 
-	log := newLogger(*logLevel)
-
 	dir := *configDir
 	if dir == "" {
 		var err error
@@ -64,6 +64,7 @@ func run(args []string) error {
 			return err
 		}
 	}
+	log := newLogger(dir, *logLevel)
 
 	// A daemon already running owns the config and the control port. Starting a
 	// second one would have two processes writing one config file and syncing
@@ -105,7 +106,12 @@ func run(args []string) error {
 	}
 	defer ui.RemoveEndpoint(dir)
 
-	if *openUI {
+	// Open the settings page when asked, and also when there is nothing
+	// configured yet -- a first run has no other way in. The release build for
+	// Windows has no console, so a printed address would reach nobody, and the
+	// tray icon alone is not a discoverable enough starting point.
+	signedIn, _ := d.Status(ctx)
+	if *openUI || !signedIn.SignedIn {
 		if err := openBrowser(ctx, control.URL(), control.Token()); err != nil {
 			log.Warn("could not open a browser", "error", err)
 		}
@@ -114,7 +120,14 @@ func run(args []string) error {
 	// TODO: start an engine per configured mount once a platform backend
 	// exists. Until then the client serves its interface and syncs nothing,
 	// which is the honest state of it.
-	log.Info("dormer-sync started", "config", dir, "ui", control.URL())
+	//
+	// The address is logged with the token, because without it the page is
+	// unusable: every call is refused and there is nothing to click. Copying
+	// the bare address out of a log was exactly how that was discovered. This
+	// is a loopback-only credential, and anything that can read this log can
+	// already read endpoint.json beside it.
+	log.Info("dormer-sync started", "config", dir,
+		"ui", control.URL()+"/#"+control.Token())
 
 	if *noTray {
 		<-ctx.Done()
@@ -130,7 +143,16 @@ func run(args []string) error {
 	return nil
 }
 
-func newLogger(level string) *slog.Logger {
+// newLogger writes to a file in the config directory, and to stderr as well
+// when there is one.
+//
+// The file is not a nicety. The Windows build is linked -H windowsgui so that
+// launching it does not leave a console window behind the tray icon, and that
+// takes stderr with it -- without a file, a user whose client will not start
+// has nothing at all to send. It is opened in append mode and never rotated
+// here; the janitor equivalent for a desktop client is not worth its own
+// machinery until the file is a problem someone reports.
+func newLogger(dir, level string) *slog.Logger {
 	var lvl slog.Level
 	switch level {
 	case "debug":
@@ -142,7 +164,23 @@ func newLogger(level string) *slog.Logger {
 	default:
 		lvl = slog.LevelInfo
 	}
-	return slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: lvl}))
+
+	var w io.Writer = os.Stderr
+	if dir != "" {
+		if err := os.MkdirAll(dir, 0o700); err == nil {
+			// Owner-only: the log carries the local control URL, and that URL
+			// carries the token which controls this daemon.
+			f, err := os.OpenFile(filepath.Join(dir, "dormer-sync.log"),
+				os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
+			if err == nil {
+				// Both, so a terminal run still shows output and a windowsgui
+				// build still records it. Writing to a closed stderr on Windows
+				// is harmless.
+				w = io.MultiWriter(os.Stderr, f)
+			}
+		}
+	}
+	return slog.New(slog.NewTextHandler(w, &slog.HandlerOptions{Level: lvl}))
 }
 
 func hostname() string {

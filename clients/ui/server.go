@@ -78,6 +78,9 @@ type State interface {
 	SignIn(ctx context.Context, serverURL, token string) error
 	// SignOut discards the stored credential.
 	SignOut(ctx context.Context) error
+	// Spaces lists what the signed-in account can see on the server, so the
+	// settings page can offer a choice rather than asking for an opaque id.
+	Spaces(ctx context.Context) ([]SpaceView, error)
 	// Mounts lists configured mounts.
 	Mounts(ctx context.Context) ([]MountView, error)
 	// AddMount configures a new one.
@@ -112,6 +115,13 @@ type MountView struct {
 	Cursor  int64  `json:"cursor"`
 	Synced  bool   `json:"synced"`
 	Pending int    `json:"pending"`
+}
+
+// SpaceView is one space the account can see.
+type SpaceView struct {
+	ID   string `json:"id"`
+	Name string `json:"name"`
+	Role string `json:"role"`
 }
 
 // MountRequest is a new mount from the settings page.
@@ -174,7 +184,9 @@ func (s *Server) Start(ctx context.Context) error {
 			s.log.Error("the local control server stopped", "error", err)
 		}
 	}()
-	s.log.Info("local control interface listening", "url", s.URL())
+	// With the token, because the bare address is a page that refuses every
+	// call and offers nothing to click.
+	s.log.Info("local control interface listening", "url", s.URL()+"/#"+s.token)
 	return nil
 }
 
@@ -197,6 +209,7 @@ func (s *Server) handler() http.Handler {
 	mux.HandleFunc("GET /api/status", s.guard(s.handleStatus))
 	mux.HandleFunc("POST /api/signin", s.guard(s.handleSignIn))
 	mux.HandleFunc("POST /api/signout", s.guard(s.handleSignOut))
+	mux.HandleFunc("GET /api/spaces", s.guard(s.handleSpaces))
 	mux.HandleFunc("GET /api/mounts", s.guard(s.handleMounts))
 	mux.HandleFunc("POST /api/mounts", s.guard(s.handleAddMount))
 	mux.HandleFunc("DELETE /api/mounts/{id}", s.guard(s.handleRemoveMount))
@@ -301,6 +314,18 @@ func (s *Server) handleSignOut(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
+}
+
+func (s *Server) handleSpaces(w http.ResponseWriter, r *http.Request) {
+	sp, err := s.state.Spaces(r.Context())
+	if err != nil {
+		writeErr(w, http.StatusBadGateway, err.Error())
+		return
+	}
+	if sp == nil {
+		sp = []SpaceView{}
+	}
+	writeJSON(w, http.StatusOK, sp)
 }
 
 func (s *Server) handleMounts(w http.ResponseWriter, r *http.Request) {
