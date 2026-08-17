@@ -14,6 +14,12 @@ export interface User {
   disabled?: boolean;
 }
 
+export interface AdminUser extends User {
+  /** 0 means unlimited. */
+  quotaBytes: number;
+  usageBytes: number;
+}
+
 export interface Space {
   id: string;
   slug: string;
@@ -246,6 +252,7 @@ export const api = {
     request<{ recoveryCodes: string[]; note: string }>("POST", "/api/me/2fa/recovery", { password }),
   logout: () => request<void>("POST", "/api/auth/logout"),
   me: () => request<{ user: User; csrfToken: string }>("GET", "/api/me"),
+  meQuota: () => request<{ quotaBytes: number; usageBytes: number }>("GET", "/api/me/quota"),
   changePassword: (current: string, next: string) =>
     request<void>("POST", "/api/me/password", { current, new: next }),
 
@@ -328,16 +335,20 @@ export const api = {
   deleteLink: (linkId: string) => request<void>("DELETE", `/api/links/${linkId}`),
 
   // --- admin
-  adminUsers: () => request<{ users: User[] }>("GET", "/api/admin/users"),
+  adminUsers: () => request<{ users: AdminUser[] }>("GET", "/api/admin/users"),
   adminSetDisabled: (userId: string, disabled: boolean) =>
     request<void>("POST", `/api/admin/users/${userId}/disabled`, { disabled }),
   adminSetAdmin: (userId: string, isAdmin: boolean) =>
     request<void>("POST", `/api/admin/users/${userId}/admin`, { isAdmin }),
+  /** 0 clears the cap. */
+  adminSetQuota: (userId: string, quotaBytes: number) =>
+    request<void>("PUT", `/api/admin/users/${userId}/quota`, { quotaBytes }),
   adminDeleteUser: (userId: string) => request<void>("DELETE", `/api/admin/users/${userId}`),
   adminInvites: () => request<{ invites: Invite[] | null }>("GET", "/api/admin/invites"),
   adminCreateInvite: (email: string, isAdmin: boolean) =>
     request<{ url: string; note: string }>("POST", "/api/admin/invites", { email, isAdmin }),
   adminRevokeInvite: (id: string) => request<void>("DELETE", `/api/admin/invites/${id}`),
+  adminTestEmail: (to: string) => request<void>("POST", "/api/admin/mail/test", { to }),
   adminStats: () =>
     request<{
       appName: string;

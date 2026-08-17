@@ -27,6 +27,7 @@ import (
 	"github.com/greenlogles/dormer/internal/mail"
 	"github.com/greenlogles/dormer/internal/notify"
 	"github.com/greenlogles/dormer/internal/oidc"
+	"github.com/greenlogles/dormer/internal/quota"
 	"github.com/greenlogles/dormer/internal/secret"
 	"github.com/greenlogles/dormer/internal/selfcheck"
 	"github.com/greenlogles/dormer/internal/settings"
@@ -103,10 +104,12 @@ func run(args []string) error {
 		Keep:   cfg.VersionKeep,
 		MaxAge: cfg.VersionRetention,
 	})
+	quotaSvc := quota.New(database, authSvc)
 	fileSvc := files.NewService(spaceSvc, idx, cfg.MaxUploadBytes).
 		WithVersioning(versionSvc, func(ctx context.Context, spaceID string) bool {
 			return spaceSvc.Versioning(ctx, spaceID, cfg.Versioning)
-		}, log)
+		}, log).
+		WithQuota(quotaSvc)
 	trashSvc := files.NewTrashService(fileSvc, database, cfg.TrashRetention)
 	uploadSvc := files.NewUploadService(fileSvc, database)
 	linkSvc := share.NewService(database).WithLogger(log)
@@ -167,7 +170,7 @@ func run(args []string) error {
 			"allow_signup", cfg.OIDCAllowSignup)
 	}
 
-	davHandler := dav.NewHandler(authSvc, spaceSvc, log)
+	davHandler := dav.NewHandler(authSvc, spaceSvc, log).WithQuota(idx, quotaSvc)
 
 	if err := bootstrapAdmin(ctx, cfg, authSvc, spaceSvc, log); err != nil {
 		return err
@@ -202,6 +205,7 @@ func run(args []string) error {
 		Settings:  settingsStore,
 		Versions:  versionSvc,
 		SelfCheck: selfcheck.New(cfg.Data, spaceSvc),
+		Quota:     quotaSvc,
 		OIDC:      oidcProvider,
 		OIDCLink:  oidcLinker,
 		DAV:       davHandler, UI: webui.Handler(),

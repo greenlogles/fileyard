@@ -5,6 +5,7 @@ import (
 	"io"
 	"net/http"
 	"strconv"
+	"strings"
 
 	"github.com/greenlogles/dormer/internal/audit"
 	"github.com/greenlogles/dormer/internal/config"
@@ -13,17 +14,52 @@ import (
 	"github.com/greenlogles/dormer/internal/settings"
 )
 
+// adminUserDTO adds quota and current usage to the ordinary user DTO. Kept
+// separate from userDTO rather than adding the fields there, because userDTO
+// also rides on login and /api/me responses and there is no reason for those
+// to compute a usage query on every session check.
+type adminUserDTO struct {
+	userDTO
+	QuotaBytes int64 `json:"quotaBytes"`
+	UsageBytes int64 `json:"usageBytes"`
+}
+
 func (s *Server) handleAdminListUsers(w http.ResponseWriter, r *http.Request) {
 	users, err := s.auth.ListUsers(r.Context())
 	if err != nil {
 		s.writeServiceErr(w, r, err)
 		return
 	}
-	out := make([]userDTO, 0, len(users))
+	out := make([]adminUserDTO, 0, len(users))
 	for _, u := range users {
-		out = append(out, toUserDTO(&u))
+		dto := adminUserDTO{userDTO: toUserDTO(&u), QuotaBytes: u.QuotaBytes}
+		if s.quota != nil {
+			if used, err := s.quota.Usage(r.Context(), u.ID); err == nil {
+				dto.UsageBytes = used
+			}
+			// A usage query failing is logged nowhere and shown as 0 rather
+			// than failing the whole list: one user's row should not take
+			// down the admin panel for every account on the server.
+		}
+		out = append(out, dto)
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"users": out})
+}
+
+// handleAdminSetQuota caps a user's storage. 0 clears the cap.
+func (s *Server) handleAdminSetQuota(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		QuotaBytes int64 `json:"quotaBytes"`
+	}
+	if err := decodeJSON(r, &req); err != nil {
+		writeErr(w, http.StatusBadRequest, "invalid request body")
+		return
+	}
+	if err := s.auth.SetQuota(r.Context(), r.PathValue("userId"), req.QuotaBytes); err != nil {
+		s.writeServiceErr(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
 }
 
 func (s *Server) handleAdminSetDisabled(w http.ResponseWriter, r *http.Request) {
@@ -90,6 +126,34 @@ func (s *Server) handleAdminListInvites(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"invites": invites})
+}
+
+// handleAdminTestEmail proves the SMTP configuration actually delivers,
+// rather than an admin finding out only when the first real invite goes
+// nowhere. Distinct from creating an invite: it sends nothing an end user
+// would see and works even when there is no one yet to invite.
+func (s *Server) handleAdminTestEmail(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		To string `json:"to"`
+	}
+	if err := decodeJSON(r, &req); err != nil {
+		writeErr(w, http.StatusBadRequest, "invalid request body")
+		return
+	}
+	req.To = strings.TrimSpace(req.To)
+	if req.To == "" {
+		writeErr(w, http.StatusBadRequest, "an address is required")
+		return
+	}
+	if err := s.notify.SendTest(r.Context(), req.To); err != nil {
+		if errors.Is(err, notify.ErrMailNotConfigured) {
+			writeErr(w, http.StatusConflict, "SMTP is not configured")
+			return
+		}
+		s.writeServiceErr(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
 }
 
 func (s *Server) handleAdminCreateInvite(w http.ResponseWriter, r *http.Request) {

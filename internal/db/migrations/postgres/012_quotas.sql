@@ -1,0 +1,11 @@
+-- Per-user storage quotas.
+--
+-- 0 means unlimited, matching --max-upload-bytes's convention elsewhere in
+-- this codebase, so admins already know what an unset limit looks like.
+--
+-- A quota is charged to the space *owner*, not the uploader: files has no
+-- per-file uploader column, and inventing one just for quotas would mean a
+-- second, thinner ownership model living beside the one spaces already have.
+-- A shared space's storage cost belongs to whoever created it, the same
+-- person who decided to share it in the first place.
+ALTER TABLE users ADD COLUMN quota_bytes BIGINT NOT NULL DEFAULT 0;

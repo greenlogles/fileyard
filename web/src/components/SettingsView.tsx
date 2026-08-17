@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState, type FormEvent } from "react";
-import { api, formatDate, type AppToken, type Grant, type ShareLink, type User } from "../api";
+import { api, formatBytes, formatDate, type AppToken, type Grant, type ShareLink, type User } from "../api";
 import { TwoFactorSettings } from "./TwoFactorSettings";
 
 // Account-level settings, including the one place that answers "what have I
@@ -21,6 +21,8 @@ export function SettingsView({ user, onSignOut }: { user: User; onSignOut: () =>
   const [confirm, setConfirm] = useState("");
   const [busy, setBusy] = useState(false);
 
+  const [quota, setQuota] = useState<{ quotaBytes: number; usageBytes: number } | null>(null);
+
   const load = useCallback(async () => {
     try {
       const [g, l, t] = await Promise.all([
@@ -32,6 +34,13 @@ export function SettingsView({ user, onSignOut }: { user: User; onSignOut: () =>
       setError("");
     } catch (err: any) {
       setError(err.message || "Could not load your shares");
+    }
+    // Its own try/catch: an admin who has not set up quotas gets a 404 here,
+    // and that must not blank the rest of the page or the error above.
+    try {
+      setQuota(await api.meQuota());
+    } catch {
+      setQuota(null);
     }
   }, []);
 
@@ -76,6 +85,15 @@ export function SettingsView({ user, onSignOut }: { user: User; onSignOut: () =>
               <td style={{ color: "var(--text-muted)" }}>Role</td>
               <td>{user.isAdmin ? <span className="badge">administrator</span> : "user"}</td>
             </tr>
+            {quota && (
+              <tr>
+                <td style={{ color: "var(--text-muted)" }}>Storage</td>
+                <td>
+                  {formatBytes(quota.usageBytes)}
+                  {quota.quotaBytes > 0 ? ` of ${formatBytes(quota.quotaBytes)}` : " used, no limit set"}
+                </td>
+              </tr>
+            )}
           </tbody>
         </table>
 

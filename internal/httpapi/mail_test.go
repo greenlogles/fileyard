@@ -1,0 +1,95 @@
+package httpapi
+
+import (
+	"context"
+	"io"
+	"log/slog"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+
+	"github.com/greenlogles/dormer/internal/auth"
+	"github.com/greenlogles/dormer/internal/config"
+	"github.com/greenlogles/dormer/internal/dbtest"
+	"github.com/greenlogles/dormer/internal/notify"
+)
+
+type fakeMailer struct {
+	enabled bool
+	sent    []string
+}
+
+func (f *fakeMailer) Enabled() bool { return f.enabled }
+func (f *fakeMailer) Send(_ context.Context, to, subject, _ string) error {
+	f.sent = append(f.sent, to+"|"+subject)
+	return nil
+}
+
+func newMailFixture(t *testing.T, enabled bool) (http.Handler, string, *fakeMailer) {
+	t.Helper()
+	ctx := context.Background()
+	d := dbtest.Open(t)
+	log := slog.New(slog.NewTextHandler(io.Discard, nil))
+
+	as := auth.NewService(d)
+	admin, err := as.CreateUser(ctx, "admin@example.com", "password123", "Admin", true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	mailer := &fakeMailer{enabled: enabled}
+	srv := New(Deps{
+		Config: config.Config{},
+		Log:    log,
+		Auth:   as,
+		Notify: notify.NewService(d, mailer, "", log),
+		UI:     http.NotFoundHandler(),
+	})
+
+	adminTok, err := as.CreateAppToken(ctx, admin.ID, "admin-device", 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return srv.Handler(), adminTok.Token, mailer
+}
+
+func doMail(t *testing.T, h http.Handler, method, path, token, body string) *httptest.ResponseRecorder {
+	t.Helper()
+	r := httptest.NewRequest(method, path, strings.NewReader(body))
+	if token != "" {
+		r.Header.Set("Authorization", "Bearer "+token)
+	}
+	w := httptest.NewRecorder()
+	h.ServeHTTP(w, r)
+	return w
+}
+
+func TestAdminTestEmailSendsWhenConfigured(t *testing.T) {
+	h, adminTok, mailer := newMailFixture(t, true)
+
+	w := doMail(t, h, http.MethodPost, "/api/admin/mail/test", adminTok, `{"to":"someone@example.com"}`)
+	if w.Code != http.StatusOK {
+		t.Fatalf("test email = %d, body %s", w.Code, w.Body.String())
+	}
+	if len(mailer.sent) != 1 {
+		t.Fatalf("mailer received %d messages, want 1", len(mailer.sent))
+	}
+}
+
+func TestAdminTestEmailRefusedWhenSMTPUnconfigured(t *testing.T) {
+	h, adminTok, _ := newMailFixture(t, false)
+
+	w := doMail(t, h, http.MethodPost, "/api/admin/mail/test", adminTok, `{"to":"someone@example.com"}`)
+	if w.Code != http.StatusConflict {
+		t.Fatalf("test email with SMTP off = %d, want 409, body %s", w.Code, w.Body.String())
+	}
+}
+
+func TestAdminTestEmailRequiresAnAddress(t *testing.T) {
+	h, adminTok, _ := newMailFixture(t, true)
+
+	w := doMail(t, h, http.MethodPost, "/api/admin/mail/test", adminTok, `{"to":""}`)
+	if w.Code != http.StatusBadRequest {
+		t.Fatalf("test email with no address = %d, want 400", w.Code)
+	}
+}

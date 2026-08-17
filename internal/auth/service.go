@@ -48,6 +48,9 @@ type User struct {
 	IsAdmin     bool
 	Disabled    bool
 	CreatedAt   time.Time
+	// QuotaBytes caps how much this user's spaces may store; 0 is unlimited,
+	// matching the convention --max-upload-bytes already uses.
+	QuotaBytes int64
 }
 
 type Session struct {
@@ -187,6 +190,25 @@ func (s *Service) SetAdmin(ctx context.Context, userID string, isAdmin bool) err
 	return nil
 }
 
+// SetQuota caps how many bytes userID's spaces may store; 0 means unlimited.
+// Admin-only by convention of every other caller of this package -- a user
+// raising their own limit would make the setting decorative.
+func (s *Service) SetQuota(ctx context.Context, userID string, bytes int64) error {
+	if bytes < 0 {
+		return errors.New("quota must not be negative")
+	}
+	res, err := s.db.ExecContext(ctx,
+		`UPDATE users SET quota_bytes = ?, updated_at = ? WHERE id = ?`,
+		bytes, db.Now(), userID)
+	if err != nil {
+		return fmt.Errorf("update quota: %w", err)
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return ErrNotFound
+	}
+	return nil
+}
+
 func (s *Service) DeleteUser(ctx context.Context, userID string) error {
 	if err := s.guardLastAdmin(ctx, userID); err != nil {
 		return err
@@ -276,11 +298,12 @@ func (s *Service) Authenticate(ctx context.Context, email, password, rateKey str
 		displayName string
 		emailStored string
 		createdAt   int64
+		quotaBytes  int64
 	)
 	err := s.db.QueryRowContext(ctx, `
-		SELECT id, email, display_name, password_hash, is_admin, disabled, created_at
+		SELECT id, email, display_name, password_hash, is_admin, disabled, created_at, quota_bytes
 		FROM users WHERE email_lower = ?`, emailLower).
-		Scan(&id, &emailStored, &displayName, &hash, &isAdmin, &disabled, &createdAt)
+		Scan(&id, &emailStored, &displayName, &hash, &isAdmin, &disabled, &createdAt, &quotaBytes)
 
 	if errors.Is(err, sql.ErrNoRows) {
 		// Hash a dummy password anyway. Returning immediately makes an unknown
@@ -327,6 +350,7 @@ func (s *Service) Authenticate(ctx context.Context, email, password, rateKey str
 		DisplayName: displayName,
 		IsAdmin:     isAdmin == 1,
 		CreatedAt:   db.ToTime(createdAt),
+		QuotaBytes:  quotaBytes,
 	}, nil
 }
 
@@ -420,13 +444,14 @@ func (s *Service) ValidateSession(ctx context.Context, token string) (*User, *Se
 		isAdmin      int
 		disabled     int
 		createdAt    int64
+		quotaBytes   int64
 	)
 	err := s.db.QueryRowContext(ctx, `
 		SELECT s.user_id, s.csrf_token, s.expires_at, s.last_seen_at,
-		       u.email, u.display_name, u.is_admin, u.disabled, u.created_at
+		       u.email, u.display_name, u.is_admin, u.disabled, u.created_at, u.quota_bytes
 		FROM sessions s JOIN users u ON u.id = s.user_id
 		WHERE s.id = ?`, id).
-		Scan(&userID, &csrf, &expiresAt, &lastSeenAt, &email, &name, &isAdmin, &disabled, &createdAt)
+		Scan(&userID, &csrf, &expiresAt, &lastSeenAt, &email, &name, &isAdmin, &disabled, &createdAt, &quotaBytes)
 
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil, ErrSessionInvalid
@@ -454,6 +479,7 @@ func (s *Service) ValidateSession(ctx context.Context, token string) (*User, *Se
 			DisplayName: name,
 			IsAdmin:     isAdmin == 1,
 			CreatedAt:   db.ToTime(createdAt),
+			QuotaBytes:  quotaBytes,
 		}, &Session{
 			ID:        id,
 			UserID:    userID,
@@ -498,7 +524,7 @@ func (s *Service) PurgeExpired(ctx context.Context) error {
 
 // ---------------------------------------------------------------- helpers
 
-const selectUser = `SELECT id, email, display_name, is_admin, disabled, created_at FROM users`
+const selectUser = `SELECT id, email, display_name, is_admin, disabled, created_at, quota_bytes FROM users`
 
 type rowScanner interface{ Scan(dest ...any) error }
 
@@ -512,7 +538,7 @@ func scanUserRow(row rowScanner) (*User, error) {
 		isAdmin, disabled int
 		createdAt         int64
 	)
-	err := row.Scan(&u.ID, &u.Email, &u.DisplayName, &isAdmin, &disabled, &createdAt)
+	err := row.Scan(&u.ID, &u.Email, &u.DisplayName, &isAdmin, &disabled, &createdAt, &u.QuotaBytes)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, ErrNotFound
 	}

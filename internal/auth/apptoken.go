@@ -96,11 +96,11 @@ func (s *Service) VerifyAppToken(ctx context.Context, token string) (*User, erro
 	)
 	err := s.db.QueryRowContext(ctx, `
 		SELECT t.id, t.expires_at, t.last_used_at,
-		       u.id, u.email, u.display_name, u.is_admin, u.disabled, u.created_at
+		       u.id, u.email, u.display_name, u.is_admin, u.disabled, u.created_at, u.quota_bytes
 		FROM app_tokens t JOIN users u ON u.id = t.user_id
 		WHERE t.token_hash = ?`, HashToken(token)).
 		Scan(&tokenID, &expiresAt, &lastUsed,
-			&u.ID, &u.Email, &u.DisplayName, &isAdmin, &disabled, &createdAt)
+			&u.ID, &u.Email, &u.DisplayName, &isAdmin, &disabled, &createdAt, &u.QuotaBytes)
 
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, ErrTokenInvalid

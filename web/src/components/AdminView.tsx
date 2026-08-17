@@ -1,8 +1,14 @@
 import { useCallback, useEffect, useState } from "react";
-import { api, formatBytes, formatDate, type AuditEntry, type Invite, type User } from "../api";
+import { api, formatBytes, formatDate, type AdminUser, type AuditEntry, type Invite } from "../api";
 
 export function AdminView() {
-  const [users, setUsers] = useState<User[]>([]);
+  const [users, setUsers] = useState<AdminUser[]>([]);
+  // Keyed by user id, GB as typed so far. Only present while a row's quota
+  // field has been touched -- otherwise the cell shows the server's value.
+  // `load()` reruns after every admin action (disabling a different user,
+  // say), and without this an in-progress edit on one row would be wiped out
+  // by an unrelated click on another.
+  const [quotaEdits, setQuotaEdits] = useState<Record<string, string>>({});
   const [invites, setInvites] = useState<Invite[]>([]);
   const [stats, setStats] = useState<Awaited<ReturnType<typeof api.adminStats>> | null>(null);
   const [settings, setSettings] = useState<Setting[]>([]);
@@ -13,6 +19,9 @@ export function AdminView() {
   const [inviteEmail, setInviteEmail] = useState("");
   const [inviteAdmin, setInviteAdmin] = useState(false);
   const [freshInvite, setFreshInvite] = useState("");
+
+  const [testEmailTo, setTestEmailTo] = useState("");
+  const [testEmailBusy, setTestEmailBusy] = useState(false);
 
   const load = useCallback(async () => {
     try {
@@ -76,6 +85,35 @@ export function AdminView() {
             onSaved={load}
           />
         )}
+
+        <h2>Email</h2>
+        <p className="hint" style={{ marginBottom: 10 }}>
+          Confirms the configured SMTP server actually delivers, not just that the
+          flags parsed. Nothing here is saved -- SMTP is set with flags or environment
+          variables, not from this page.
+        </p>
+        <div style={{ display: "flex", gap: 6, marginBottom: 20, flexWrap: "wrap" }}>
+          <input className="input" style={{ flex: 1, minWidth: 200 }} placeholder="you@example.com"
+            value={testEmailTo} onChange={(e) => setTestEmailTo(e.target.value)} />
+          <button className="btn primary"
+            disabled={!testEmailTo.trim() || testEmailBusy}
+            onClick={async () => {
+              setTestEmailBusy(true);
+              // No reload needed -- a test send changes nothing on the server
+              // worth re-fetching, unlike the rest of act()'s callers.
+              try {
+                await api.adminTestEmail(testEmailTo.trim());
+                setNotice(`Test email sent to ${testEmailTo.trim()}.`);
+                setError("");
+              } catch (err: any) {
+                setError(err.message || "Could not send a test email");
+              } finally {
+                setTestEmailBusy(false);
+              }
+            }}>
+            {testEmailBusy ? "Sending…" : "Send test email"}
+          </button>
+        </div>
 
         <h2>Invitations</h2>
         <p className="hint" style={{ marginBottom: 10 }}>
@@ -163,7 +201,7 @@ export function AdminView() {
         </div>
         <table className="table">
           <thead>
-            <tr><th>Email</th><th>Name</th><th>Role</th><th>Status</th><th></th></tr>
+            <tr><th>Email</th><th>Name</th><th>Role</th><th>Status</th><th>Storage</th><th></th></tr>
           </thead>
           <tbody>
             {users.map((u) => (
@@ -172,6 +210,27 @@ export function AdminView() {
                 <td>{u.displayName}</td>
                 <td>{u.isAdmin ? <span className="badge">admin</span> : "user"}</td>
                 <td>{u.disabled ? <span className="badge warn">disabled</span> : "active"}</td>
+                <td style={{ whiteSpace: "nowrap" }}>
+                  {formatBytes(u.usageBytes)} of{" "}
+                  <input
+                    type="number" min={0} step={0.1}
+                    value={quotaEdits[u.id] ?? (u.quotaBytes ? String(u.quotaBytes / 1e9) : "")}
+                    placeholder="no limit"
+                    onChange={(e) => setQuotaEdits({ ...quotaEdits, [u.id]: e.target.value })}
+                    style={{ width: 70 }}
+                  />{" GB "}
+                  <button className="btn sm"
+                    onClick={() => act(async () => {
+                      const gb = parseFloat(quotaEdits[u.id] ?? "");
+                      const bytes = Number.isFinite(gb) && gb > 0 ? Math.round(gb * 1e9) : 0;
+                      await api.adminSetQuota(u.id, bytes);
+                      const next = { ...quotaEdits };
+                      delete next[u.id];
+                      setQuotaEdits(next);
+                    }, "Quota updated.")}>
+                    Set
+                  </button>
+                </td>
                 <td style={{ textAlign: "right", whiteSpace: "nowrap" }}>
                   <button className="btn sm"
                     onClick={() => act(() => api.adminSetAdmin(u.id, !u.isAdmin),

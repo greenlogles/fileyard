@@ -21,6 +21,7 @@ import (
 	"github.com/greenlogles/dormer/internal/index"
 	"github.com/greenlogles/dormer/internal/notify"
 	"github.com/greenlogles/dormer/internal/oidc"
+	"github.com/greenlogles/dormer/internal/quota"
 	"github.com/greenlogles/dormer/internal/selfcheck"
 	"github.com/greenlogles/dormer/internal/settings"
 	"github.com/greenlogles/dormer/internal/share"
@@ -54,6 +55,7 @@ type Server struct {
 	settings  *settings.Store
 	versions  *version.Service
 	selfcheck *selfcheck.Runner
+	quota     *quota.Service
 	oidc      *oidc.Provider
 	oidcLink  *oidc.Linker
 	dav       http.Handler
@@ -78,6 +80,7 @@ type Deps struct {
 	Settings  *settings.Store
 	Versions  *version.Service
 	SelfCheck *selfcheck.Runner
+	Quota     *quota.Service
 	OIDC      *oidc.Provider
 	OIDCLink  *oidc.Linker
 	DAV       http.Handler
@@ -91,7 +94,8 @@ func New(d Deps) *Server {
 		idx: d.Index, links: d.Links, thumbs: d.Thumbs,
 		notify: d.Notify, twofa: d.TwoFA, audit: d.Audit, watcher: d.Watcher, settings: d.Settings,
 		oidc: d.OIDC, oidcLink: d.OIDCLink, versions: d.Versions, selfcheck: d.SelfCheck,
-		dav: d.DAV, ui: d.UI,
+		quota: d.Quota,
+		dav:   d.DAV, ui: d.UI,
 	}
 }
 
@@ -128,6 +132,10 @@ func (s *Server) Handler() http.Handler {
 	// authenticated as. Everything else under /api/me manages the credentials
 	// themselves and is closed until scopes exist -- see denyTokenAuth.
 	authed.HandleFunc("GET /api/me", s.handleMe)
+	// Read-only and no more sensitive than the account's own storage numbers,
+	// so a sync client authenticated by token can ask too -- unlike everything
+	// else under /api/me, this is not fenced by denyTokenAuth.
+	authed.HandleFunc("GET /api/me/quota", s.handleMeQuota)
 	authed.HandleFunc("POST /api/me/password", denyTokenAuth(s.handleChangePassword))
 	authed.HandleFunc("GET /api/me/2fa", denyTokenAuth(s.handleTwoFAStatus))
 	authed.HandleFunc("POST /api/me/2fa/begin", denyTokenAuth(s.handleTwoFABegin))
@@ -207,10 +215,12 @@ func (s *Server) Handler() http.Handler {
 	authed.HandleFunc("GET /api/admin/users", s.requireAdmin(s.handleAdminListUsers))
 	authed.HandleFunc("POST /api/admin/users/{userId}/disabled", s.requireAdmin(s.handleAdminSetDisabled))
 	authed.HandleFunc("POST /api/admin/users/{userId}/admin", s.requireAdmin(s.handleAdminSetAdmin))
+	authed.HandleFunc("PUT /api/admin/users/{userId}/quota", s.requireAdmin(s.handleAdminSetQuota))
 	authed.HandleFunc("DELETE /api/admin/users/{userId}", s.requireAdmin(s.handleAdminDeleteUser))
 	authed.HandleFunc("DELETE /api/admin/users/{userId}/2fa", s.requireAdmin(s.handleAdminResetTwoFactor))
 	authed.HandleFunc("GET /api/admin/invites", s.requireAdmin(s.handleAdminListInvites))
 	authed.HandleFunc("POST /api/admin/invites", s.requireAdmin(s.handleAdminCreateInvite))
+	authed.HandleFunc("POST /api/admin/mail/test", s.requireAdmin(s.handleAdminTestEmail))
 	authed.HandleFunc("DELETE /api/admin/invites/{inviteId}", s.requireAdmin(s.handleAdminRevokeInvite))
 	authed.HandleFunc("GET /api/admin/stats", s.requireAdmin(s.handleAdminStats))
 	authed.HandleFunc("POST /api/admin/scan", s.requireAdmin(s.handleAdminScanAll))
@@ -648,6 +658,12 @@ func (s *Server) writeServiceErr(w http.ResponseWriter, r *http.Request, err err
 		writeErr(w, http.StatusConflict, err.Error())
 	case errors.Is(err, thumb.ErrUnsupported):
 		writeErr(w, http.StatusUnsupportedMediaType, "no preview available for this format")
+	case errors.Is(err, quota.ErrExceeded):
+		// 507, not 413: the file itself is not too large, the account is out
+		// of room for it. RFC 4918 defines the code for exactly this and
+		// WebDAV clients already understand it; the JSON API reuses it rather
+		// than inventing a second vocabulary for the same condition.
+		writeErr(w, http.StatusInsufficientStorage, err.Error())
 	default:
 		// Log the detail, tell the client nothing: internal errors often carry
 		// filesystem paths and SQL fragments.

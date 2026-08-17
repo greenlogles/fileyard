@@ -293,3 +293,21 @@ func (s *Service) SendInvite(ctx context.Context, to, inviterName, url string, e
 	}
 	return nil
 }
+
+// SendTest delivers a one-off message so an admin can prove SMTP actually
+// works end to end -- that the configured host accepts the credentials and
+// delivers, not just that the flags parsed. Deliberately not wired to any
+// other action: it exists only for the admin panel's "send a test email"
+// button.
+func (s *Service) SendTest(ctx context.Context, to string) error {
+	if !s.mailer.Enabled() {
+		return ErrMailNotConfigured
+	}
+	subject := "Test email from " + appName
+	body := "This is a test message from your " + appName + " server.\n\n" +
+		"If you received this, outgoing email is configured correctly.\n"
+	if err := s.mailer.Send(ctx, to, subject, body); err != nil {
+		return fmt.Errorf("send test email: %w", err)
+	}
+	return nil
+}

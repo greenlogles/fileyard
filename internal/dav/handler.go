@@ -1,6 +1,7 @@
 package dav
 
 import (
+	"context"
 	"crypto/sha256"
 	"crypto/subtle"
 	"encoding/hex"
@@ -10,6 +11,7 @@ import (
 	"time"
 
 	"github.com/greenlogles/dormer/internal/auth"
+	"github.com/greenlogles/dormer/internal/index"
 	"github.com/greenlogles/dormer/internal/space"
 	"golang.org/x/net/webdav"
 )
@@ -36,6 +38,8 @@ type Handler struct {
 	auth   *auth.Service
 	spaces *space.Service
 	log    *slog.Logger
+	quota  QuotaChecker
+	idx    *index.Scanner
 
 	// locks is shared across requests: a lock taken by one request must be
 	// visible to the next, which is the entire point of LOCK.
@@ -43,6 +47,13 @@ type Handler struct {
 
 	mu    sync.Mutex
 	creds map[string]cachedCred
+}
+
+// QuotaChecker reports whether a space owner has room for more bytes.
+// Defined here, at the consumer, so this package does not need to import
+// internal/quota just to know one method's shape.
+type QuotaChecker interface {
+	CheckAdd(ctx context.Context, ownerID string, addBytes int64) error
 }
 
 func NewHandler(authSvc *auth.Service, spaces *space.Service, log *slog.Logger) *Handler {
@@ -53,6 +64,16 @@ func NewHandler(authSvc *auth.Service, spaces *space.Service, log *slog.Logger) 
 		locks:  webdav.NewMemLS(),
 		creds:  map[string]cachedCred{},
 	}
+}
+
+// WithQuota enables quota enforcement on writes. idx is required alongside it
+// -- WebDAV writes bypass files.Service and are otherwise never reindexed
+// synchronously, so a quota check would read stale usage until the next scan
+// or watcher event. Not called, quota checking stays off.
+func (h *Handler) WithQuota(idx *index.Scanner, q QuotaChecker) *Handler {
+	h.idx = idx
+	h.quota = q
+	return h
 }
 
 func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -66,7 +87,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 	dav := &webdav.Handler{
 		Prefix:     Prefix,
-		FileSystem: NewFileSystem(h.spaces, userID, h.log),
+		FileSystem: NewFileSystem(h.spaces, userID, h.log, h.quota, h.idx),
 		LockSystem: h.locks,
 		Logger: func(req *http.Request, err error) {
 			if err != nil {

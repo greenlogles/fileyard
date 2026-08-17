@@ -49,7 +49,7 @@ type tableSpec struct {
 
 func tableSpecs() []tableSpec {
 	return []tableSpec{
-		{"users", []string{"id", "email", "email_lower", "display_name", "password_hash", "is_admin", "disabled", "created_at", "updated_at"},
+		{"users", []string{"id", "email", "email_lower", "display_name", "password_hash", "is_admin", "disabled", "created_at", "updated_at", "quota_bytes"},
 			func(d *Dump) *[]map[string]any { return &d.Users }},
 		{"spaces", []string{"id", "slug", "name", "owner_id", "is_personal", "created_at", "updated_at", "scanned_at"},
 			func(d *Dump) *[]map[string]any { return &d.Spaces }},

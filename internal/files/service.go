@@ -44,6 +44,23 @@ type Service struct {
 	// per-space override against the server default.
 	versioningFor func(ctx context.Context, spaceID string) bool
 	log           *slog.Logger
+
+	// quota is optional; nil means no limit is enforced.
+	quota QuotaChecker
+}
+
+// QuotaChecker reports whether a space owner has room for more bytes.
+// Defined here, at the consumer, rather than imported from internal/quota
+// directly -- Service does not otherwise need to know that package exists,
+// only that something can answer this one question.
+type QuotaChecker interface {
+	CheckAdd(ctx context.Context, ownerID string, addBytes int64) error
+}
+
+// WithQuota enables enforcement on Write and on resumable uploads.
+func (s *Service) WithQuota(q QuotaChecker) *Service {
+	s.quota = q
+	return s
 }
 
 func NewService(spaces *space.Service, idx *index.Scanner, maxUpload int64) *Service {
@@ -95,6 +112,16 @@ func (s *Service) captureVersion(ctx context.Context, w storage.AtomicWriter, ba
 		}
 		return nil
 	})
+}
+
+// checkQuota resolves the space's owner and asks whether they have room for
+// delta more bytes. delta may be negative, which is always allowed.
+func (s *Service) checkQuota(ctx context.Context, spaceID string, delta int64) error {
+	sp, err := s.spaces.Get(ctx, spaceID)
+	if err != nil {
+		return err
+	}
+	return s.quota.CheckAdd(ctx, sp.OwnerID, delta)
 }
 
 // lock serializes operations on one (space, path) pair.
@@ -298,18 +325,27 @@ func (s *Service) Write(ctx context.Context, spaceID, filePath string, r io.Read
 		return nil, err
 	}
 
+	// Stat unconditionally, not only under expectedETag: quota enforcement
+	// below needs the file's current size regardless of whether the caller
+	// asked for optimistic concurrency, and this is the one moment before
+	// Create where the destination is still the old file.
+	existingFI, statErr := backend.Stat(ctx, clean)
+	exists := statErr == nil
+	if statErr != nil && !errors.Is(statErr, storage.ErrNotFound) {
+		return nil, mapStorageErr(statErr)
+	}
+	var existingSize int64
+	if exists {
+		existingSize = existingFI.Size
+	}
+
 	if expectedETag != "" {
-		fi, err := backend.Stat(ctx, clean)
-		exists := err == nil
-		if err != nil && !errors.Is(err, storage.ErrNotFound) {
-			return nil, mapStorageErr(err)
-		}
 		// A file that has since been deleted is a conflict too, not a free
 		// create: the client based its edit on a version someone has removed,
 		// and silently recreating it would undo their delete without telling
 		// anyone. The refusal carries a nil Current to say exactly that.
-		if !exists || makeETag(fi) != expectedETag {
-			return nil, s.newConflict(ctx, spaceID, clean, fi, exists)
+		if !exists || makeETag(existingFI) != expectedETag {
+			return nil, s.newConflict(ctx, spaceID, clean, existingFI, exists)
 		}
 	}
 
@@ -338,6 +374,12 @@ func (s *Service) Write(ctx context.Context, spaceID, filePath string, r io.Read
 	if s.maxUpload > 0 && n > s.maxUpload {
 		w.Abort()
 		return nil, fmt.Errorf("%w: %d bytes", ErrTooLarge, n)
+	}
+	if s.quota != nil {
+		if err := s.checkQuota(ctx, spaceID, n-existingSize); err != nil {
+			w.Abort()
+			return nil, err
+		}
 	}
 	if err := w.Close(); err != nil {
 		return nil, err

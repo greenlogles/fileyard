@@ -21,10 +21,12 @@ import (
 	"log/slog"
 	"os"
 
+	"path"
 	"path/filepath"
 	"strings"
 	"time"
 
+	"github.com/greenlogles/dormer/internal/index"
 	"github.com/greenlogles/dormer/internal/space"
 	"github.com/greenlogles/dormer/internal/storage"
 	"github.com/greenlogles/dormer/internal/vfs"
@@ -36,12 +38,21 @@ type FileSystem struct {
 	spaces *space.Service
 	userID string
 	log    *slog.Logger
+	quota  QuotaChecker
+	// idx is set only alongside quota. WebDAV writes bypass files.Service and
+	// so are never reindexed synchronously the way an API write is -- normally
+	// fine, since the watcher and the periodic rescan are the correctness
+	// mechanism (CLAUDE.md). Quota usage is computed from the files table,
+	// though, and a check that reads yesterday's usage isn't a check. Indexing
+	// this one file inline is cheap and keeps that number honest without
+	// touching how WebDAV behaves when quotas are off.
+	idx *index.Scanner
 }
 
 var _ webdav.FileSystem = (*FileSystem)(nil)
 
-func NewFileSystem(spaces *space.Service, userID string, log *slog.Logger) *FileSystem {
-	return &FileSystem{spaces: spaces, userID: userID, log: log}
+func NewFileSystem(spaces *space.Service, userID string, log *slog.Logger, quota QuotaChecker, idx *index.Scanner) *FileSystem {
+	return &FileSystem{spaces: spaces, userID: userID, log: log, quota: quota, idx: idx}
 }
 
 // resolve splits a WebDAV path into the space it names and the path inside it,
@@ -246,7 +257,7 @@ func (f *FileSystem) OpenFile(ctx context.Context, name string, flag int, perm o
 	if err != nil {
 		return nil, err
 	}
-	return newAtomicFile(root, real, flag)
+	return newAtomicFile(ctx, root, real, sp.OwnerID, sp.ID, rel, f.quota, f.idx, flag)
 }
 
 // ---------------------------------------------------------------- file types
@@ -297,12 +308,24 @@ func (r *readFile) Readdir(count int) ([]fs.FileInfo, error) {
 // place (CLAUDE.md). A WebDAV client may seek and rewrite arbitrary ranges, so
 // the staging file must be a real seekable file rather than a buffer.
 type atomicFile struct {
-	tmp    *os.File
-	dest   string
-	closed bool
+	tmp     *os.File
+	dest    string
+	closed  bool
+	ctx     context.Context
+	ownerID string
+	spaceID string
+	relPath string
+	quota   QuotaChecker
+	idx     *index.Scanner
+	// existingSize is the destination's size before this write, read up front
+	// while it is still the old file -- the same reason files.Service.Write
+	// stats before Create. Close computes the delta against it rather than
+	// charging the whole new size, so overwriting a file with one the same
+	// size never trips a quota that has no room to spare.
+	existingSize int64
 }
 
-func newAtomicFile(spaceRoot, dest string, flag int) (*atomicFile, error) {
+func newAtomicFile(ctx context.Context, spaceRoot, dest, ownerID, spaceID, relPath string, quota QuotaChecker, idx *index.Scanner, flag int) (*atomicFile, error) {
 	if err := os.MkdirAll(filepath.Dir(dest), 0o750); err != nil {
 		return nil, err
 	}
@@ -312,6 +335,15 @@ func newAtomicFile(spaceRoot, dest string, flag int) (*atomicFile, error) {
 	}
 	tmp, err := os.CreateTemp(tmpDir, "dav-*")
 	if err != nil {
+		return nil, err
+	}
+
+	var existingSize int64
+	if fi, err := os.Stat(dest); err == nil {
+		existingSize = fi.Size()
+	} else if !errors.Is(err, os.ErrNotExist) {
+		tmp.Close()
+		os.Remove(tmp.Name())
 		return nil, err
 	}
 
@@ -344,7 +376,11 @@ func newAtomicFile(spaceRoot, dest string, flag int) (*atomicFile, error) {
 			return nil, err
 		}
 	}
-	return &atomicFile{tmp: tmp, dest: dest}, nil
+	return &atomicFile{
+		tmp: tmp, dest: dest, ctx: ctx, ownerID: ownerID, quota: quota,
+		spaceID: spaceID, relPath: relPath, idx: idx,
+		existingSize: existingSize,
+	}, nil
 }
 
 func (a *atomicFile) Write(p []byte) (int, error) { return a.tmp.Write(p) }
@@ -362,6 +398,20 @@ func (a *atomicFile) Close() error {
 	a.closed = true
 	name := a.tmp.Name()
 
+	if a.quota != nil {
+		fi, err := a.tmp.Stat()
+		if err != nil {
+			a.tmp.Close()
+			os.Remove(name)
+			return err
+		}
+		if err := a.quota.CheckAdd(a.ctx, a.ownerID, fi.Size()-a.existingSize); err != nil {
+			a.tmp.Close()
+			os.Remove(name)
+			return err
+		}
+	}
+
 	if err := a.tmp.Sync(); err != nil {
 		a.tmp.Close()
 		os.Remove(name)
@@ -378,6 +428,29 @@ func (a *atomicFile) Close() error {
 	if err := os.Rename(name, a.dest); err != nil {
 		os.Remove(name)
 		return err
+	}
+
+	if a.idx != nil {
+		// Best-effort: a failure here costs the next quota check one stale
+		// read, corrected at the next scan or watcher event -- not the file
+		// the user just uploaded, which is already safely on disk.
+		if fi, err := os.Stat(a.dest); err == nil {
+			parent := path.Dir(a.relPath)
+			if parent == "." {
+				parent = ""
+			}
+			ext := strings.ToLower(strings.TrimPrefix(path.Ext(a.relPath), "."))
+			a.idx.Upsert(a.ctx, index.Entry{
+				SpaceID: a.spaceID,
+				Path:    a.relPath,
+				Parent:  parent,
+				Name:    path.Base(a.relPath),
+				Ext:     ext,
+				Size:    fi.Size(),
+				ModTime: fi.ModTime(),
+				ETag:    index.MakeETag(fi.Size(), fi.ModTime()),
+			})
+		}
 	}
 	return nil
 }

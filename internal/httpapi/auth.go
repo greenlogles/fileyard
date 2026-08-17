@@ -123,6 +123,26 @@ func (s *Server) handleMe(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, dto)
 }
 
+// handleMeQuota reports the signed-in user's own cap and current usage, so the
+// settings page (and any client that wants to) can show "X of Y used" without
+// needing admin rights to ask about someone else's account.
+func (s *Server) handleMeQuota(w http.ResponseWriter, r *http.Request) {
+	if s.quota == nil {
+		writeErr(w, http.StatusNotFound, "quotas are not available")
+		return
+	}
+	u := userFrom(r.Context())
+	used, err := s.quota.Usage(r.Context(), u.ID)
+	if err != nil {
+		s.writeServiceErr(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]int64{
+		"quotaBytes": u.QuotaBytes,
+		"usageBytes": used,
+	})
+}
+
 func (s *Server) handleChangePassword(w http.ResponseWriter, r *http.Request) {
 	u := userFrom(r.Context())
 	var req struct {

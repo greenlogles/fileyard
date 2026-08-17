@@ -32,6 +32,24 @@ func (f *fakeMailer) count() int {
 	return len(f.sent)
 }
 
+func TestSendTestRefusesWhenMailIsNotConfigured(t *testing.T) {
+	svc, _ := newTest(t, &fakeMailer{enabled: false})
+	if err := svc.SendTest(context.Background(), "someone@example.com"); err != ErrMailNotConfigured {
+		t.Fatalf("SendTest with mail disabled = %v, want ErrMailNotConfigured", err)
+	}
+}
+
+func TestSendTestDeliversWhenEnabled(t *testing.T) {
+	mailer := &fakeMailer{enabled: true}
+	svc, _ := newTest(t, mailer)
+	if err := svc.SendTest(context.Background(), "someone@example.com"); err != nil {
+		t.Fatalf("SendTest: %v", err)
+	}
+	if mailer.count() != 1 {
+		t.Fatalf("mailer received %d messages, want 1", mailer.count())
+	}
+}
+
 func newTest(t *testing.T, mailer Mailer) (*Service, *db.DB) {
 	t.Helper()
 	ctx := context.Background()

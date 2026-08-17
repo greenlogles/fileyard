@@ -71,6 +71,21 @@ func (u *UploadService) Create(ctx context.Context, spaceID, filePath, userID st
 		return nil, err
 	}
 
+	if u.files.quota != nil {
+		// Failing here, before any staging file exists, means a client over
+		// quota finds out from the very first request rather than after
+		// transferring gigabytes it would only have to discard.
+		var existingSize int64
+		if fi, err := backend.Stat(ctx, clean); err == nil {
+			existingSize = fi.Size
+		} else if !errors.Is(err, storage.ErrNotFound) {
+			return nil, mapStorageErr(err)
+		}
+		if err := u.files.checkQuota(ctx, spaceID, size-existingSize); err != nil {
+			return nil, err
+		}
+	}
+
 	id := auth.NewID()
 	tempName := "upload-" + id
 	tempPath := stagePath(backend, tempName)
