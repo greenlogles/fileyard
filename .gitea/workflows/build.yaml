@@ -10,9 +10,14 @@
 # platform-specific syscall, say) and should report as early as it can. It
 # publishes nothing but a build artifact.
 #
-# Requires two repository secrets for the image push:
+# Requires two repository secrets, for the image push only:
 #   REGISTRY_USERNAME  a Gitea account with write access to the package registry
 #   REGISTRY_TOKEN     that account's access token, scope: write:package
+#
+# The release job needs neither. It uses the job token act_runner injects, with
+# `permissions: contents: write` declared on the job -- releases and packages
+# are separate scopes, so REGISTRY_TOKEN could not publish a release even if it
+# were reused here.
 name: build
 
 on:
@@ -305,6 +310,17 @@ jobs:
     needs: [clients, binaries, test, test-postgres, test-s3]
     runs-on: ubuntu-latest
     if: github.event_name == 'push' && github.ref_type == 'tag'
+    # Declared rather than inherited, because Gitea has two defaults and one of
+    # them does not work here: a "permissive" instance gives the job token write
+    # access to most units, but a "restricted" one gives read-only on code,
+    # releases and packages. Asking for what this job needs makes it behave the
+    # same on both.
+    #
+    # `contents` covers code and releases; it is not the same scope as
+    # `packages`, which is what the image push uses. A token scoped only to
+    # write:package cannot create a release or attach an asset to one.
+    permissions:
+      contents: write
     steps:
       - uses: actions/checkout@v4
 
@@ -332,8 +348,13 @@ jobs:
       # from a runner.
       - name: Publish the release
         env:
-          # Provided by act_runner. A PAT with write:repository works too if the
-          # instance does not inject one.
+          # The job token act_runner injects, narrowed by the permissions block
+          # above. Deliberately not REGISTRY_TOKEN: that one is scoped
+          # write:package for the image push, and packages and releases are
+          # different scopes in Gitea -- a package token cannot create a release.
+          #
+          # If an instance injects no job token, a PAT with write:repository
+          # works in its place.
           TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           set -euo pipefail
