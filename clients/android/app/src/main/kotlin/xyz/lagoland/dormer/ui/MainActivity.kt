@@ -1,0 +1,80 @@
+package xyz.lagoland.dormer.ui
+
+import android.Manifest
+import android.os.Build
+import android.os.Bundle
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.compose.setContent
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.remember
+import androidx.lifecycle.viewmodel.compose.viewModel
+import xyz.lagoland.dormer.backup.BackupWorker
+
+class MainActivity : ComponentActivity() {
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        setContent {
+            MaterialTheme {
+                Surface {
+                    App()
+                }
+            }
+        }
+    }
+}
+
+@androidx.compose.runtime.Composable
+private fun App() {
+    val vm: AppViewModel = viewModel()
+
+    val permissions = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestMultiplePermissions()
+    ) { /* A refusal is not fatal: the backup reports what it could not read. */ }
+
+    LaunchedEffect(vm.prefs.signedIn) {
+        if (vm.prefs.signedIn) {
+            vm.refresh()
+            // Re-assert the schedule on every launch. WorkManager keeps it
+            // across reboots, but an app that was force-stopped has had its
+            // work cancelled by the system and would otherwise show a switch
+            // that says "on" above nothing at all.
+            BackupWorker.schedule(vm.getApplication(), vm.prefs)
+        }
+    }
+
+    when (val screen = vm.screen) {
+        is Screen.SignIn -> SignInScreen(vm)
+        is Screen.Home -> HomeScreen(vm) { permissions.launch(mediaPermissions()) }
+        is Screen.Browse -> {
+            // Built here rather than alongside the view model: a client cannot
+            // be constructed before there is a server address, and on first
+            // launch there is not one.
+            val thumbs = remember(vm.prefs.serverUrl, vm.prefs.token) { ThumbLoader(vm.client()) }
+            BackHandler { vm.up() }
+            BrowseScreen(vm, screen.space, screen.path, thumbs)
+        }
+    }
+}
+
+/**
+ * The camera-roll permissions for this device.
+ *
+ * Split at 33, where one storage permission became per-type ones, and
+ * notifications became a runtime permission -- without which a foreground
+ * upload has no notification to show and the OS refuses to start it.
+ */
+private fun mediaPermissions(): Array<String> = buildList {
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+        add(Manifest.permission.READ_MEDIA_IMAGES)
+        add(Manifest.permission.READ_MEDIA_VIDEO)
+        add(Manifest.permission.POST_NOTIFICATIONS)
+    } else {
+        add(Manifest.permission.READ_EXTERNAL_STORAGE)
+    }
+    add(Manifest.permission.ACCESS_MEDIA_LOCATION)
+}.toTypedArray()

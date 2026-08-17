@@ -1,0 +1,120 @@
+# Dormer for Android
+
+Background camera-roll backup, and a browser for the spaces you can see.
+
+The app talks to the documented HTTP API and shares no code with `clients/`
+(the Go desktop client). That is deliberate: what `clients/core` is good at --
+folder scanning, conflict forking, following the change journal -- is not what a
+camera-roll uploader does, and binding it through gomobile would add an NDK
+toolchain and a Go runtime to the APK to reuse the parts that do not apply.
+
+## What it does
+
+- **Camera-roll backup.** Every photo and video, into `Camera/<year>/<month>/`
+  in a space you choose, under WorkManager with a data-sync foreground service.
+  Uploads are resumable and survive the process being killed mid-file.
+- **Browsing.** Spaces, folders, server-rendered thumbnails, and tapping a file
+  saves it to Downloads.
+- **Share sheet.** "Send to Dormer" from any app puts files in `Shared/`.
+
+## Building
+
+There is no Android toolchain in the repo and none in CI. You need a JDK 17+ and
+an Android SDK with platform 35 and build-tools 35; either Android Studio or the
+command-line tools will do.
+
+```bash
+export JAVA_HOME=/path/to/jdk
+export ANDROID_HOME=/path/to/android-sdk
+echo "sdk.dir=$ANDROID_HOME" > local.properties
+
+./gradlew assembleDebug     # app/build/outputs/apk/debug/app-debug.apk
+./gradlew testDebugUnitTest
+```
+
+`local.properties` is machine-specific and is not committed.
+
+There is no release signing config. `assembleRelease` produces an unsigned APK;
+sign it yourself if you want one.
+
+## Tests
+
+`NamingTest` is pure JVM and always runs.
+
+`ProtocolTest` talks to a **real Dormer server** and skips when one is not
+configured. There is no fake server on purpose -- a hand-written fake agrees
+with whatever the client misunderstands, which is exactly how the request shape
+for `POST /folder` was wrong in the OpenAPI spec and in this client at the same
+time, and passed.
+
+```bash
+go build -o /tmp/dormer ./cmd/dormer          # from the repository root
+/tmp/dormer --data /tmp/dormer-data --addr 127.0.0.1:8099
+# complete setup in a browser, then:
+
+export DORMER_TEST_URL=http://127.0.0.1:8099
+export DORMER_TEST_EMAIL=you@example.com
+export DORMER_TEST_PASSWORD='...'
+./gradlew testDebugUnitTest
+```
+
+The account must not have 2FA enabled -- the suite signs in with a password and
+cannot answer a challenge. Scratch directories are deleted (to the trash) after
+each test.
+
+## Running it on an emulator
+
+The host's `localhost` is `10.0.2.2` from inside an emulator, so a server on
+`127.0.0.1:8099` is reached at `10.0.2.2:8099`. Bind the server to `0.0.0.0`,
+not to loopback, or the emulator cannot see it.
+
+## Design notes
+
+**One credential path.** Sign-in takes a password once, immediately trades it
+for an app token, and forgets the session. The token is refused by the server on
+every `/api/me` endpoint, so a lost phone cannot revoke the other tokens or
+disable 2FA. `ProtocolTest` asserts that refusal; if it ever starts passing, the
+app is shipping a credential that can lock its owner out.
+
+**Cleartext HTTP and user CAs are allowed** (`res/xml/network_security_config.xml`).
+A homelab server is at `http://192.168.1.x` or behind a certificate signed by the
+user's own CA, and refusing either would make the app unusable on the only
+network it was written for.
+
+**Every upload is resumable, including small ones.** One code path that always
+resumes beats a fast path for the case least likely to survive. The offset comes
+from the server's `received` and never from what this client thinks it sent -- a
+wrong offset does not fail, it writes bytes in the wrong place and publishes a
+corrupt file that lists correctly.
+
+**The camera roll is enumerated in full every run**, with the queue answering
+what has already been sent. A watermark ("newest thing I have seen") is cheaper
+and loses files that arrive with an older timestamp -- a photo restored from a
+backup, or copied off a camera.
+
+**Nothing is marked uploaded before the server has published it**, and a run can
+be stopped at any item. The OS will stop it; that is the ordinary case.
+
+**Already-present files are counted separately from uploaded ones.** After a
+reinstall the queue is empty and every file settles by name and size without
+transferring; reporting that as "backed up 4,000 items" is a confident wrong
+number, and one of those teaches a user to distrust the whole screen.
+
+## Known gaps
+
+- **Tested on an emulator (API 35), not on a physical device.** Vendor
+  behaviour around background execution varies enormously and is the most likely
+  place this disappoints.
+- **Every sign-in mints a new app token.** Signing in repeatedly leaves stale
+  tokens to clear out in the web UI.
+- **No HEIC or RAW thumbnails**, because the server has none. Those rows show a
+  file-extension tile instead.
+- **Backup is one-way and additive.** Deleting a photo on the phone leaves the
+  copy on the server, which is the point, but there is no way to see or manage
+  that from the app.
+- **Browsing is read-only** apart from downloading: no rename, delete, move, or
+  upload into a chosen folder.
+- **No item-level backup progress in the UI** beyond the notification, and no
+  list of what failed -- the queue records it, nothing displays it yet.
+- **minSdk 29** (Android 10). Older devices are not supported at all, so that
+  there is one storage model rather than two.

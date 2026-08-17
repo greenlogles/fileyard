@@ -894,26 +894,17 @@
               "type": "string"
             },
             "description": "Space id."
+          },
+          {
+            "name": "path",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "description": "Folder to create, within the space. A query parameter and not a body field: the handler reads only the query, so a `path` sent in the body is ignored and the space root is created instead, with a 201."
           }
         ],
-        "requestBody": {
-          "required": true,
-          "content": {
-            "application/json": {
-              "schema": {
-                "type": "object",
-                "required": [
-                  "path"
-                ],
-                "properties": {
-                  "path": {
-                    "type": "string"
-                  }
-                }
-              }
-            }
-          }
-        },
         "responses": {
           "201": {
             "description": "Created.",

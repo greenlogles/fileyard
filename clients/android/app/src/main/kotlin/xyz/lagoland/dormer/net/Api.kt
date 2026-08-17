@@ -1,0 +1,116 @@
+package xyz.lagoland.dormer.net
+
+import org.json.JSONObject
+
+/**
+ * The wire types, and nothing else.
+ *
+ * This file and [DormerClient] import nothing from `android.*` on purpose: the
+ * protocol is the part most worth testing, and keeping it off the platform lets
+ * it run under plain JUnit against a real server instead of an emulator.
+ */
+
+data class Space(
+    val id: String,
+    val name: String,
+    val slug: String,
+    val backend: String,
+    val isPersonal: Boolean,
+    val role: String,
+) {
+    companion object {
+        fun from(o: JSONObject) = Space(
+            id = o.getString("id"),
+            name = o.optString("name"),
+            slug = o.optString("slug"),
+            backend = o.optString("backend", "local"),
+            isPersonal = o.optBoolean("isPersonal"),
+            role = o.optString("role"),
+        )
+    }
+}
+
+data class Entry(
+    val path: String,
+    val name: String,
+    val size: Long,
+    val modTime: String,
+    val isDir: Boolean,
+    val etag: String,
+    val mimeType: String,
+    /** How the web UI previews this file; empty when there is no preview. */
+    val preview: String,
+) {
+    val hasThumbnail: Boolean get() = preview == "image"
+
+    companion object {
+        fun from(o: JSONObject) = Entry(
+            path = o.optString("path"),
+            name = o.optString("name"),
+            size = o.optLong("size"),
+            modTime = o.optString("modTime"),
+            isDir = o.optBoolean("isDir"),
+            etag = o.optString("etag"),
+            mimeType = o.optString("mimeType"),
+            preview = o.optString("preview"),
+        )
+    }
+}
+
+data class Page(
+    val entries: List<Entry>,
+    val total: Int,
+    /** Empty on the last page. */
+    val nextCursor: String,
+)
+
+/** An upload session in progress. */
+data class Upload(
+    val id: String,
+    val path: String,
+    val size: Long,
+    /**
+     * The offset the server actually holds. The only value to resume from --
+     * what this client believes it sent is a guess, and a wrong guess writes
+     * the file's bytes at the wrong place rather than failing.
+     */
+    val received: Long,
+) {
+    companion object {
+        fun from(o: JSONObject) = Upload(
+            id = o.optString("id"),
+            path = o.optString("path"),
+            size = o.optLong("size"),
+            received = o.optLong("received"),
+        )
+    }
+}
+
+/** What a sign-in produced. */
+sealed interface SignIn {
+    /** Signed in. The client now holds a session and can mint an app token. */
+    data class Complete(val username: String) : SignIn
+
+    /**
+     * A second factor is needed. No cookie was set, so nothing is signed in
+     * until [DormerClient.verifyTwoFactor] is called with this challenge.
+     */
+    data class TwoFactorRequired(val challenge: String) : SignIn
+}
+
+/**
+ * A response the server refused.
+ *
+ * Carries the status because the text is explicitly not a contract -- the API
+ * says so -- and every decision this client makes is on the code.
+ */
+class ApiException(val status: Int, val detail: String) :
+    RuntimeException(if (detail.isEmpty()) "HTTP $status" else detail) {
+
+    val isUnauthorized: Boolean get() = status == 401
+    val isForbidden: Boolean get() = status == 403
+    val isNotFound: Boolean get() = status == 404
+    val isConflict: Boolean get() = status == 409
+    val isPreconditionFailed: Boolean get() = status == 412
+    val isUnsupportedMedia: Boolean get() = status == 415
+}

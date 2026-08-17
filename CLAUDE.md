@@ -461,6 +461,39 @@ never by picking a winner. Identical content on both sides is settled with no
 transfer at all, using the hash the 412 already carries -- without that check,
 re-attaching a folder to the space it came from forks every file in it.
 
+## The Android app is a separate client, not a port of the desktop one
+
+`clients/android/` is a Kotlin app against the documented HTTP API, sharing no
+code with `clients/`. What `clients/core` is good at -- folder scanning,
+conflict forking, following the journal -- is not what a camera-roll uploader
+does, and gomobile would put an NDK toolchain and a Go runtime in the APK to
+reuse the parts that do not apply. It needs a JDK and an Android SDK that no
+other part of this repo needs, so it is outside `make` and outside CI; see
+`clients/android/README.md`.
+
+Three things there are load-bearing:
+
+- **The password is used once and thrown away.** Sign-in trades it for an app
+  token and drops the session, because `denyTokenAuth` means the token cannot
+  manage the account it belongs to. A test asserts the server still refuses it;
+  when token scopes land and that refusal moves, the test is the thing that
+  will notice.
+- **The upload offset is the server's `received`, never the client's count.**
+  A wrong offset does not fail -- it writes bytes in the wrong place and
+  publishes a corrupt file that lists correctly.
+- **Files found already on the server are counted apart from uploaded ones.**
+  After a reinstall the queue is empty and everything settles by name and size
+  with no transfer; reporting that as "backed up 4,000 items" is the kind of
+  confident wrong number that costs the user's trust in every other number on
+  the screen.
+
+Its `ProtocolTest` runs against a **real server** (`DORMER_TEST_URL`, skipped
+without it) rather than a fake. That is what caught `POST /folder`: the spec
+documented a JSON body, the handler reads `?path=`, and a body-shaped request
+is not refused -- it creates the space root and returns 201. A fake written from
+the same misreading would have agreed. `TestSpecDocumentsOnlyRealEndpoints`
+checks routes, not request shapes, so nothing else would have.
+
 ## Known gaps
 
 These are real and currently unfinished. Do not describe them as working.
@@ -489,6 +522,11 @@ These are real and currently unfinished. Do not describe them as working.
   order, which an object store cannot serve without buffering whole objects.
 - **Moving a space between backends**: there is no convert-in-place. A space is
   created local or S3 and stays that way.
+- **The Android app has only run on an emulator** (API 35). Vendor behaviour
+  around background execution varies enormously and is untested. Its browsing is
+  read-only apart from downloading, and each sign-in mints a token that is never
+  cleaned up. See `clients/android/README.md` for the full list.
+- **iOS**: nothing. Background upload there is its own project.
 
 ## Out of scope
 

@@ -1,0 +1,339 @@
+package xyz.lagoland.dormer.ui
+
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.Button
+import androidx.compose.material3.Card
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.Divider
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Switch
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.unit.dp
+import xyz.lagoland.dormer.net.Entry
+import xyz.lagoland.dormer.net.Space
+
+@Composable
+fun SignInScreen(vm: AppViewModel) {
+    var url by remember { mutableStateOf(vm.prefs.serverUrl) }
+    var email by remember { mutableStateOf("") }
+    var password by remember { mutableStateOf("") }
+    var code by remember { mutableStateOf("") }
+    val needsCode = vm.challenge != null
+
+    Column(
+        Modifier
+            .fillMaxSize()
+            .padding(24.dp)
+            .verticalScroll(rememberScrollState()),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        Text("Dormer", style = MaterialTheme.typography.headlineMedium)
+        Text(
+            "Sign in once. The app stores an access token for this device, not your password — revoke it from the web UI any time.",
+            style = MaterialTheme.typography.bodySmall,
+        )
+        Spacer(Modifier.height(8.dp))
+
+        if (!needsCode) {
+            OutlinedTextField(
+                value = url,
+                onValueChange = { url = it },
+                label = { Text("Server address") },
+                placeholder = { Text("192.168.1.10:8080") },
+                singleLine = true,
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri),
+                modifier = Modifier.fillMaxWidth(),
+            )
+            OutlinedTextField(
+                value = email,
+                onValueChange = { email = it },
+                label = { Text("Email") },
+                singleLine = true,
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Email),
+                modifier = Modifier.fillMaxWidth(),
+            )
+            OutlinedTextField(
+                value = password,
+                onValueChange = { password = it },
+                label = { Text("Password") },
+                singleLine = true,
+                visualTransformation = PasswordVisualTransformation(),
+                keyboardOptions = KeyboardOptions(
+                    keyboardType = KeyboardType.Password,
+                    imeAction = ImeAction.Done,
+                ),
+                modifier = Modifier.fillMaxWidth(),
+            )
+            Button(
+                onClick = { vm.signIn(url, email, password) },
+                enabled = !vm.busy && url.isNotBlank() && email.isNotBlank() && password.isNotBlank(),
+                modifier = Modifier.fillMaxWidth(),
+            ) { Text("Sign in") }
+        } else {
+            Text("Enter the code from your authenticator app.")
+            OutlinedTextField(
+                value = code,
+                onValueChange = { code = it },
+                label = { Text("Six-digit code") },
+                singleLine = true,
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword),
+                modifier = Modifier.fillMaxWidth(),
+            )
+            Button(
+                onClick = { vm.verifyTwoFactor(code.trim()) },
+                enabled = !vm.busy && code.isNotBlank(),
+                modifier = Modifier.fillMaxWidth(),
+            ) { Text("Verify") }
+        }
+
+        if (vm.busy) CircularProgressIndicator()
+        vm.error?.let {
+            Text(it, color = MaterialTheme.colorScheme.error)
+        }
+    }
+}
+
+@Composable
+fun HomeScreen(vm: AppViewModel, onRequestPermissions: () -> Unit) {
+    val prefs = vm.prefs
+    var backupOn by remember { mutableStateOf(prefs.backupEnabled) }
+    var wifiOnly by remember { mutableStateOf(prefs.wifiOnly) }
+    var video by remember { mutableStateOf(prefs.includeVideo) }
+    var pickingSpace by remember { mutableStateOf(false) }
+
+    Column(
+        Modifier
+            .fillMaxSize()
+            .padding(20.dp)
+            .verticalScroll(rememberScrollState()),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        Text("Dormer", style = MaterialTheme.typography.headlineMedium)
+        Text(
+            "${prefs.username} at ${prefs.serverUrl}",
+            style = MaterialTheme.typography.bodySmall,
+        )
+
+        Card(Modifier.fillMaxWidth()) {
+            Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Row(
+                    Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text("Back up photos", style = MaterialTheme.typography.titleMedium)
+                    Switch(
+                        checked = backupOn,
+                        onCheckedChange = {
+                            backupOn = it
+                            if (it) onRequestPermissions()
+                            vm.setBackupEnabled(it)
+                        },
+                    )
+                }
+                Text(
+                    "Android decides when background work runs. Expect new photos within the hour, not within seconds — use Back up now when you want them straight away.",
+                    style = MaterialTheme.typography.bodySmall,
+                )
+
+                Divider()
+
+                Row(
+                    Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text("Into space")
+                    Box {
+                        TextButton(onClick = { pickingSpace = true }) {
+                            Text(prefs.backupSpaceName.ifEmpty { "Choose…" })
+                        }
+                        DropdownMenu(expanded = pickingSpace, onDismissRequest = { pickingSpace = false }) {
+                            vm.spaces.forEach { s ->
+                                DropdownMenuItem(
+                                    text = { Text(s.name) },
+                                    onClick = {
+                                        vm.setBackupSpace(s)
+                                        pickingSpace = false
+                                    },
+                                )
+                            }
+                        }
+                    }
+                }
+
+                Row(
+                    Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text("Only on wi-fi")
+                    Switch(checked = wifiOnly, onCheckedChange = { wifiOnly = it; vm.setWifiOnly(it) })
+                }
+                Row(
+                    Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text("Include videos")
+                    Switch(checked = video, onCheckedChange = { video = it; vm.setIncludeVideo(it) })
+                }
+
+                Divider()
+                Text(
+                    prefs.lastRun.ifEmpty { "No backup has run yet." },
+                    style = MaterialTheme.typography.bodyMedium,
+                )
+                Text(
+                    "${vm.uploadedCount} item${if (vm.uploadedCount == 1) "" else "s"} backed up from this device.",
+                    style = MaterialTheme.typography.bodySmall,
+                )
+                OutlinedButton(
+                    onClick = { onRequestPermissions(); vm.backUpNow() },
+                    enabled = backupOn && prefs.backupSpaceId.isNotEmpty(),
+                ) { Text("Back up now") }
+            }
+        }
+
+        Text("Spaces", style = MaterialTheme.typography.titleMedium)
+        vm.spaces.forEach { space ->
+            Card(
+                Modifier
+                    .fillMaxWidth()
+                    .clickable { vm.open(space, "") }
+            ) {
+                Column(Modifier.padding(16.dp)) {
+                    Text(space.name, style = MaterialTheme.typography.titleSmall)
+                    Text(
+                        if (space.isPersonal) "Personal" else space.role,
+                        style = MaterialTheme.typography.bodySmall,
+                    )
+                }
+            }
+        }
+
+        if (vm.busy) CircularProgressIndicator()
+        vm.error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            OutlinedButton(onClick = { vm.refresh() }) { Text("Refresh") }
+            TextButton(onClick = { vm.signOut() }) { Text("Sign out") }
+        }
+    }
+}
+
+@Composable
+fun BrowseScreen(vm: AppViewModel, space: Space, path: String, thumbs: ThumbLoader) {
+    Column(Modifier.fillMaxSize()) {
+        Column(Modifier.padding(16.dp)) {
+            Text(space.name, style = MaterialTheme.typography.titleMedium)
+            Text(
+                if (path.isEmpty()) "/" else "/$path",
+                style = MaterialTheme.typography.bodySmall,
+            )
+        }
+        Divider()
+        if (vm.busy) CircularProgressIndicator(Modifier.padding(16.dp))
+        vm.error?.let { Text(it, color = MaterialTheme.colorScheme.error, modifier = Modifier.padding(16.dp)) }
+        vm.notice?.let { Text(it, Modifier.padding(horizontal = 16.dp), style = MaterialTheme.typography.bodySmall) }
+
+        LazyColumn(Modifier.fillMaxSize()) {
+            items(vm.entries, key = { it.path }) { entry ->
+                EntryRow(entry, space, thumbs) {
+                    if (entry.isDir) vm.open(space, entry.path) else vm.download(space, entry)
+                }
+            }
+            if (vm.entries.isEmpty() && !vm.busy) {
+                item {
+                    Text("Empty folder.", Modifier.padding(16.dp), style = MaterialTheme.typography.bodySmall)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun EntryRow(entry: Entry, space: Space, thumbs: ThumbLoader, onClick: () -> Unit) {
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .clickable(onClick = onClick)
+            .padding(12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        Box(
+            Modifier
+                .size(48.dp)
+                .background(MaterialTheme.colorScheme.surfaceVariant),
+            contentAlignment = Alignment.Center,
+        ) {
+            if (entry.isDir) {
+                Text("/", style = MaterialTheme.typography.titleMedium)
+            } else {
+                val image: ImageBitmap? by produceState<ImageBitmap?>(null, entry.path) {
+                    value = if (entry.hasThumbnail) thumbs.load(space.id, entry.path, 128) else null
+                }
+                val bitmap = image
+                if (bitmap != null) {
+                    Image(bitmap, entry.name, Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
+                } else {
+                    Text(entry.name.substringAfterLast('.', "?").take(4))
+                }
+            }
+        }
+        Column(Modifier.weight(1f)) {
+            Text(entry.name, style = MaterialTheme.typography.bodyLarge)
+            if (!entry.isDir) {
+                Text(humanSize(entry.size), style = MaterialTheme.typography.bodySmall)
+            }
+        }
+    }
+}
+
+private fun humanSize(bytes: Long): String {
+    if (bytes < 1024) return "$bytes B"
+    val units = listOf("KB", "MB", "GB", "TB")
+    var value = bytes.toDouble() / 1024
+    var i = 0
+    while (value >= 1024 && i < units.size - 1) {
+        value /= 1024
+        i++
+    }
+    return String.format("%.1f %s", value, units[i])
+}

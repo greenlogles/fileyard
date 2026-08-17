@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- A dormer: the roof of a house with a window set into it. -->
+    <path
+        android:fillColor="#F0F4F8"
+        android:pathData="M54,30 L82,54 L74,54 L74,76 L34,76 L34,54 L26,54 Z" />
+    <path
+        android:fillColor="#1F2933"
+        android:pathData="M48,58 L60,58 L60,76 L48,76 Z" />
+</vector>

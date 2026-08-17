@@ -1,0 +1,174 @@
+package xyz.lagoland.dormer
+
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Assert.fail
+import org.junit.Test
+import xyz.lagoland.dormer.net.ApiException
+import xyz.lagoland.dormer.net.DormerClient
+import xyz.lagoland.dormer.net.Uploader
+import java.io.ByteArrayInputStream
+import java.io.IOException
+import java.security.MessageDigest
+import kotlin.random.Random
+
+class ProtocolTest : ServerTest() {
+
+    @Test
+    fun `the minted token is enough to use the API`() {
+        client.forgetSession()
+        assertTrue("token should be a dmr_ credential", client.token!!.startsWith("dmr_"))
+        assertTrue("spaces should be visible with the token alone", client.spaces().isNotEmpty())
+    }
+
+    @Test
+    fun `the token cannot mint another token`() {
+        // The reason the sign-in screen trades a password for a token and then
+        // forgets the session: what the phone carries afterwards cannot manage
+        // the account it belongs to. If this ever passes, the app is shipping a
+        // credential that can lock the user out.
+        client.forgetSession()
+        try {
+            client.createToken("should not work")
+            fail("an app token was allowed to create another token")
+        } catch (e: ApiException) {
+            assertEquals(403, e.status)
+        }
+    }
+
+    @Test
+    fun `a file survives a round trip`() {
+        val dir = scratch("roundtrip")
+        val bytes = Random(1).nextBytes(10 * 1024 * 1024)
+        val path = "$dir/big.bin"
+
+        Uploader(client, chunkSize = 1024 * 1024)
+            .upload(spaceId, path, bytes.size.toLong()) { ByteArrayInputStream(bytes) }
+
+        val entry = client.listAll(spaceId, dir).single()
+        assertEquals("big.bin", entry.name)
+        assertEquals(bytes.size.toLong(), entry.size)
+        assertEquals(sha256(bytes), sha256(client.open(spaceId, path).use { it.bytes() }))
+    }
+
+    @Test
+    fun `an interrupted upload resumes from the server's offset`() {
+        val dir = scratch("resume")
+        val bytes = Random(2).nextBytes(3 * 1024 * 1024)
+        val path = "$dir/resumed.bin"
+
+        // Fail the first attempt partway through, exactly as a lost connection
+        // would, and keep the session id the way the queue does.
+        var session: String? = null
+        try {
+            Uploader(client, chunkSize = 512 * 1024).upload(
+                spaceId, path, bytes.size.toLong(),
+                onSession = { session = it },
+                onProgress = { sent, _ -> if (sent >= 1024 * 1024) throw IOException("connection lost") },
+            ) { ByteArrayInputStream(bytes) }
+            fail("the injected failure did not fire")
+        } catch (e: IOException) {
+            assertEquals("connection lost", e.message)
+        }
+        assertNotNull("no session id was reported before bytes were sent", session)
+
+        val sentOnResume = mutableListOf<Long>()
+        Uploader(client, chunkSize = 512 * 1024).upload(
+            spaceId, path, bytes.size.toLong(),
+            resumeId = session,
+            onProgress = { sent, _ -> sentOnResume += sent },
+        ) { ByteArrayInputStream(bytes) }
+
+        // It resumed rather than starting again: the first progress report is
+        // already past zero.
+        assertTrue("resumed from ${sentOnResume.first()}", sentOnResume.first() >= 1024 * 1024)
+        assertEquals(sha256(bytes), sha256(client.open(spaceId, path).use { it.bytes() }))
+    }
+
+    @Test
+    fun `a session the server has forgotten starts over instead of failing`() {
+        val dir = scratch("stale")
+        val bytes = Random(3).nextBytes(64 * 1024)
+        val path = "$dir/stale.bin"
+
+        Uploader(client).upload(
+            spaceId, path, bytes.size.toLong(),
+            resumeId = "0000000000000000000000000000000000000000",
+        ) { ByteArrayInputStream(bytes) }
+
+        assertEquals(sha256(bytes), sha256(client.open(spaceId, path).use { it.bytes() }))
+    }
+
+    @Test
+    fun `a file that ends early is abandoned, not published`() {
+        val dir = scratch("truncated")
+        val declared = 1024 * 1024L
+        val actual = ByteArray(4096)
+        val path = "$dir/short.bin"
+
+        try {
+            Uploader(client, chunkSize = 2048).upload(spaceId, path, declared) {
+                ByteArrayInputStream(actual)
+            }
+            fail("a truncated file was published")
+        } catch (e: IOException) {
+            assertTrue(e.message!!.contains("ended at"))
+        }
+
+        // Nothing under a name claiming to be the original.
+        assertTrue("the directory should be empty", client.listAll(spaceId, dir).isEmpty())
+    }
+
+    @Test
+    fun `creating a folder that exists is not an error`() {
+        val dir = scratch("folder")
+        client.createFolder(spaceId, dir)
+        client.createFolder(spaceId, "$dir/sub")
+        client.createFolder(spaceId, "$dir/sub")
+        assertEquals(1, client.listAll(spaceId, dir).size)
+    }
+
+    @Test
+    fun `paging returns every entry once`() {
+        val dir = scratch("paging")
+        repeat(5) { client.createFolder(spaceId, "$dir/f$it") }
+
+        val seen = mutableListOf<String>()
+        var cursor = ""
+        var pages = 0
+        while (true) {
+            val page = client.list(spaceId, dir, cursor, limit = 2)
+            seen += page.entries.map { it.name }
+            pages++
+            if (page.nextCursor.isEmpty()) break
+            cursor = page.nextCursor
+        }
+
+        assertTrue("expected more than one page, got $pages", pages > 1)
+        assertEquals(listOf("f0", "f1", "f2", "f3", "f4"), seen.sorted())
+        assertEquals(seen.size, seen.toSet().size)
+    }
+
+    @Test
+    fun `no thumbnail is a null, not a failure`() {
+        val dir = scratch("thumb")
+        val text = "not an image".toByteArray()
+        Uploader(client).upload(spaceId, "$dir/notes.txt", text.size.toLong()) {
+            ByteArrayInputStream(text)
+        }
+        assertNull(client.thumbnail(spaceId, "$dir/notes.txt", 256))
+    }
+
+    @Test
+    fun `a typed address needs no scheme`() {
+        assertEquals("http://192.168.1.10:8080/", DormerClient.normalize("192.168.1.10:8080").toString())
+        assertEquals("https://files.example.com/", DormerClient.normalize("https://files.example.com/").toString())
+        // A stated https is never downgraded.
+        assertTrue(DormerClient.normalize("https://x.example.com").isHttps)
+    }
+
+    private fun sha256(b: ByteArray): String =
+        MessageDigest.getInstance("SHA-256").digest(b).joinToString("") { "%02x".format(it) }
+}

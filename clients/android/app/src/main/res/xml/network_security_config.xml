@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Cleartext is permitted, and user-installed CAs are trusted.
+
+     Both are refusals to be strict about something the platform cannot see.
+     A homelab server is reached at http://192.168.1.x or through a reverse
+     proxy with a certificate signed by the user's own CA; blocking either
+     would make the app unusable on exactly the network it was written for,
+     while protecting nothing that a LAN does not already expose. The same
+     reasoning the server applies to Secure cookies, which it decides per
+     request rather than setting unconditionally. -->
+<network-security-config>
+    <base-config cleartextTrafficPermitted="true">
+        <trust-anchors>
+            <certificates src="system" />
+            <certificates src="user" />
+        </trust-anchors>
+    </base-config>
+</network-security-config>

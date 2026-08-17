@@ -1,0 +1,93 @@
+package xyz.lagoland.dormer
+
+import android.content.Context
+import android.content.SharedPreferences
+
+/**
+ * Everything the app remembers between launches.
+ *
+ * Ordinary app-private preferences, not an encrypted store. The file already
+ * sits inside the app sandbox on a file-based-encrypted device, so the token is
+ * as protected as the keys an encrypted store would need to keep somewhere;
+ * `androidx.security-crypto` would add a deprecated dependency for the
+ * appearance of more. What actually limits the damage is the credential itself:
+ * an app token the server refuses on every account-management endpoint, and
+ * which the user can revoke from the web UI.
+ */
+class Prefs(context: Context) {
+    private val sp: SharedPreferences =
+        context.applicationContext.getSharedPreferences("dormer", Context.MODE_PRIVATE)
+
+    var serverUrl: String
+        get() = sp.getString(SERVER, "").orEmpty()
+        set(v) = sp.edit().putString(SERVER, v).apply()
+
+    var token: String
+        get() = sp.getString(TOKEN, "").orEmpty()
+        set(v) = sp.edit().putString(TOKEN, v).apply()
+
+    var username: String
+        get() = sp.getString(USERNAME, "").orEmpty()
+        set(v) = sp.edit().putString(USERNAME, v).apply()
+
+    val signedIn: Boolean get() = serverUrl.isNotEmpty() && token.isNotEmpty()
+
+    /** The space the camera roll is backed up into. Empty until chosen. */
+    var backupSpaceId: String
+        get() = sp.getString(BACKUP_SPACE, "").orEmpty()
+        set(v) = sp.edit().putString(BACKUP_SPACE, v).apply()
+
+    var backupSpaceName: String
+        get() = sp.getString(BACKUP_SPACE_NAME, "").orEmpty()
+        set(v) = sp.edit().putString(BACKUP_SPACE_NAME, v).apply()
+
+    /** Folder within the space that backed-up media lands under. */
+    var backupFolder: String
+        get() = sp.getString(BACKUP_FOLDER, "Camera").orEmpty()
+        set(v) = sp.edit().putString(BACKUP_FOLDER, v).apply()
+
+    var backupEnabled: Boolean
+        get() = sp.getBoolean(BACKUP_ENABLED, false)
+        set(v) = sp.edit().putBoolean(BACKUP_ENABLED, v).apply()
+
+    /**
+     * Default on. A camera roll is tens of gigabytes and the person who spends
+     * it on mobile data finds out at the end of the month.
+     */
+    var wifiOnly: Boolean
+        get() = sp.getBoolean(WIFI_ONLY, true)
+        set(v) = sp.edit().putBoolean(WIFI_ONLY, v).apply()
+
+    var includeVideo: Boolean
+        get() = sp.getBoolean(INCLUDE_VIDEO, true)
+        set(v) = sp.edit().putBoolean(INCLUDE_VIDEO, v).apply()
+
+    /** Human-readable outcome of the last backup run, for the home screen. */
+    var lastRun: String
+        get() = sp.getString(LAST_RUN, "").orEmpty()
+        set(v) = sp.edit().putString(LAST_RUN, v).apply()
+
+    fun signOut() {
+        // The queue is deliberately left alone: it records what is already on
+        // the server, and dropping it would re-upload the entire camera roll on
+        // the next sign-in.
+        sp.edit()
+            .remove(TOKEN)
+            .remove(USERNAME)
+            .putBoolean(BACKUP_ENABLED, false)
+            .apply()
+    }
+
+    private companion object {
+        const val SERVER = "serverUrl"
+        const val TOKEN = "token"
+        const val USERNAME = "username"
+        const val BACKUP_SPACE = "backupSpaceId"
+        const val BACKUP_SPACE_NAME = "backupSpaceName"
+        const val BACKUP_FOLDER = "backupFolder"
+        const val BACKUP_ENABLED = "backupEnabled"
+        const val WIFI_ONLY = "wifiOnly"
+        const val INCLUDE_VIDEO = "includeVideo"
+        const val LAST_RUN = "lastRun"
+    }
+}
