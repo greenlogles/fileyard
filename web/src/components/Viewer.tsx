@@ -71,6 +71,14 @@ export function Viewer({
         {prev && <button className="viewer-nav" onClick={() => onNavigate(prev)} aria-label="Previous">&#8249;</button>}
 
         {entry.preview === "image" && <img src={src} alt={entry.name} />}
+        {/* No browser renders HEIC, camera RAW or TIFF, so the large thumbnail
+            is the picture. A public share has no thumbnail endpoint, so there
+            it stays a download. */}
+        {entry.preview === "derived" && (
+          publicToken
+            ? <div style={{ color: "#ddd" }}>No preview for this format. Download it to open it.</div>
+            : <img src={api.thumbURL(spaceId, entry.path, "large")} alt={entry.name} />
+        )}
         {entry.preview === "video" && <video src={src} controls autoPlay playsInline />}
         {entry.preview === "audio" && <audio src={src} controls autoPlay style={{ width: "min(560px, 90%)" }} />}
         {/* The browser's built-in PDF viewer, rather than shipping a megabyte

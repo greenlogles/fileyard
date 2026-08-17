@@ -14,6 +14,18 @@ var mimeByExt = map[string]string{
 	"avif": "image/avif", "heic": "image/heic", "heif": "image/heif",
 	"ico": "image/x-icon",
 
+	// Camera RAW. One vendor container per body family, and no registered
+	// media type for most of them, so these are the conventional x- names.
+	"dng": "image/x-adobe-dng", "cr2": "image/x-canon-cr2",
+	"cr3": "image/x-canon-cr3", "nef": "image/x-nikon-nef",
+	"nrw": "image/x-nikon-nrw", "arw": "image/x-sony-arw",
+	"srf": "image/x-sony-srf", "sr2": "image/x-sony-sr2",
+	"orf": "image/x-olympus-orf", "rw2": "image/x-panasonic-rw2",
+	"raf": "image/x-fuji-raf", "pef": "image/x-pentax-pef",
+	"srw": "image/x-samsung-srw", "3fr": "image/x-hasselblad-3fr",
+	"iiq": "image/x-phaseone-iiq", "erf": "image/x-epson-erf",
+	"raw": "image/x-panasonic-raw", "rwl": "image/x-leica-rwl",
+
 	// video
 	"mp4": "video/mp4", "m4v": "video/mp4", "webm": "video/webm",
 	"mkv": "video/x-matroska", "mov": "video/quicktime", "avi": "video/x-msvideo",
@@ -61,12 +73,38 @@ func MimeType(ext string) string {
 	return "application/octet-stream"
 }
 
-// thumbnailable are the formats decodable in pure Go (SCOPE.md 3a). HEIC and
-// camera RAW are absent deliberately: they need libvips or an ffmpeg shell-out,
-// which would break the static binary.
+// thumbnailable are the formats a thumbnail can be produced from without cgo,
+// and so without giving up the static binary (SCOPE.md 3a).
+//
+// The three groups get there by different routes, which is worth knowing when
+// adding to this list:
+//
+//   - The first are decoded outright, by the standard library and x/image.
+//   - HEIC is decoded by libheif compiled to WebAssembly and run under wazero.
+//     Slow -- around a second for a 12 MP iPhone photo -- but sandboxed and
+//     still a single static binary. AVIF is *not* here: that build of libheif
+//     decodes HEVC, not AV1.
+//   - Camera RAW is never decoded at all. The camera's own JPEG preview is
+//     lifted out of the container (internal/thumb/raw.go). Adding a RAW format
+//     to this list is only safe if that extractor understands its container.
 var thumbnailable = map[string]bool{
 	"jpg": true, "jpeg": true, "png": true, "gif": true,
 	"webp": true, "bmp": true, "tif": true, "tiff": true,
+
+	"heic": true, "heif": true,
+
+	"dng": true, "cr2": true, "cr3": true, "nef": true, "nrw": true,
+	"arw": true, "srf": true, "sr2": true, "orf": true, "rw2": true,
+	"raf": true, "pef": true, "srw": true, "3fr": true, "iiq": true,
+	"erf": true, "raw": true, "rwl": true,
+}
+
+// browserNativeImage are the image formats a browser renders from the original
+// bytes. Everything else that has a thumbnail is previewed from the thumbnail
+// instead -- see PreviewKind.
+var browserNativeImage = map[string]bool{
+	"jpg": true, "jpeg": true, "png": true, "gif": true, "webp": true,
+	"bmp": true, "svg": true, "ico": true, "avif": true,
 }
 
 // CanThumbnail reports whether a thumbnail can be generated in-process.
@@ -79,10 +117,7 @@ var directPlayVideo = map[string]bool{
 	"mp4": true, "m4v": true, "webm": true, "ogv": true,
 }
 
-var previewableImage = map[string]bool{
-	"jpg": true, "jpeg": true, "png": true, "gif": true, "webp": true,
-	"bmp": true, "svg": true, "ico": true, "avif": true,
-}
+
 
 var previewableText = map[string]bool{
 	"txt": true, "md": true, "log": true, "csv": true, "tsv": true,
@@ -102,8 +137,15 @@ var previewableAudio = map[string]bool{
 // text, or "" for a file that can only be downloaded.
 func PreviewKind(ext string) string {
 	switch {
-	case previewableImage[ext]:
+	case browserNativeImage[ext]:
 		return "image"
+	// A picture the browser cannot open. The server has a thumbnail for it, so
+	// the viewer shows that rather than nothing -- a distinct kind, because a
+	// client must not point an <img> at the original bytes and get a broken
+	// image icon. TIFF is here too: it has always been thumbnailable and no
+	// browser renders it, so it has always previewed as a broken image.
+	case thumbnailable[ext]:
+		return "derived"
 	case directPlayVideo[ext]:
 		return "video"
 	case previewableAudio[ext]:

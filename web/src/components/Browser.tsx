@@ -23,12 +23,10 @@ interface UploadTask {
   error?: string;
 }
 
-const canThumbnail = new Set(["jpg", "jpeg", "png", "gif", "webp", "bmp", "tif", "tiff"]);
-
 function iconFor(e: Entry): string {
   if (e.isDir) return "\u{1F4C1}";
   switch (e.preview) {
-    case "image": return "\u{1F5BC}";
+    case "image": case "derived": return "\u{1F5BC}";
     case "video": return "\u{1F3AC}";
     case "audio": return "\u{1F3B5}";
     case "pdf": return "\u{1F4C4}";
@@ -609,7 +607,7 @@ export function Browser({
                 onClick={(ev) => onRowClick(e, ev)}
               >
                 <div className="tile-media">
-                  {!e.isDir && e.ext && canThumbnail.has(e.ext) ? (
+                  {!e.isDir && e.thumb ? (
                     <img src={api.thumbURL(spaceId, e.path)} alt="" loading="lazy" />
                   ) : (
                     <span>{iconFor(e)}</span>
@@ -690,7 +688,7 @@ export function Browser({
                     />
                   </td>
                   <td className="col-icon">
-                    {!e.isDir && e.ext && canThumbnail.has(e.ext) ? (
+                    {!e.isDir && e.thumb ? (
                       <img className="thumb" src={api.thumbURL(spaceId, e.path)} alt="" loading="lazy" />
                     ) : (
                       <span className="icon">{iconFor(e)}</span>

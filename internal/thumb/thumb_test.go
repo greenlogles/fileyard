@@ -39,8 +39,19 @@ func makeImage(t *testing.T, w, h int, format string) []byte {
 	return buf.Bytes()
 }
 
-func sourceFrom(b []byte) func() (io.ReadCloser, error) {
-	return func() (io.ReadCloser, error) { return io.NopCloser(bytes.NewReader(b)), nil }
+// sourceFrom serves ranges out of a byte slice, the way a storage backend
+// serves them out of a file.
+func sourceFrom(b []byte) Source {
+	return func(offset, length int64) (io.ReadCloser, error) {
+		if offset < 0 || offset > int64(len(b)) {
+			return nil, io.EOF
+		}
+		rest := b[offset:]
+		if length >= 0 && length < int64(len(rest)) {
+			rest = rest[:length]
+		}
+		return io.NopCloser(bytes.NewReader(rest)), nil
+	}
 }
 
 func TestGenerateThumbnail(t *testing.T) {
@@ -49,7 +60,7 @@ func TestGenerateThumbnail(t *testing.T) {
 	cache := filepath.Join(t.TempDir(), "ab", "thumb.jpg")
 
 	src := makeImage(t, 1200, 800, "jpeg")
-	rc, err := g.Get(ctx, cache, SizeSmall, sourceFrom(src))
+	rc, err := g.Get(ctx, cache, SizeSmall, int64(len(src)), sourceFrom(src))
 	if err != nil {
 		t.Fatalf("Get: %v", err)
 	}
@@ -90,14 +101,14 @@ func TestSecondCallHitsCache(t *testing.T) {
 	cache := filepath.Join(t.TempDir(), "t.jpg")
 	src := makeImage(t, 400, 400, "png")
 
-	rc, err := g.Get(ctx, cache, SizeSmall, sourceFrom(src))
+	rc, err := g.Get(ctx, cache, SizeSmall, int64(len(src)), sourceFrom(src))
 	if err != nil {
 		t.Fatal(err)
 	}
 	rc.Close()
 
 	// If this touched the source it would panic; a cache hit must not.
-	rc2, err := g.Get(ctx, cache, SizeSmall, func() (io.ReadCloser, error) {
+	rc2, err := g.Get(ctx, cache, SizeSmall, 0, func(offset, length int64) (io.ReadCloser, error) {
 		t.Error("source was opened again despite a cached thumbnail")
 		return nil, errors.New("should not be called")
 	})
@@ -115,7 +126,7 @@ func TestOversizedImageIsRejectedBeforeDecoding(t *testing.T) {
 	cache := filepath.Join(t.TempDir(), "t.jpg")
 
 	src := makeImage(t, 2000, 2000, "png") // 4 megapixels
-	_, err := g.Get(ctx, cache, SizeSmall, sourceFrom(src))
+	_, err := g.Get(ctx, cache, SizeSmall, int64(len(src)), sourceFrom(src))
 	if !errors.Is(err, ErrTooLarge) {
 		t.Errorf("oversized image gave %v, want ErrTooLarge", err)
 	}
@@ -135,7 +146,7 @@ func TestUnsupportedFormatIsRejected(t *testing.T) {
 		{0xFF, 0xD8, 0xFF, 0xE0, 0x00},
 		{},
 	} {
-		if _, err := g.Get(ctx, cache, SizeSmall, sourceFrom(junk)); err == nil {
+		if _, err := g.Get(ctx, cache, SizeSmall, int64(len(junk)), sourceFrom(junk)); err == nil {
 			t.Errorf("junk input of %d bytes was accepted as an image", len(junk))
 		}
 	}
@@ -186,7 +197,7 @@ func TestConcurrentRequestsCollapse(t *testing.T) {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			rc, err := g.Get(ctx, cache, SizeSmall, func() (io.ReadCloser, error) {
+			rc, err := g.Get(ctx, cache, SizeSmall, int64(len(src)), func(offset, length int64) (io.ReadCloser, error) {
 				mu.Lock()
 				opens++
 				mu.Unlock()
@@ -234,7 +245,7 @@ func TestInvalidSizeRejected(t *testing.T) {
 	ctx := context.Background()
 	g := NewGenerator(1, 100<<20, testLogger())
 	src := makeImage(t, 100, 100, "jpeg")
-	if _, err := g.Get(ctx, filepath.Join(t.TempDir(), "t.jpg"), Size(9999), sourceFrom(src)); err == nil {
+	if _, err := g.Get(ctx, filepath.Join(t.TempDir(), "t.jpg"), Size(9999), int64(len(src)), sourceFrom(src)); err == nil {
 		t.Error("an arbitrary size was accepted; only the two cached sizes are valid")
 	}
 }

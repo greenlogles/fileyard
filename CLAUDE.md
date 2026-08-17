@@ -260,6 +260,57 @@ Dialect traps already hit once each, so they are worth knowing:
   pure-Go WebP encoder, and cgo libwebp would break the static binary.
 - Generate thumbnails asynchronously with a bounded worker pool. Peak allocation is
   48-78 MB per PNG decode, so an unbounded pool will OOM a homelab box.
+- HEIC costs ~1.2s per 9 MP photo through the WASM decoder, against ~0.2s for
+  the same picture as JPEG. It is the slowest thing this server does per file.
+- RAW costs almost nothing (43-180 ms measured), because no RAW is ever
+  decoded -- see below.
+
+## HEIC is decoded in a sandbox; RAW is not decoded at all
+
+Two formats, two entirely different answers, and neither one links C.
+
+**HEIC** is an HEVC frame in an ISO base media container, and no pure-Go HEVC
+decoder exists. `internal/thumb/heic.go` runs libheif and libde265 compiled to
+WebAssembly under wazero. The binary stays static and cross-compiles as before,
+at +2.7 MB (16.9 -> 19.6 MB, measured with release flags).
+
+The sandbox is the point, not the price. libde265 is a C codec parsing input
+from anyone who can upload to a space; native, a memory-safety bug there is
+remote code execution in the file server, and under WebAssembly it is a failed
+decode. That is also why `heic.ForceWasmMode` is pinned on: the library will
+otherwise use a system `libheif.so` if it finds one, giving up both the sandbox
+and behaving identically on every machine.
+
+**Camera RAW is never decoded.** A RAW file is a sensor dump; rendering it means
+demosaicing and a per-body colour profile, which is what libraw exists for.
+Every camera already writes a JPEG preview into the file for its own screen, so
+`internal/thumb/raw.go` walks the container and lifts that out. It is the
+manufacturer's rendering of their own data, and it costs one JPEG decode of a
+few hundred kilobytes instead of forty megabytes.
+
+Three rules there are load-bearing, and each has a test that fails when it is
+removed:
+
+- **A candidate is proved by decoding its header before it is believed.** In a
+  Canon CR2 the *sensor data* is lossless JPEG and opens with the same SOI
+  marker a preview does -- 19 MB of it. Trusting the marker means reading all of
+  that to hand `image/jpeg` something it cannot read, on every request, because
+  nothing is cached when generation fails.
+- **The smallest sufficient preview wins**, not the largest. A NEF carries both
+  1632x1080 and 4928x3280; the small one is the same picture for a ninth of the
+  decode, and by construction it is never the sensor data.
+- **The IFD walk keeps a visited set.** A directory pointing at itself is a
+  stack overflow otherwise, and the file is attacker-supplied.
+
+Reading is ranged rather than buffered (`thumb.Source`): structure comes from
+one 1 MB head read, then the preview itself. Measured 1.2 MB read of a 20 MB
+file. Do not "simplify" that back to reading the whole file -- on S3 it is the
+difference between two requests and pulling the object.
+
+`files.CanThumbnail` is the single list, and it is now sent to clients as
+`thumb` on every entry. The web UI used to keep its own copy in
+`Browser.tsx`, which is exactly the two-copies-drift trap; adding HEIC and RAW
+server-side would have changed nothing on screen.
 
 ## File identity, and why the scanner is allowed to guess but the app is not
 
@@ -503,8 +554,14 @@ These are real and currently unfinished. Do not describe them as working.
 - **Out-of-band writes are not versioned**: a file replaced by rsync or SMB has
   no history, because the old bytes are gone before the scanner sees the change.
   Say so in the UI; do not imply otherwise.
-- **HEIC / camera RAW**: no thumbnails; needs libvips or ffmpeg, which breaks
-  the static binary.
+- **AVIF**: no thumbnails. The WASM libheif build decodes HEVC, not AV1.
+  Browsers render AVIF natively, so it previews but has no grid tile.
+- **HEIC thumbnails are slow**: about 1.2s for a 9 MP photo, against 0.2s for
+  the equivalent JPEG. Cached forever after, but the first view of a phone's
+  photo folder is visibly gradual.
+- **Canon CR3, Fuji RAF, Olympus ORF and Panasonic RW2 are written from their
+  container formats and have never been tested against a real file.** DNG, NEF,
+  CR2 and ARW have. Point `DORMER_TEST_SAMPLES` at real files to check.
 - **Video transcoding**: none. Direct play only.
 - **Quotas**: not built.
 - **The virtual drive**: not built. `clients/vfs/cfapi`, `fileprovider` and

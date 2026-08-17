@@ -1195,7 +1195,7 @@
             }
           },
           "415": {
-            "description": "No preview available for this format. HEIC and camera RAW are not supported.",
+            "description": "No thumbnail available for this format. Check `thumb` on the entry before asking.",
             "content": {
               "application/json": {
                 "schema": {
@@ -2562,13 +2562,18 @@
             "type": "string",
             "enum": [
               "image",
+              "derived",
               "video",
               "audio",
               "pdf",
               "text",
               ""
             ],
-            "description": "How the web UI previews this file. Empty when there is no preview."
+            "description": "How to preview this file. `image` means the original bytes render in a browser. `derived` means they do not -- HEIC, camera RAW and TIFF -- and the thumbnail endpoint is the only way to show the picture; pointing an `<img>` at the file itself gives a broken image. Empty when there is no preview."
+          },
+          "thumb": {
+            "type": "boolean",
+            "description": "Whether the server can produce a thumbnail. Read this rather than keeping a list of formats: the set has already changed once, when HEIC and camera RAW were added, and a client with its own copy silently stopped requesting thumbnails that existed."
           },
           "warning": {
             "type": "string",

@@ -14,6 +14,7 @@
 package thumb
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -100,10 +101,12 @@ func CachePath(scratchDir, etag string, size Size) string {
 
 // Get returns a cached thumbnail if present, generating it otherwise.
 //
-// The caller supplies openSource rather than a path so this package stays
-// independent of the storage layer and is straightforward to test.
+// The caller supplies a Source rather than a path so this package stays
+// independent of the storage layer and is straightforward to test. fileSize is
+// the source's length in bytes, or 0 when it is not known; only the RAW path
+// uses it, to bound its structure walking.
 func (g *Generator) Get(ctx context.Context, cachePath string, size Size,
-	openSource func() (io.ReadCloser, error)) (io.ReadCloser, error) {
+	fileSize int64, openSource Source) (io.ReadCloser, error) {
 
 	if !size.Valid() {
 		return nil, fmt.Errorf("unsupported thumbnail size %d", int(size))
@@ -135,7 +138,7 @@ func (g *Generator) Get(ctx context.Context, cachePath string, size Size,
 		}
 	}
 
-	err := g.generate(ctx, cachePath, size, openSource)
+	err := g.generate(ctx, cachePath, size, fileSize, openSource)
 	g.inflight.Delete(cachePath)
 	waitCh <- result{err: err}
 	if err != nil {
@@ -145,7 +148,7 @@ func (g *Generator) Get(ctx context.Context, cachePath string, size Size,
 }
 
 func (g *Generator) generate(ctx context.Context, cachePath string, size Size,
-	openSource func() (io.ReadCloser, error)) error {
+	fileSize int64, openSource Source) error {
 
 	select {
 	case g.sem <- struct{}{}:
@@ -154,13 +157,7 @@ func (g *Generator) generate(ctx context.Context, cachePath string, size Size,
 		return ctx.Err()
 	}
 
-	src, err := openSource()
-	if err != nil {
-		return fmt.Errorf("open source image: %w", err)
-	}
-	defer src.Close()
-
-	img, err := g.decode(src)
+	img, err := g.decodeSource(size, fileSize, openSource)
 	if err != nil {
 		return err
 	}
@@ -189,6 +186,41 @@ func (g *Generator) generate(ctx context.Context, cachePath string, size Size,
 		return fmt.Errorf("publish thumbnail: %w", err)
 	}
 	return nil
+}
+
+// decodeSource produces the image to scale, taking the cheapest route the file
+// allows.
+//
+// The embedded-preview route is tried first for every container that might have
+// one, before any decoder is asked to read the file. That ordering is what
+// makes RAW work at all -- there is no RAW decoder here -- and it is also the
+// faster answer for a large TIFF that happens to carry a preview. When no
+// preview can be proved, this falls through to the ordinary decode, so a plain
+// TIFF is unaffected.
+func (g *Generator) decodeSource(size Size, fileSize int64,
+	openSource Source) (image.Image, error) {
+
+	if data, err := rawPreview(openSource, fileSize, int(size), g.maxPixels); err == nil {
+		img, decodeErr := jpeg.Decode(bytes.NewReader(data))
+		if decodeErr == nil {
+			return img, nil
+		}
+		// The header decoded and the body did not: a truncated or corrupt
+		// preview. Fall through rather than fail -- the file may still be
+		// something the ordinary decoders can read.
+		g.log.Debug("embedded preview failed to decode; falling back",
+			"error", decodeErr)
+	} else if !errors.Is(err, errNoPreview) {
+		// A read error against storage, not "this file has no preview".
+		return nil, err
+	}
+
+	src, err := openSource(0, -1)
+	if err != nil {
+		return nil, fmt.Errorf("open source image: %w", err)
+	}
+	defer src.Close()
+	return g.decode(src)
 }
 
 // decode reads the header first to reject an oversized image before allocating

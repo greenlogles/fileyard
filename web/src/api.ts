@@ -34,7 +34,13 @@ export interface Entry {
   etag: string;
   ext?: string;
   mimeType?: string;
-  preview?: "image" | "video" | "audio" | "pdf" | "text" | "";
+  // "derived" is a picture the browser cannot open -- HEIC, camera RAW, TIFF.
+  // The server has a thumbnail for it; the original bytes must never be put in
+  // an <img>, which is what "image" means.
+  preview?: "image" | "derived" | "video" | "audio" | "pdf" | "text" | "";
+  // Whether the server can produce a thumbnail. Sent by the server so no
+  // client keeps its own list of formats to fall out of date.
+  thumb?: boolean;
   warning?: string;
 }
 

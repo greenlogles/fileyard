@@ -406,10 +406,11 @@ func (s *Server) handleThumb(w http.ResponseWriter, r *http.Request) {
 	}
 	cachePath := thumb.CachePath(backend.LocalScratch(), entry.ETag, size)
 
-	rc, err := s.thumbs.Get(r.Context(), cachePath, size, func() (io.ReadCloser, error) {
-		src, _, err := s.files.Open(r.Context(), spaceID, filePath, 0, -1)
-		return src, err
-	})
+	rc, err := s.thumbs.Get(r.Context(), cachePath, size, entry.Size,
+		func(offset, length int64) (io.ReadCloser, error) {
+			src, _, err := s.files.Open(r.Context(), spaceID, filePath, offset, length)
+			return src, err
+		})
 	if err != nil {
 		s.writeServiceErr(w, r, err)
 		return

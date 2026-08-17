@@ -107,8 +107,9 @@ number, and one of those teaches a user to distrust the whole screen.
   place this disappoints.
 - **Every sign-in mints a new app token.** Signing in repeatedly leaves stale
   tokens to clear out in the web UI.
-- **No HEIC or RAW thumbnails**, because the server has none. Those rows show a
-  file-extension tile instead.
+- **HEIC and RAW thumbnails are slow to first appear.** The server generates
+  them (HEIC through a WASM decoder, RAW by lifting the camera's own preview),
+  and a HEIC takes about a second the first time. They are cached after that.
 - **Backup is one-way and additive.** Deleting a photo on the phone leaves the
   copy on the server, which is the point, but there is no way to see or manage
   that from the app.

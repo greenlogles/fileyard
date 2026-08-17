@@ -116,7 +116,14 @@ type Entry struct {
 	ETag     string    `json:"etag"`
 	Ext      string    `json:"ext,omitempty"`
 	MimeType string    `json:"mimeType,omitempty"`
-	Preview  string    `json:"preview,omitempty"` // image, video, audio, pdf, text, or ""
+	Preview  string    `json:"preview,omitempty"` // image, derived, video, audio, pdf, text, or ""
+	// Thumb reports that the server can produce a thumbnail for this file.
+	//
+	// Sent rather than inferred from the extension because a client that keeps
+	// its own list of thumbnailable formats has a second copy of a decision
+	// this server owns, and the two drift the moment a format is added here --
+	// which is exactly what happened to HEIC and RAW.
+	Thumb    bool      `json:"thumb,omitempty"`
 	Warning  string    `json:"warning,omitempty"` // portability warning, never blocking
 }
 
@@ -533,6 +540,7 @@ func toEntry(fi storage.FileInfo) Entry {
 		e.Ext = strings.ToLower(strings.TrimPrefix(path.Ext(fi.Name), "."))
 		e.MimeType = MimeType(e.Ext)
 		e.Preview = PreviewKind(e.Ext)
+		e.Thumb = CanThumbnail(e.Ext)
 	}
 	return e
 }

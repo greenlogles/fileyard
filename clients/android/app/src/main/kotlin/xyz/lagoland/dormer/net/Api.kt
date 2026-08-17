@@ -38,10 +38,20 @@ data class Entry(
     val isDir: Boolean,
     val etag: String,
     val mimeType: String,
-    /** How the web UI previews this file; empty when there is no preview. */
+    /** How the file is previewed; empty when there is no preview. */
     val preview: String,
+    /**
+     * Whether the server can produce a thumbnail.
+     *
+     * Read from the server rather than inferred from [preview] or from a list
+     * of extensions here. This app originally asked only for `preview ==
+     * "image"`, which was wrong the moment the server learned HEIC and camera
+     * RAW: those are exactly the formats a phone produces, and the app would
+     * have shown a file-extension tile for every one of them.
+     */
+    val thumb: Boolean,
 ) {
-    val hasThumbnail: Boolean get() = preview == "image"
+    val hasThumbnail: Boolean get() = thumb
 
     companion object {
         fun from(o: JSONObject) = Entry(
@@ -53,6 +63,7 @@ data class Entry(
             etag = o.optString("etag"),
             mimeType = o.optString("mimeType"),
             preview = o.optString("preview"),
+            thumb = o.optBoolean("thumb"),
         )
     }
 }
