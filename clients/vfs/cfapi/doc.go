@@ -2,9 +2,27 @@
 // Cloud Filter API -- the same documented mechanism behind OneDrive's Files
 // On-Demand.
 //
-// Not implemented yet. This file records the design so the shape is decided
-// before the platform detail arrives, and so the reasons behind it are not
-// rediscovered later.
+// The Volume interface is not implemented yet. This file records the design
+// so the shape is decided before the platform detail arrives, and so the
+// reasons behind it are not rediscovered later.
+//
+// # What exists so far
+//
+// types.go / types_test.go carry the CF_SYNC_REGISTRATION / CF_SYNC_POLICIES
+// struct layouts, verified against the Microsoft Learn reference pages by an
+// unsafe.Sizeof/Offsetof test that runs on any GOOS -- struct layout is an
+// amd64 ABI fact, not a Windows fact, so that much did not need a Windows
+// machine. syscall_windows.go binds CfRegisterSyncRoot and
+// CfUnregisterSyncRoot on top of those structs, entirely through
+// golang.org/x/sys/windows (no cgo).
+//
+// cmd/cfapi-probe is the answer to "the one unresolved question" below: a
+// throwaway binary that registers a temp folder as a sync root and reports
+// what happens, run manually on a real Windows machine as a plain
+// `go run`, deliberately not through an installer or MSIX package. Until it
+// has actually run there, everything in this package is unverified --
+// correct-looking Go calling into an ABI reconstructed from documentation is
+// exactly the kind of code where "looks right" and "works" diverge.
 //
 // # Why this and not a drive letter
 //
