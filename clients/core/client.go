@@ -125,6 +125,14 @@ func IsNotFound(err error) bool {
 	return errors.As(err, &e) && e.Status == http.StatusNotFound
 }
 
+// IsAlreadyExists reports the server refusing to create something that is
+// already there. Not a failure for a sync client: two machines creating the
+// same folder is the ordinary case, not a race worth reporting to anyone.
+func IsAlreadyExists(err error) bool {
+	var e *APIError
+	return errors.As(err, &e) && e.Status == http.StatusConflict
+}
+
 // IsUnauthorized reports a credential the server rejected. A sync client must
 // stop and ask the user rather than retry: the token has been revoked, or the
 // account disabled, and no amount of waiting fixes either.

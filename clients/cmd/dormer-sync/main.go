@@ -117,10 +117,13 @@ func run(args []string) error {
 		}
 	}
 
-	// TODO: start an engine per configured mount once a platform backend
-	// exists. Until then the client serves its interface and syncs nothing,
-	// which is the honest state of it.
-	//
+	// Everything configured starts syncing here, and stops when the context
+	// ends. Stop is waited on rather than left to the process exiting: the
+	// tracking state each mount keeps is what stops the next start from
+	// treating the whole tree as new local files.
+	d.Start(ctx)
+	defer d.Stop()
+
 	// The address is logged with the token, because without it the page is
 	// unusable: every call is refused and there is nothing to click. Copying
 	// the bare address out of a log was exactly how that was discovered. This
@@ -143,6 +146,10 @@ func run(args []string) error {
 	return nil
 }
 
+// logPath is where the client's log lives. One definition, because the settings
+// page reads the same file the logger writes.
+func logPath(dir string) string { return filepath.Join(dir, "dormer-sync.log") }
+
 // newLogger writes to a file in the config directory, and to stderr as well
 // when there is one.
 //
@@ -152,10 +159,6 @@ func run(args []string) error {
 // has nothing at all to send. It is opened in append mode and never rotated
 // here; the janitor equivalent for a desktop client is not worth its own
 // machinery until the file is a problem someone reports.
-// logPath is where the client's log lives. One definition, because the settings
-// page reads the same file the logger writes.
-func logPath(dir string) string { return filepath.Join(dir, "dormer-sync.log") }
-
 func newLogger(dir, level string) *slog.Logger {
 	var lvl slog.Level
 	switch level {

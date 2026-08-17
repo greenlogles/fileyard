@@ -42,6 +42,16 @@ var (
 	// around it; they must not treat it as a failure. Dehydration is the
 	// example -- a FUSE mount with no local cache has nothing to dehydrate.
 	ErrUnsupported = errors.New("not supported by this platform")
+	// ErrLocallyModified is a refusal to overwrite a local file the user has
+	// changed since the client last wrote it.
+	//
+	// It is a refusal and not a failure: the caller resolves it -- by preserving
+	// the local version on the server and then calling Overwrite -- and both
+	// copies survive. Downloading over the file instead is the silent data loss
+	// this whole design exists to avoid, and it is the easiest thing in the
+	// world to do by accident, because the pull direction has no reason to
+	// suspect the file it is replacing.
+	ErrLocallyModified = errors.New("the local copy has changes of its own")
 	// ErrNotHydrated means the bytes are not local and could not be fetched,
 	// usually because the server is unreachable. The OS surfaces this to the
 	// application that tried to open the file, which is the honest outcome:
@@ -141,6 +151,53 @@ type Volume interface {
 	LocalChanges(ctx context.Context) (<-chan LocalChange, error)
 }
 
+// LocalTree is a Volume whose items are ordinary files the user can edit, and
+// which reports those edits by comparing the tree against what it last wrote
+// rather than by receiving events from the OS.
+//
+// Separate from Volume because the two ways of learning about a local edit are
+// not interchangeable. A placeholder backend is *told* by the operating system,
+// precisely and as it happens, and delivers that on the LocalChanges channel. A
+// plain directory has to be looked at, and looking has to be driven by the
+// engine rather than by a timer: a scan that ran concurrently with the engine
+// applying a remote change would see the file the engine was in the middle of
+// writing and report it as the user's own edit -- which is an upload of the
+// bytes we just downloaded, and, if the server has moved on since, a clobber.
+//
+// So the engine calls ScanLocal between pulls, and nothing else runs while it
+// does.
+type LocalTree interface {
+	// ScanLocal reports what changed on disk since the last time the engine
+	// marked the tree. Creates come before the files inside them and deletes
+	// come after, so a caller may apply the slice in order.
+	//
+	// It must refuse rather than report mass deletion it cannot account for --
+	// an unplugged drive or an unmounted network share otherwise reads as "the
+	// user deleted everything", and the engine would faithfully carry that up
+	// to the server.
+	ScanLocal(ctx context.Context) ([]LocalChange, error)
+	// OpenLocal reads the bytes of a local file, for upload.
+	OpenLocal(ctx context.Context, path string) (io.ReadCloser, error)
+	// MarkSynced records that the local file now matches the server entry
+	// described by item, so the next scan does not report it again. Called
+	// after a successful upload, and after settling a file that turned out to
+	// be identical on both sides.
+	MarkSynced(ctx context.Context, item Item) error
+	// Forget drops a path from what the backend is tracking, without touching
+	// the disk. Called after the deletion of a local file has been carried to
+	// the server.
+	Forget(ctx context.Context, path string) error
+	// Overwrite materializes the server's copy over a local file that has
+	// changes of its own -- the one operation here that destroys local bytes.
+	//
+	// It exists so that destroying them is always a deliberate call and never a
+	// side effect of an ordinary download: CreatePlaceholder and
+	// UpdatePlaceholder refuse with ErrLocallyModified instead, and the engine
+	// calls this only once the local version is safe on the server under a
+	// conflicted-copy name.
+	Overwrite(ctx context.Context, item Item) error
+}
+
 // LocalChangeKind is what the user did.
 type LocalChangeKind int
 
@@ -161,6 +218,13 @@ type LocalChange struct {
 	// ID is the item's server identity when the backend knows it. Empty for a
 	// file the user has just created, which has no server identity yet.
 	ID string
+	// ETag is the server validator the backend last recorded for this path, and
+	// empty when it has none -- a file the user created locally, for instance.
+	// The engine sends it as If-Match, which is what turns a blind overwrite
+	// into a conflict the server describes.
+	ETag  string
+	IsDir bool
+	Size  int64
 }
 
 // Fetcher supplies file contents to a backend that the OS has asked to
@@ -170,21 +234,34 @@ type LocalChange struct {
 // may block for a long time -- a user opened a 4 GB file over a slow link --
 // and must honour ctx, because every platform cancels a hydration the user
 // gave up on and will punish a provider that keeps writing afterwards.
+//
+// # Keyed by path, not by file id
+//
+// A file's identity is what the engine tracks a file *by*, but it is not how
+// the server serves bytes: the download endpoint takes a path and there is no
+// by-id equivalent. Fetching by id would therefore mean the engine holding a
+// map it would have to keep correct across every rename, to answer a question
+// the API can already answer directly.
+//
+// The consequence a backend has to live with is that a placeholder's stored
+// identity blob must contain the current path, and must be rewritten when the
+// item moves. RenamePlaceholder is where that happens.
 type Fetcher interface {
-	// Fetch writes the requested byte range to w.
+	// Fetch writes the requested byte range of the item at path -- relative to
+	// the mount root, forward slashes -- to w.
 	//
 	// A range rather than a whole file so that opening a large video streams
 	// from the first frame instead of downloading to the end. Backends that
 	// cannot express partial hydration ask for the whole file by passing
 	// offset 0 and length -1.
-	Fetch(ctx context.Context, id string, offset, length int64, w io.Writer) error
+	Fetch(ctx context.Context, path string, offset, length int64, w io.Writer) error
 }
 
 // FetcherFunc adapts a function to Fetcher.
-type FetcherFunc func(ctx context.Context, id string, offset, length int64, w io.Writer) error
+type FetcherFunc func(ctx context.Context, path string, offset, length int64, w io.Writer) error
 
-func (f FetcherFunc) Fetch(ctx context.Context, id string, offset, length int64, w io.Writer) error {
-	return f(ctx, id, offset, length, w)
+func (f FetcherFunc) Fetch(ctx context.Context, path string, offset, length int64, w io.Writer) error {
+	return f(ctx, path, offset, length, w)
 }
 
 // Capabilities describes what a platform backend can actually do, so the engine

@@ -114,8 +114,8 @@
         <div class="field">
           <label for="mode">How to store it</label>
           <select id="mode">
-            <option value="virtual">Online only &mdash; show everything, download on open</option>
             <option value="sync">Always available &mdash; keep real files on this disk</option>
+            <option value="virtual" disabled>Online only &mdash; not built yet</option>
           </select>
         </div>
       </div>
@@ -334,8 +334,10 @@ $("add-btn").onclick = async () => {
 
 $("mode").onchange = () => {
   $("mode-hint").textContent = $("mode").value === "virtual"
-    ? "Every file is listed but nothing is downloaded until you open it. Right for a library larger than this disk."
-    : "Real files on this disk, kept in step both ways. Right for a folder you need offline.";
+    ? "Every file is listed but nothing is downloaded until you open it. Not built yet."
+    : "Real files on this disk, kept in step both ways. Changes here are uploaded, "
+      + "changes on the server are downloaded, and a file changed in both places is "
+      + "kept twice rather than one copy overwriting the other.";
 };
 $("mode").onchange();
 

@@ -34,6 +34,18 @@ type daemon struct {
 	// spaceNames maps space id to a readable name, so the UI shows "Photos"
 	// rather than an identifier the user has never seen.
 	spaceNames map[string]string
+
+	// runMu guards runners, and is always taken after mu, never before. The
+	// status path reads the configuration and then each engine's state, so that
+	// is the order every other path has to follow.
+	runMu   sync.Mutex
+	runners map[string]*runner
+
+	// runCtx is the daemon's own lifetime, held here because the engines are
+	// started from HTTP handlers whose request context ends with the response.
+	// Tying a sync engine to the request that configured it would stop it the
+	// moment the settings page finished loading.
+	runCtx context.Context
 }
 
 // config is what persists across restarts.
@@ -45,12 +57,38 @@ type config struct {
 }
 
 func newDaemon(dir string, log *slog.Logger) (*daemon, error) {
-	d := &daemon{dir: dir, log: log, spaceNames: map[string]string{}}
+	d := &daemon{
+		dir: dir, log: log,
+		spaceNames: map[string]string{},
+		runners:    map[string]*runner{},
+		runCtx:     context.Background(),
+	}
 	if err := d.load(); err != nil {
 		return nil, err
 	}
 	return d, nil
 }
+
+// Start begins syncing every configured folder and keeps doing so until ctx
+// ends.
+func (d *daemon) Start(ctx context.Context) {
+	d.mu.Lock()
+	d.runCtx = ctx
+	d.mu.Unlock()
+	d.reconcile(ctx)
+}
+
+// lifetime returns the daemon's context. Read under the lock because Start
+// writes it, and the handlers that reconcile run concurrently with startup.
+func (d *daemon) lifetime() context.Context {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return d.runCtx
+}
+
+// Stop shuts every engine down and waits, so the tracking state is flushed
+// rather than left to be rebuilt from the tree on the next start.
+func (d *daemon) Stop() { d.stopAll() }
 
 func (d *daemon) configPath() string { return filepath.Join(d.dir, "config.json") }
 
@@ -114,14 +152,17 @@ func (d *daemon) Status(ctx context.Context) (ui.StatusReport, error) {
 func (d *daemon) mountViewsLocked() []ui.MountView {
 	out := make([]ui.MountView, 0, len(d.cfg.Mounts))
 	for _, m := range d.cfg.Mounts {
-		state := "idle"
-		if !m.Synced {
+		state, detail := d.runnerStatus(m.ID)
+		// The engine reports what it is doing; the mount itself knows whether
+		// its first pass has finished. A folder still being listed says so
+		// rather than claiming to be up to date with a fraction of the files.
+		if state == "idle" && !m.Synced {
 			state = "walking"
 		}
 		out = append(out, ui.MountView{
 			ID: m.ID, SpaceID: m.SpaceID, SpaceName: d.spaceNames[m.SpaceID],
 			Prefix: m.Prefix, LocalPath: m.LocalPath, Mode: string(m.Mode),
-			State: state, Cursor: m.Cursor, Synced: m.Synced,
+			State: state, Detail: detail, Cursor: m.Cursor, Synced: m.Synced,
 		})
 	}
 	return out
@@ -153,7 +194,18 @@ func (d *daemon) SignIn(ctx context.Context, serverURL, token string) error {
 	d.cfg.Account = user.Email
 	d.last = nil
 	d.log.Info("signed in", "server", serverURL, "account", user.Email)
-	return d.save()
+	if err := d.save(); err != nil {
+		d.mu.Unlock()
+		return err
+	}
+	d.mu.Unlock()
+
+	// Start syncing whatever was already configured. Without this a user who
+	// signs in again after rotating a token has a client that looks connected
+	// and moves nothing until it is restarted.
+	d.reconcile(d.lifetime())
+	d.mu.Lock()
+	return nil
 }
 
 // SignOut discards the credential but keeps the mounts.
@@ -163,10 +215,14 @@ func (d *daemon) SignIn(ctx context.Context, serverURL, token string) error {
 // them away would make that a chore.
 func (d *daemon) SignOut(ctx context.Context) error {
 	d.mu.Lock()
-	defer d.mu.Unlock()
 	d.cfg.ServerURL, d.cfg.Token, d.cfg.Account = "", "", ""
 	d.last = nil
-	return d.save()
+	err := d.save()
+	d.mu.Unlock()
+
+	// Stops every engine. Files already downloaded are left where they are.
+	d.reconcile(d.lifetime())
+	return err
 }
 
 // Spaces asks the server what this account can see.
@@ -250,6 +306,12 @@ func (d *daemon) AddMount(ctx context.Context, req ui.MountRequest) error {
 		return err
 	}
 	d.log.Info("added a folder", "path", abs, "space", req.SpaceID, "mode", string(mode))
+
+	// Unlocked before reconciling: starting an engine takes the runner lock,
+	// and holding both in that order is what the comment on runMu forbids.
+	d.mu.Unlock()
+	d.reconcile(d.lifetime())
+	d.mu.Lock()
 	return nil
 }
 
@@ -372,7 +434,13 @@ func (d *daemon) RemoveMount(ctx context.Context, id string) error {
 	for i, m := range d.cfg.Mounts {
 		if m.ID == id {
 			d.cfg.Mounts = append(d.cfg.Mounts[:i], d.cfg.Mounts[i+1:]...)
-			return d.save()
+			err := d.save()
+			d.mu.Unlock()
+			// Stops the engine for it. The files stay: removing a folder means
+			// stop managing this, and the UI says so before asking.
+			d.reconcile(d.lifetime())
+			d.mu.Lock()
+			return err
 		}
 	}
 	return fmt.Errorf("no such folder")

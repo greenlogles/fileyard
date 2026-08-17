@@ -424,6 +424,43 @@ chown the tree recursively: on a large library that costs minutes at every
 start, and on a shared bind mount it would rewrite ownership the operator set on
 purpose. `internal/selfcheck` reports unreachable paths instead.
 
+## The desktop client syncs in both directions, and the order is load-bearing
+
+`clients/` is a separate Go module (`make release-clients`). The engine in
+`clients/core` pulls the journal and then pushes local edits, **in that order,
+in one goroutine per mount**. Both halves of that matter:
+
+- Pulling first means a local edit is offered to the server only after
+  everything the server knew a moment ago has been applied here, so "both sides
+  touched it" is a real conflict rather than an artefact of stale state.
+- Nothing runs concurrently with the local scan. A scan overlapping a pull sees
+  the file the pull is in the middle of writing and reports it as the user's own
+  edit -- which uploads the bytes just downloaded.
+
+**The pull direction must never overwrite a local edit.** `diskfs` refuses with
+`vfs.ErrLocallyModified` when the file on disk is not the one it last wrote, and
+the engine resolves that by pushing the local version up as a conflicted copy
+before calling `Overwrite`. This was found only by running the client against a
+real server: it is invisible in every unit test where the volume is a fake, and
+the user's edit disappears with nothing anywhere recording that it existed.
+`Overwrite` is a separate method from `UpdatePlaceholder` precisely so that
+destroying local bytes is always a deliberate call.
+
+Two more that look like fussy detail and are not:
+
+- **The scan refuses rather than reporting mass deletion it cannot account
+  for** (`ErrRootMissing`). An unplugged drive or a share that mounts empty
+  otherwise reads as "the user deleted everything", and the client carries that
+  faithfully to the server.
+- **The tracking file lives in the config directory, never in the synced
+  folder.** In the folder it would be uploaded, and then it would arrive on
+  every other machine.
+
+Uploads are conditional (`If-Match`) and conflicts are resolved by forking,
+never by picking a winner. Identical content on both sides is settled with no
+transfer at all, using the hash the 412 already carries -- without that check,
+re-attaching a folder to the space it came from forks every file in it.
+
 ## Known gaps
 
 These are real and currently unfinished. Do not describe them as working.
@@ -436,7 +473,14 @@ These are real and currently unfinished. Do not describe them as working.
 - **HEIC / camera RAW**: no thumbnails; needs libvips or ffmpeg, which breaks
   the static binary.
 - **Video transcoding**: none. Direct play only.
-- **Quotas, S3 backend, sync clients**: not built.
+- **Quotas**: not built.
+- **The virtual drive**: not built. `clients/vfs/cfapi`, `fileprovider` and
+  `fusefs` are design notes, not implementations, so a mount added as
+  "online only" reports itself unavailable and syncs nothing. Only
+  `ModeSync` -- a real folder of real files -- works today.
+- **Local renames are a delete and a create**: the client's scanner will not
+  guess at a move, so renaming a large folder locally re-uploads it. The
+  server's own scanner has the same restraint for the same reason.
 - **WebDAV folder grants**: WebDAV exposes spaces you are a member of. A grant
   covers a subtree of someone else's space and has no mount point; grantees use
   the web UI.

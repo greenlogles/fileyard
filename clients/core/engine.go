@@ -49,6 +49,15 @@ type Engine struct {
 	// PollInterval is how long to wait after an empty poll. Only used when the
 	// server has nothing new; a feed reporting More is read again immediately.
 	PollInterval time.Duration
+
+	// OnCycle, when set, is called after every cycle with whatever that cycle
+	// produced -- nil when it succeeded. It exists because Run deliberately
+	// swallows failures and retries, which is right for the loop and wrong for
+	// the user: without this the UI would show a client that looks fine while
+	// nothing has transferred for a day.
+	//
+	// It must not block; the desktop client stores the value and returns.
+	OnCycle func(err error)
 }
 
 // NewEngine builds a sync engine for one mount.
@@ -82,6 +91,9 @@ func (e *Engine) Mount() Mount { return e.mount }
 func (e *Engine) Run(ctx context.Context) error {
 	for {
 		err := e.syncOnce(ctx)
+		if e.OnCycle != nil && ctx.Err() == nil {
+			e.OnCycle(err)
+		}
 		switch {
 		case ctx.Err() != nil:
 			return ctx.Err()
@@ -125,9 +137,15 @@ func (e *Engine) syncOnce(ctx context.Context) error {
 			return err
 		}
 		if !more {
-			return nil
+			break
 		}
 	}
+
+	// Then the other direction, and in that order deliberately: see push.go.
+	// Nothing runs concurrently with this -- a scan that overlapped the pull
+	// would see files the pull was in the middle of writing and offer them back
+	// to the server as the user's own edits.
+	return e.pushOnce(ctx)
 }
 
 // pollOnce reads one page of the journal and applies it. It reports whether
@@ -199,10 +217,19 @@ func (e *Engine) apply(ctx context.Context, c Change) error {
 			IsDir:   c.IsDir,
 			ETag:    c.ETag,
 		}
+		var err error
 		if c.Kind == ChangeCreate {
-			return e.volume.CreatePlaceholder(ctx, item)
+			err = e.volume.CreatePlaceholder(ctx, item)
+		} else {
+			err = e.volume.UpdatePlaceholder(ctx, item)
 		}
-		return e.volume.UpdatePlaceholder(ctx, item)
+		if errors.Is(err, vfs.ErrLocallyModified) {
+			// The user edited this file since the client last wrote it, and the
+			// server has a different version. Neither copy is the server's to
+			// discard, so both are kept -- see resolveLocalEdit.
+			return e.resolveLocalEdit(ctx, item)
+		}
+		return err
 
 	case ChangeDelete:
 		return e.volume.RemovePlaceholder(ctx, local)
@@ -314,15 +341,20 @@ func (e *Engine) persist(ctx context.Context) error {
 }
 
 // Fetcher returns the vfs.Fetcher a platform backend uses to hydrate a file.
+func (e *Engine) Fetcher() vfs.Fetcher { return NewFetcher(e.client, e.mount) }
+
+// NewFetcher builds the content source for one mount, without an engine.
 //
-// Bound to this mount's space, so a backend never has to know which space it is
-// serving -- it has a file id and asks for bytes.
-func (e *Engine) Fetcher() vfs.Fetcher {
-	return vfs.FetcherFunc(func(ctx context.Context, id string, offset, length int64, w io.Writer) error {
-		// Identity is the server's, but the download endpoint is keyed by path.
-		// Resolving id to path is the piece still missing; until then a backend
-		// passes the path as the id.
-		rc, err := e.client.Open(ctx, e.mount.SpaceID, e.mount.Remote(id), offset, length)
+// Separate from Engine.Fetcher because of the order things are built in: a
+// backend is constructed with a fetcher, and the engine is constructed with the
+// backend, so a fetcher that could only come from an engine would be a cycle.
+//
+// Bound to the mount, so a backend never has to know which space it is serving
+// or where inside it this mount is rooted -- it has a mount-relative path and
+// asks for bytes.
+func NewFetcher(c *Client, m Mount) vfs.Fetcher {
+	return vfs.FetcherFunc(func(ctx context.Context, p string, offset, length int64, w io.Writer) error {
+		rc, err := c.Open(ctx, m.SpaceID, m.Remote(p), offset, length)
 		if err != nil {
 			if IsNotFound(err) {
 				return vfs.ErrNotFound
@@ -331,7 +363,7 @@ func (e *Engine) Fetcher() vfs.Fetcher {
 		}
 		defer rc.Close()
 		if _, err := io.Copy(w, rc); err != nil {
-			return fmt.Errorf("hydrate %q: %w", id, err)
+			return fmt.Errorf("hydrate %q: %w", p, err)
 		}
 		return nil
 	})
