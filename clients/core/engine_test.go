@@ -298,6 +298,83 @@ func TestTheCursorDoesNotAdvancePastAFailedApply(t *testing.T) {
 
 // A cursor outside the retained journal cannot be served honestly, and applying
 // the page anyway would leave the client silently missing whatever was pruned.
+// A colon in a name is legal on the server (which may run on Linux) and is
+// exactly what a Windows os.Rename refuses with "the parameter is
+// incorrect" -- every retry after that fails the same way, forever, and
+// nothing after that one entry in the walk order ever syncs. This is a real
+// bug report, not a hypothetical.
+func TestWalkSkipsAnUnsyncableNameRatherThanStoppingTheWalk(t *testing.T) {
+	restore := vfs.LocalNamingRestricted
+	vfs.LocalNamingRestricted = func() bool { return true }
+	defer func() { vfs.LocalNamingRestricted = restore }()
+
+	s := &fakeServer{
+		entries: []Entry{
+			{Path: "Report: Q1.pdf", Name: "Report: Q1.pdf", Size: 3, ETag: "e1"},
+			{Path: "ok.txt", Name: "ok.txt", Size: 3, ETag: "e2"},
+		},
+		feeds: []ChangeFeed{{Cursor: 1}},
+	}
+	e, vol, _ := newEngineFor(t, s, Mount{})
+
+	if err := e.syncOnce(context.Background()); err != nil {
+		t.Fatalf("syncOnce: %v", err)
+	}
+
+	got := map[string]bool{}
+	for _, o := range vol.snapshot() {
+		got[o.path] = true
+	}
+	if got["Report: Q1.pdf"] {
+		t.Error("an unsyncable name was materialized instead of skipped")
+	}
+	if !got["ok.txt"] {
+		t.Error("the entry after the unsyncable one was never synced -- the walk stopped instead of skipping")
+	}
+	if !e.Mount().Synced {
+		t.Error("the walk did not complete; a permanently unsyncable name must not block it forever")
+	}
+}
+
+// The same skip, taken from the ongoing journal rather than the initial
+// walk -- and the cursor must still advance past it, or every poll retries
+// the same doomed change forever.
+func TestApplySkipsAnUnsyncableNameAndAdvancesTheCursor(t *testing.T) {
+	restore := vfs.LocalNamingRestricted
+	vfs.LocalNamingRestricted = func() bool { return true }
+	defer func() { vfs.LocalNamingRestricted = restore }()
+
+	s := &fakeServer{
+		feeds: []ChangeFeed{
+			{Cursor: 1},
+			{Cursor: 2, Changes: []Change{
+				{Seq: 2, Kind: ChangeCreate, FileID: "f1", Path: `bad*name.txt`, Size: 3, ETag: "e"},
+				{Seq: 3, Kind: ChangeCreate, FileID: "f2", Path: "fine.txt", Size: 3, ETag: "e"},
+			}},
+		},
+	}
+	e, vol, _ := newEngineFor(t, s, Mount{})
+
+	if err := e.syncOnce(context.Background()); err != nil {
+		t.Fatalf("syncOnce: %v", err)
+	}
+
+	got := map[string]bool{}
+	for _, o := range vol.snapshot() {
+		got[o.path] = true
+	}
+	if got[`bad*name.txt`] {
+		t.Error("an unsyncable name was materialized instead of skipped")
+	}
+	if !got["fine.txt"] {
+		t.Error("the change after the unsyncable one was never applied")
+	}
+	if e.Mount().Cursor != 2 {
+		t.Errorf("cursor = %d, want 2; a skipped-but-handled change must still advance it, "+
+			"or the client retries it forever", e.Mount().Cursor)
+	}
+}
+
 func TestResyncTriggersAFreshWalk(t *testing.T) {
 	s := &fakeServer{
 		entries: []Entry{{Path: "only.txt", Name: "only.txt", Size: 1, ETag: "e"}},

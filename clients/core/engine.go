@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"path"
 	"time"
 
 	"github.com/greenlogles/dormer/clients/vfs"
@@ -207,6 +208,19 @@ func (e *Engine) apply(ctx context.Context, c Change) error {
 		return nil
 	}
 
+	// A name valid on the server -- which may run on Linux -- can be one this
+	// filesystem refuses outright, and a Windows os.Rename onto a colon fails
+	// with the same "parameter is incorrect" every time. Left as a real error,
+	// the cursor never advances past it and the whole mount is stuck retrying
+	// this one file forever. Skipped, everything after it still syncs.
+	if vfs.LocalNamingRestricted() && (c.Kind == ChangeCreate || c.Kind == ChangeUpdate || c.Kind == ChangeRename) {
+		if reason := vfs.UnsyncableReason(path.Base(local)); reason != "" {
+			e.log.Warn("skipping an item this filesystem cannot store",
+				"mount", e.mount.ID, "path", c.Path, "reason", reason)
+			return nil
+		}
+	}
+
 	switch c.Kind {
 	case ChangeCreate, ChangeUpdate:
 		item := vfs.Item{
@@ -304,6 +318,20 @@ func (e *Engine) walkDir(ctx context.Context, dir string) error {
 			local, ok := e.mount.Local(entry.Path)
 			if !ok {
 				continue
+			}
+			// A name valid on the server -- which may run on Linux -- can be
+			// one this filesystem refuses outright (a colon in the name, on
+			// Windows, fails os.Rename with "the parameter is incorrect").
+			// Left as a real error, walkDir returns and the whole initial
+			// walk retries from the top forever, never reaching anything
+			// after this one entry. Skipped, and -- for a folder -- not
+			// recursed into, everything else still comes down.
+			if vfs.LocalNamingRestricted() {
+				if reason := vfs.UnsyncableReason(entry.Name); reason != "" {
+					e.log.Warn("skipping an item this filesystem cannot store",
+						"mount", e.mount.ID, "path", entry.Path, "reason", reason)
+					continue
+				}
 			}
 			// No file id from a listing: the API returns entries, not journal
 			// records. A backend that needs identity resolves it on first
