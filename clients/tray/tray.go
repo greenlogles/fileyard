@@ -19,6 +19,7 @@ import (
 	_ "embed"
 	"fmt"
 	"log/slog"
+	"os"
 	"os/exec"
 	"runtime"
 	"strings"
@@ -139,6 +140,18 @@ func loop(ctx context.Context, opts Options, m menu) {
 		folder = ""
 		if len(st.Mounts) > 0 {
 			folder = st.Mounts[0].LocalPath
+		}
+		// Checked rather than assumed. Explorer given a path that does not exist
+		// opens Documents without complaining, which reads as the client having
+		// put the files somewhere else entirely -- so a folder that is gone
+		// greys the item out and says why.
+		if folder != "" {
+			if _, err := os.Stat(folder); err != nil {
+				m.openFolder.SetTooltip(folder + " is not there any more")
+				folder = ""
+			} else {
+				m.openFolder.SetTooltip(folder)
+			}
 		}
 		if folder == "" {
 			m.openFolder.Disable()

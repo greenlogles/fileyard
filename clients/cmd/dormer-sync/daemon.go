@@ -5,9 +5,12 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"os"
 	"path/filepath"
+	"runtime"
+	"strings"
 	"sync"
 
 	"github.com/greenlogles/dormer/clients/core"
@@ -208,12 +211,9 @@ func (d *daemon) AddMount(ctx context.Context, req ui.MountRequest) error {
 	if req.SpaceID == "" {
 		return errors.New("choose a space")
 	}
-	if req.LocalPath == "" {
-		return errors.New("choose a local folder")
-	}
-	abs, err := filepath.Abs(req.LocalPath)
+	abs, err := resolveLocalPath(req.LocalPath)
 	if err != nil {
-		return fmt.Errorf("local folder: %w", err)
+		return err
 	}
 
 	d.mu.Lock()
@@ -235,8 +235,130 @@ func (d *daemon) AddMount(ctx context.Context, req ui.MountRequest) error {
 	if err := mount.Validate(); err != nil {
 		return err
 	}
+
+	// Created here, not left for the engine. A mount whose folder does not exist
+	// is a mount the user cannot see: the tray's Open folder hands the path to
+	// the file manager, and Windows Explorer given a path that is not there
+	// silently opens Documents instead -- which reads as the client having synced
+	// to the wrong place.
+	if err := ensureDir(abs); err != nil {
+		return err
+	}
+
 	d.cfg.Mounts = append(d.cfg.Mounts, mount)
-	return d.save()
+	if err := d.save(); err != nil {
+		return err
+	}
+	d.log.Info("added a folder", "path", abs, "space", req.SpaceID, "mode", string(mode))
+	return nil
+}
+
+// resolveLocalPath turns what the user typed into an absolute path.
+//
+// A relative path is refused rather than resolved against the working
+// directory: launched from Explorer or a login item, that directory is
+// somewhere the user has never heard of, and the folder would appear there.
+func resolveLocalPath(p string) (string, error) {
+	p = strings.TrimSpace(p)
+	if p == "" {
+		return "", errors.New("choose a local folder")
+	}
+	if p == "~" || strings.HasPrefix(p, "~/") || strings.HasPrefix(p, `~\`) {
+		home, err := os.UserHomeDir()
+		if err != nil {
+			return "", fmt.Errorf("expand ~: %w", err)
+		}
+		p = filepath.Join(home, filepath.FromSlash(strings.TrimPrefix(p[1:], "/")))
+	}
+	if !filepath.IsAbs(p) {
+		return "", fmt.Errorf("%s is not a full path; give the whole location, for example %s", p, exampleDir())
+	}
+	return filepath.Clean(p), nil
+}
+
+func exampleDir() string {
+	if home, err := os.UserHomeDir(); err == nil {
+		return filepath.Join(home, "Dormer")
+	}
+	if runtime.GOOS == "windows" {
+		return `C:\Users\you\Dormer`
+	}
+	return "/home/you/Dormer"
+}
+
+// ensureDir creates the mount folder, and refuses a path that is already
+// something else -- a file, or a symlink to one -- rather than failing later
+// with an error about a path the user did not think they had chosen.
+func ensureDir(dir string) error {
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return fmt.Errorf("create %s: %w", dir, err)
+	}
+	info, err := os.Stat(dir)
+	if err != nil {
+		return fmt.Errorf("check %s: %w", dir, err)
+	}
+	if !info.IsDir() {
+		return fmt.Errorf("%s is not a folder", dir)
+	}
+	return nil
+}
+
+// Logs returns the tail of the log file.
+func (d *daemon) Logs(ctx context.Context, lines int) (ui.LogView, error) {
+	path := logPath(d.dir)
+	tail, err := tailLines(path, lines)
+	if errors.Is(err, os.ErrNotExist) {
+		// Not an error to report as a failure: on a run where the file could not
+		// be opened the client still works, and saying so is more use than a
+		// stack of words about a missing file.
+		return ui.LogView{Path: path, Lines: []string{"No log file yet at " + path}}, nil
+	}
+	if err != nil {
+		return ui.LogView{Path: path}, err
+	}
+	return ui.LogView{Path: path, Lines: tail}, nil
+}
+
+// tailLines reads the last n lines without loading the whole file.
+//
+// Bounded by tailWindow rather than by n: a log line has no fixed length, so
+// seeking back a fixed number of bytes is the only way to avoid reading a file
+// that has grown all day. Fewer lines than asked for is a correct answer.
+const tailWindow = 256 << 10
+
+func tailLines(path string, n int) ([]string, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+
+	info, err := f.Stat()
+	if err != nil {
+		return nil, err
+	}
+	size := info.Size()
+	offset := int64(0)
+	if size > tailWindow {
+		offset = size - tailWindow
+	}
+	if _, err := f.Seek(offset, io.SeekStart); err != nil {
+		return nil, err
+	}
+	payload, err := io.ReadAll(f)
+	if err != nil {
+		return nil, err
+	}
+
+	lines := strings.Split(strings.ReplaceAll(strings.TrimRight(string(payload), "\n"), "\r\n", "\n"), "\n")
+	if offset > 0 && len(lines) > 0 {
+		// The first line began before the window and is half a line.
+		lines = lines[1:]
+	}
+	if len(lines) > n {
+		lines = lines[len(lines)-n:]
+	}
+	return lines, nil
 }
 
 // RemoveMount stops syncing a folder and never touches its files.

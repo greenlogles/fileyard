@@ -152,6 +152,10 @@ func run(args []string) error {
 // has nothing at all to send. It is opened in append mode and never rotated
 // here; the janitor equivalent for a desktop client is not worth its own
 // machinery until the file is a problem someone reports.
+// logPath is where the client's log lives. One definition, because the settings
+// page reads the same file the logger writes.
+func logPath(dir string) string { return filepath.Join(dir, "dormer-sync.log") }
+
 func newLogger(dir, level string) *slog.Logger {
 	var lvl slog.Level
 	switch level {
@@ -170,7 +174,7 @@ func newLogger(dir, level string) *slog.Logger {
 		if err := os.MkdirAll(dir, 0o700); err == nil {
 			// Owner-only: the log carries the local control URL, and that URL
 			// carries the token which controls this daemon.
-			f, err := os.OpenFile(filepath.Join(dir, "dormer-sync.log"),
+			f, err := os.OpenFile(logPath(dir),
 				os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
 			if err == nil {
 				// Both, so a terminal run still shows output and a windowsgui

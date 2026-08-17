@@ -50,6 +50,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -88,6 +89,11 @@ type State interface {
 	// RemoveMount stops syncing one. It never deletes local files: a user
 	// removing a mount is saying "stop managing this", not "throw it away".
 	RemoveMount(ctx context.Context, id string) error
+	// Logs returns the tail of the client's log, oldest line first. The Windows
+	// build has no console, so this page is the only place a user can see why
+	// something is not working -- and the only thing they can paste into a bug
+	// report.
+	Logs(ctx context.Context, lines int) (LogView, error)
 }
 
 // StatusReport is the client's overall state.
@@ -122,6 +128,13 @@ type SpaceView struct {
 	ID   string `json:"id"`
 	Name string `json:"name"`
 	Role string `json:"role"`
+}
+
+// LogView is the tail of the log file, plus where it lives so a user can attach
+// the whole thing to a bug report rather than retyping what they can see.
+type LogView struct {
+	Path  string   `json:"path"`
+	Lines []string `json:"lines"`
 }
 
 // MountRequest is a new mount from the settings page.
@@ -213,6 +226,7 @@ func (s *Server) handler() http.Handler {
 	mux.HandleFunc("GET /api/mounts", s.guard(s.handleMounts))
 	mux.HandleFunc("POST /api/mounts", s.guard(s.handleAddMount))
 	mux.HandleFunc("DELETE /api/mounts/{id}", s.guard(s.handleRemoveMount))
+	mux.HandleFunc("GET /api/logs", s.guard(s.handleLogs))
 
 	return s.checkHost(mux)
 }
@@ -359,6 +373,28 @@ func (s *Server) handleRemoveMount(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
+}
+
+// maxLogLines bounds what one request can pull back. The page shows a tail, not
+// a log viewer; anyone who needs the rest has the path.
+const maxLogLines = 500
+
+func (s *Server) handleLogs(w http.ResponseWriter, r *http.Request) {
+	lines := 200
+	if v := r.URL.Query().Get("lines"); v != "" {
+		if n, err := strconv.Atoi(v); err == nil && n > 0 {
+			lines = min(n, maxLogLines)
+		}
+	}
+	view, err := s.state.Logs(r.Context(), lines)
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	if view.Lines == nil {
+		view.Lines = []string{}
+	}
+	writeJSON(w, http.StatusOK, view)
 }
 
 // --- where the address and token live ---------------------------------------

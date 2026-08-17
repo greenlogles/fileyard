@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -50,6 +51,10 @@ func (f *fakeState) AddMount(_ context.Context, m MountRequest) error {
 func (f *fakeState) RemoveMount(_ context.Context, id string) error {
 	f.lastCall = "remove:" + id
 	return nil
+}
+func (f *fakeState) Logs(_ context.Context, lines int) (LogView, error) {
+	f.lastCall = "logs:" + strconv.Itoa(lines)
+	return LogView{Path: "/tmp/dormer-sync.log", Lines: []string{"started"}}, nil
 }
 
 var errUnverified = &stateError{"could not reach that server with that token"}
@@ -100,6 +105,7 @@ func TestTheAPIRequiresTheLocalToken(t *testing.T) {
 		{"POST", "/api/signin"},
 		{"POST", "/api/signout"},
 		{"DELETE", "/api/mounts/m1"},
+		{"GET", "/api/logs"},
 	} {
 		w := req(t, h, c.method, c.path, "", "127.0.0.1:1234", "{}")
 		if w.Code != http.StatusUnauthorized {
@@ -340,5 +346,27 @@ func TestTokensDifferPerServer(t *testing.T) {
 	}
 	if len(a.Token()) < 32 {
 		t.Errorf("the local token is only %d characters", len(a.Token()))
+	}
+}
+
+// A caller asking for a million lines gets the cap, not the whole file read into
+// memory to answer one poll from a page that shows a few hundred.
+func TestTheLogTailIsBounded(t *testing.T) {
+	s, st, h := newTestServer(t)
+
+	w := req(t, h, "GET", "/api/logs?lines=100000", s.Token(), "127.0.0.1:1234", "")
+	if w.Code != http.StatusOK {
+		t.Fatalf("logs = %d: %s", w.Code, w.Body.String())
+	}
+	if want := "logs:" + strconv.Itoa(maxLogLines); st.lastCall != want {
+		t.Errorf("asked the daemon for %q, want %q", st.lastCall, want)
+	}
+
+	var view LogView
+	if err := json.Unmarshal(w.Body.Bytes(), &view); err != nil {
+		t.Fatal(err)
+	}
+	if view.Path == "" || len(view.Lines) == 0 {
+		t.Errorf("the page got nothing useful back: %+v", view)
 	}
 }

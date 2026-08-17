@@ -56,6 +56,12 @@
   .grid { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
   @media (max-width: 560px) { .grid { grid-template-columns: 1fr; } }
   code { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 13px; }
+  .log {
+    font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12px;
+    margin: 0; max-height: 300px; overflow: auto; white-space: pre-wrap;
+    word-break: break-word; color: var(--muted);
+  }
+  h2.between { margin-bottom: 10px; }
 </style>
 </head>
 <body>
@@ -123,6 +129,20 @@
       </div>
       <button class="primary" id="add-btn">Add folder</button>
       <p class="hint" id="mode-hint"></p>
+    </div>
+
+    <h2 class="between">
+      <span>Recent activity</span>
+      <span class="row">
+        <label class="hint" style="display:flex;align-items:center;gap:6px;margin:0;font-weight:400">
+          <input type="checkbox" id="log-follow" style="width:auto"> Follow
+        </label>
+        <button id="log-refresh">Refresh</button>
+      </span>
+    </h2>
+    <div class="panel">
+      <pre id="log" class="log">Loading&hellip;</pre>
+      <p class="hint">Full log: <code id="log-path"></code></p>
     </div>
   </section>
 </div>
@@ -222,7 +242,29 @@ async function refresh() {
   renderMounts(st.mounts || []);
   if (st.lastError) show("err", st.lastError);
   await loadSpaces();
+  await loadLogs(false);
 }
+
+// Fetched once, and after that only when Follow is ticked. The status poll runs
+// every five seconds and replacing the text under a user who is reading it --
+// and scrolling it -- is worse than a slightly stale tail.
+let logsLoaded = false;
+async function loadLogs(force) {
+  if (!force && logsLoaded && !$("log-follow").checked) return;
+  const box = $("log");
+  const first = !logsLoaded;
+  try {
+    const view = await api("GET", "/api/logs?lines=200");
+    $("log-path").textContent = view.path || "";
+    box.textContent = (view.lines || []).join("\n") || "Nothing logged yet.";
+    logsLoaded = true;
+    if (first || force || $("log-follow").checked) box.scrollTop = box.scrollHeight;
+  } catch (e) {
+    box.textContent = "Could not read the log: " + e.message;
+  }
+}
+
+$("log-refresh").onclick = () => loadLogs(true);
 
 // Populated from the server rather than left for the user to paste an id into.
 // Refreshed only when the list is empty or has changed, so the five-second
