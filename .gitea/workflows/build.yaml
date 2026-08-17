@@ -181,6 +181,11 @@ jobs:
         run: |
           # pipefail, because the go test below is piped into tee: without it
           # the step takes tee's exit code and a failing suite reports success.
+          #
+          # The runner already invokes step shells with -o pipefail -- proved
+          # by the android job, whose `yes |` failed with 141 despite setting
+          # only `set -eu`. This stays as belt and braces, and because a step
+          # should not depend on how the runner happens to be configured.
           set -o pipefail
 
           if [ -z "${DORMER_TEST_S3_ENDPOINT}" ]; then
@@ -357,9 +362,30 @@ jobs:
           unzip -q /tmp/cmdline-tools.zip -d /tmp/cmdline-tools
           mv /tmp/cmdline-tools/cmdline-tools "$ANDROID_HOME/cmdline-tools/latest"
           sdkmanager="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
-          yes | "$sdkmanager" --sdk_root="$ANDROID_HOME" --licenses >/dev/null
+
+          # The licence prompts are answered from a file rather than from
+          # `yes |`, and this is not style. The step shell runs with -o
+          # pipefail: sdkmanager stops reading once it has its answers, `yes`
+          # takes SIGPIPE, and the pipeline fails with 141 having actually
+          # succeeded. It cost a red build to find, because a local `bash
+          # script.sh` has pipefail off and passes.
+          #
+          # Bounded rather than endless: a hundred is far more than the handful
+          # of licence packs there are, and running out would read as a
+          # decline rather than hanging.
+          for _ in $(seq 100); do echo y; done >/tmp/accept-licences
+
+          "$sdkmanager" --sdk_root="$ANDROID_HOME" --licenses \
+            </tmp/accept-licences >/dev/null
           "$sdkmanager" --sdk_root="$ANDROID_HOME" \
-            "platforms;android-35" "build-tools;35.0.0" >/dev/null
+            "platforms;android-35" "build-tools;35.0.0" \
+            </tmp/accept-licences >/dev/null
+
+          # Fail here rather than as an obscure Gradle error three steps later.
+          test -d "$ANDROID_HOME/platforms/android-35" \
+            || { echo "platform android-35 was not installed" >&2; exit 1; }
+          test -d "$ANDROID_HOME/build-tools/35.0.0" \
+            || { echo "build-tools 35.0.0 was not installed" >&2; exit 1; }
 
       # ANDROID_HOME is enough; local.properties is machine-specific and is not
       # committed, so there is deliberately none here.
