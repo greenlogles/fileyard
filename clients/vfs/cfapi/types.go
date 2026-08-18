@@ -270,3 +270,14 @@ type placeholderCreateInfo struct {
 	_                  uint32
 	CreateUsn          int64
 }
+
+// platformInfo mirrors CF_PLATFORM_INFO (12 bytes, no padding -- three
+// same-size DWORDs). Diagnostic only: CfGetPlatformInfo's own documentation
+// notes BuildNumber and RevisionNumber "change when the platform is
+// serviced by a Windows update," which is directly relevant to diagnosing a
+// working call that started failing after one.
+type platformInfo struct {
+	BuildNumber       uint32
+	RevisionNumber    uint32
+	IntegrationNumber uint32
+}

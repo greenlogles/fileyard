@@ -235,3 +235,16 @@ func TestCallbackParametersFetchDataLayoutMatchesCfApiH(t *testing.T) {
 		}
 	}
 }
+
+func TestPlatformInfoLayoutMatchesCfApiH(t *testing.T) {
+	var p platformInfo
+	if got, want := unsafe.Sizeof(p), uintptr(12); got != want {
+		t.Fatalf("sizeof(platformInfo) = %d, want %d", got, want)
+	}
+	if got, want := unsafe.Offsetof(p.RevisionNumber), uintptr(4); got != want {
+		t.Errorf("offsetof(platformInfo.RevisionNumber) = %d, want %d", got, want)
+	}
+	if got, want := unsafe.Offsetof(p.IntegrationNumber), uintptr(8); got != want {
+		t.Errorf("offsetof(platformInfo.IntegrationNumber) = %d, want %d", got, want)
+	}
+}

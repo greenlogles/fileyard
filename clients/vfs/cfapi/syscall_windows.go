@@ -24,6 +24,7 @@ var (
 	procCfDisconnectSyncRoot = modCldApi.NewProc("CfDisconnectSyncRoot")
 	procCfCreatePlaceholders = modCldApi.NewProc("CfCreatePlaceholders")
 	procCfExecute            = modCldApi.NewProc("CfExecute")
+	procCfGetPlatformInfo    = modCldApi.NewProc("CfGetPlatformInfo")
 )
 
 const registerFlagNone = 0
@@ -251,6 +252,13 @@ type PlaceholderOptions struct {
 	// CF_PLACEHOLDER_CREATE_FLAG_SUPERSEDE, rather than failing because one
 	// is already there. Used for UpdatePlaceholder.
 	Supersede bool
+	// FileAttributes is passed through to FILE_BASIC_INFO.FileAttributes.
+	// Zero (the default used everywhere in this package so far) has always
+	// worked in every probe run prior to 2026-08-18; included as an
+	// explicit, settable field purely so cmd/cfapi-diag can test whether a
+	// nonzero value (e.g. FILE_ATTRIBUTE_NORMAL, 0x80) changes anything now
+	// that it does not.
+	FileAttributes uint32
 }
 
 // CreatePlaceholder creates one placeholder file or directory named name
@@ -287,6 +295,7 @@ func CreatePlaceholder(baseDir, name string, opts PlaceholderOptions) error {
 				LastAccessTime: ft,
 				LastWriteTime:  ft,
 				ChangeTime:     ft,
+				FileAttributes: opts.FileAttributes,
 			},
 			FileSize: size,
 		},
@@ -362,4 +371,16 @@ func NormalizedPath(info uintptr) string {
 func FetchDataRange(params uintptr) (offset, length int64) {
 	p := (*callbackParametersFetchData)(unsafe.Pointer(params)) //nolint:govet
 	return p.RequiredFileOffset, p.RequiredLength
+}
+
+// PlatformInfo reports the cloud files platform's build, revision, and
+// integration numbers. Diagnostic: see platformInfo's doc comment in
+// types.go for why this matters right now.
+func PlatformInfo() (build, revision, integration uint32, err error) {
+	var info platformInfo
+	hr, _, _ := procCfGetPlatformInfo.Call(uintptr(unsafe.Pointer(&info)))
+	if hr != 0 {
+		return 0, 0, 0, hresultError(hr)
+	}
+	return info.BuildNumber, info.RevisionNumber, info.IntegrationNumber, nil
 }
