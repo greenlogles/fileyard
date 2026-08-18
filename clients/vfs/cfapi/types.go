@@ -224,12 +224,70 @@ const (
 	// policy requires it to be present in the table at all, versus only when
 	// actually triggered.
 	callbackTypeFetchPlaceholders uint32 = 3
+	// callbackTypeNotifyFileCloseCompletion is
+	// CF_CALLBACK_TYPE_NOTIFY_FILE_CLOSE_COMPLETION (6): "a placeholder ...
+	// that has been previously opened for read/write/delete access is now
+	// closed. The user application ... is not blocked. No response is
+	// expected" -- an ordinary notification, not a request needing a
+	// CfExecute reply, per the CF_CALLBACK_TYPE enum page. This is how a
+	// local edit through Explorer or another application is discovered; see
+	// handleCloseCompletion in cfapi.go for why it is a heuristic (a stat
+	// comparison) rather than something this callback states directly --
+	// its own CF_CALLBACK_PARAMETERS arm carries only a Flags field.
+	callbackTypeNotifyFileCloseCompletion uint32 = 6
+	// callbackTypeNotifyDeleteCompletion is CF_CALLBACK_TYPE_NOTIFY_DELETE_COMPLETION
+	// (10), the after-the-fact, no-reply-expected sibling of
+	// CF_CALLBACK_TYPE_NOTIFY_DELETE (9). NOTIFY_DELETE itself is not
+	// registered: the platform documents it as blocking the user's delete
+	// until the sync provider responds via CfExecute, which this package
+	// does not implement -- registering it with no reply would mean a real
+	// delete hangs for the full 60-second callback timeout instead of
+	// completing immediately, the same class of gap FETCH_PLACEHOLDERS
+	// already accepts elsewhere in this package for the analogous reason.
+	callbackTypeNotifyDeleteCompletion uint32 = 10
+	// callbackTypeNotifyRenameCompletion is CF_CALLBACK_TYPE_NOTIFY_RENAME_COMPLETION
+	// (12), the same after-the-fact, no-reply-expected relationship to
+	// CF_CALLBACK_TYPE_NOTIFY_RENAME (11) that DELETE_COMPLETION has to
+	// DELETE, and NOTIFY_RENAME is skipped for the identical reason.
+	callbackTypeNotifyRenameCompletion uint32 = 12
 	// callbackTypeNone is CF_CALLBACK_TYPE_NONE, the CF_CALLBACK_REGISTRATION
 	// array terminator. 0xffffffff per the Microsoft Learn enum page; the
 	// mingw-w64 stub cross-checked elsewhere in this package has this wrong
 	// as 0xFFFF, which is why it is not trusted for enum values.
 	callbackTypeNone uint32 = 0xffffffff
 )
+
+// callbackParametersCloseCompletion mirrors the CloseCompletion arm of
+// CF_CALLBACK_PARAMETERS (8 bytes: ParamSize then Flags, both DWORDs, no
+// padding -- the same "union starts right after ParamSize" layout already
+// confirmed for callbackParametersFetchData above).
+type callbackParametersCloseCompletion struct {
+	ParamSize uint32
+	Flags     uint32
+}
+
+// closeCompletionFlagDeleted is CF_CALLBACK_CLOSE_COMPLETION_FLAG_DELETED
+// (0x1): "set ... if the placeholder is deleted as a result of the close."
+const closeCompletionFlagDeleted uint32 = 0x1
+
+// callbackParametersDeleteCompletion mirrors the DeleteCompletion arm (8
+// bytes, same shape as CloseCompletion: Flags is documented as always
+// CF_CALLBACK_DELETE_COMPLETION_FLAG_NONE, but the field is kept for layout
+// accuracy rather than omitted).
+type callbackParametersDeleteCompletion struct {
+	ParamSize uint32
+	Flags     uint32
+}
+
+// callbackParametersRenameCompletion mirrors the RenameCompletion arm (16
+// bytes: ParamSize+Flags fill the first 8-byte-aligned word exactly as in
+// every other arm, so SourcePath lands at offset 8 with no explicit padding
+// needed).
+type callbackParametersRenameCompletion struct {
+	ParamSize  uint32
+	Flags      uint32
+	SourcePath *uint16
+}
 
 // callbackRegistration mirrors CF_CALLBACK_REGISTRATION (16 bytes on amd64:
 // Type is a 4-byte enum, padded to 8 to align the following function
@@ -273,14 +331,63 @@ const (
 	placeholderCreateFlagDisableOnDemandPopulation uint32 = 0x1
 	// placeholderCreateFlagSupersede is CF_PLACEHOLDER_CREATE_FLAG_SUPERSEDE
 	// (0x4): overwrite an existing placeholder's metadata instead of
-	// failing because one is already there. UpdatePlaceholder uses this
-	// rather than CfUpdatePlaceholder, which needs an open file handle this
-	// package does not otherwise have a reason to acquire.
+	// failing because one is already there. upsert's ordinary path (a new
+	// placeholder, or a metadata-only refresh) uses this; the one case that
+	// needs CfUpdatePlaceholder instead -- a file whose etag changed while
+	// it was hydrated here -- is handled by updateAndDehydrate, which is
+	// the only reason this package opens a placeholder handle at all.
 	placeholderCreateFlagSupersede uint32 = 0x4
 	// createFlagNone is CF_CREATE_FLAG_NONE (0): process every entry in the
 	// array even if one fails, per CfCreatePlaceholders' documented default.
 	createFlagNone uint32 = 0
 )
+
+// CF_UPDATE_FLAGS values this package sends to CfUpdatePlaceholder. Only the
+// two combined by updateAndDehydrate and Dehydrate; the numeric values are
+// bit flags per the Microsoft Learn enum page, confirmed by
+// CF_UPDATE_FLAG_NONE being 0 and every other member a distinct single bit.
+const (
+	// updateFlagMarkInSync is CF_UPDATE_FLAG_MARK_IN_SYNC (0x2): the platform
+	// marks the placeholder in-sync on a successful update. Sent alongside
+	// updateFlagDehydrate on the theory that a placeholder this package just
+	// wrote server-fresh metadata into should read as in-sync afterward --
+	// unverified, since CF_UPDATE_FLAG_VERIFY_IN_SYNC's precondition
+	// (ERROR_CLOUD_FILE_NOT_IN_SYNC) has never been exercised on real
+	// Windows by this package.
+	updateFlagMarkInSync uint32 = 0x2
+	// updateFlagDehydrate is CF_UPDATE_FLAG_DEHYDRATE (0x4): applicable to
+	// files only, discards locally hydrated content after the metadata
+	// update succeeds. Its own documentation: "the caller must acquire an
+	// exclusive handle ... or data corruption can occur" -- see
+	// openPlaceholderHandle's exclusive parameter in syscall_windows.go.
+	updateFlagDehydrate uint32 = 0x4
+)
+
+// CF_PIN_STATE values, per the Microsoft Learn enum page's explicit numbering.
+const (
+	// pinStateInherit is CF_PIN_STATE_INHERIT (4): re-evaluate this
+	// placeholder's pin state from its parent's, the platform's documented
+	// behavior for a move -- the closest match to vfs.PinUnspecified's own
+	// doc comment ("inherits from the parent folder"), which
+	// CF_PIN_STATE_UNSPECIFIED (0, "the platform can decide freely") does
+	// not actually mean.
+	pinStateInherit uint32 = 4
+	// pinStateUnpinned is CF_PIN_STATE_UNPINNED (2): matches vfs.PinOnline
+	// ("keeps only a placeholder... may be evicted at any time").
+	pinStateUnpinned uint32 = 2
+	// pinStatePinned is CF_PIN_STATE_PINNED (1): matches vfs.PinOffline
+	// ("downloads the item and does not evict it").
+	pinStatePinned uint32 = 1
+)
+
+// setPinFlagNone is CF_SET_PIN_FLAG_NONE (0). This package never sets
+// CF_SET_PIN_FLAG_RECURSE: the engine already calls SetPin once per item as
+// it walks a tree (see vfs.Volume's own doc comment on why every method
+// must tolerate being called this way), so recursion here would duplicate
+// work the caller already does, and CF_SET_PIN_FLAG_RECURSE has its own
+// documented per-item error-collection behavior this package has not
+// exercised.
+const setPinFlagNone uint32 = 0
 
 // placeholderCreateInfo mirrors CF_PLACEHOLDER_CREATE_INFO (88 bytes on
 // amd64: Result is padded to 8 to align the following int64 CreateUsn).

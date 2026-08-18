@@ -11,6 +11,8 @@ import (
 	"fmt"
 	"path"
 	"strings"
+	"sync"
+	"time"
 )
 
 // cleanRelPath turns a mount-relative path from the engine into a safe
@@ -109,6 +111,52 @@ func fileIdentity(id, rel string) []byte {
 		b = b[:placeholderMaxFileIdentityLength]
 	}
 	return b
+}
+
+// selfOpWindow bounds how long a mark left by selfOps.mark suppresses the
+// matching notify callback. Bounded rather than permanent so a notification
+// that never arrives -- the op failed after marking, or arrived under a path
+// this package did not predict -- does not silently suppress a later,
+// genuine user edit at the same path forever.
+const selfOpWindow = 30 * time.Second
+
+// selfOps tracks paths this backend is itself renaming, removing, or
+// otherwise touching through an opened handle (RenamePlaceholder,
+// RemovePlaceholder, updateAndDehydrate, Dehydrate, SetPin), so the
+// corresponding NOTIFY_*_COMPLETION callback -- which cannot tell "this
+// package did it" from "the user did it," since both go through the same
+// os.Rename/os.RemoveAll/CreateFile machinery the OS observes identically --
+// is not fed back to the engine as a local edit and pushed to the server a
+// second time.
+//
+// GOOS-independent by construction, like the rest of this file, so it has
+// its own test suite that does not need a Windows machine.
+type selfOps struct {
+	mu     sync.Mutex
+	marked map[string]time.Time
+}
+
+func newSelfOps() *selfOps {
+	return &selfOps{marked: map[string]time.Time{}}
+}
+
+// mark records that rel is about to change through this package's own code,
+// not the user's.
+func (s *selfOps) mark(rel string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.marked[rel] = time.Now()
+}
+
+// consume reports whether rel was marked recently, and clears the mark
+// either way: a hit is consumed once, so it does not suppress a second,
+// unrelated change at the same path later.
+func (s *selfOps) consume(rel string) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	t, ok := s.marked[rel]
+	delete(s.marked, rel)
+	return ok && time.Since(t) < selfOpWindow
 }
 
 // descend maps a path under from to the same position under to, and reports

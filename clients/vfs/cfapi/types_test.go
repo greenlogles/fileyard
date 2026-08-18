@@ -236,6 +236,39 @@ func TestCallbackParametersFetchDataLayoutMatchesCfApiH(t *testing.T) {
 	}
 }
 
+func TestCallbackParametersCloseCompletionLayoutMatchesCfApiH(t *testing.T) {
+	var p callbackParametersCloseCompletion
+	if got, want := unsafe.Sizeof(p), uintptr(8); got != want {
+		t.Fatalf("sizeof(callbackParametersCloseCompletion) = %d, want %d", got, want)
+	}
+	if got, want := unsafe.Offsetof(p.Flags), uintptr(4); got != want {
+		t.Errorf("offsetof(callbackParametersCloseCompletion.Flags) = %d, want %d", got, want)
+	}
+}
+
+func TestCallbackParametersDeleteCompletionLayoutMatchesCfApiH(t *testing.T) {
+	var p callbackParametersDeleteCompletion
+	if got, want := unsafe.Sizeof(p), uintptr(8); got != want {
+		t.Fatalf("sizeof(callbackParametersDeleteCompletion) = %d, want %d", got, want)
+	}
+	if got, want := unsafe.Offsetof(p.Flags), uintptr(4); got != want {
+		t.Errorf("offsetof(callbackParametersDeleteCompletion.Flags) = %d, want %d", got, want)
+	}
+}
+
+func TestCallbackParametersRenameCompletionLayoutMatchesCfApiH(t *testing.T) {
+	var p callbackParametersRenameCompletion
+	if got, want := unsafe.Sizeof(p), uintptr(16); got != want {
+		t.Fatalf("sizeof(callbackParametersRenameCompletion) = %d, want %d", got, want)
+	}
+	if got, want := unsafe.Offsetof(p.Flags), uintptr(4); got != want {
+		t.Errorf("offsetof(callbackParametersRenameCompletion.Flags) = %d, want %d", got, want)
+	}
+	if got, want := unsafe.Offsetof(p.SourcePath), uintptr(8); got != want {
+		t.Errorf("offsetof(callbackParametersRenameCompletion.SourcePath) = %d, want %d", got, want)
+	}
+}
+
 func TestPlatformInfoLayoutMatchesCfApiH(t *testing.T) {
 	var p platformInfo
 	if got, want := unsafe.Sizeof(p), uintptr(12); got != want {

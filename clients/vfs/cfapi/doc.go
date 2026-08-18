@@ -142,20 +142,12 @@
 // FailTransfer) is unverified in exactly the way everything above this
 // section was, before its own probe ran.
 //
-// Three things are deliberately not implemented, and Capabilities() reports
-// them as such rather than silently no-op-ing:
-//
-//   - UpdatePlaceholder never discards already-hydrated content when the
-//     etag changes, because doing that safely needs CfUpdatePlaceholder
-//     against an exclusively-held file handle -- a real risk surface
-//     (oplocks, handle lifetime) this pass does not take on.
-//   - Dehydrate is unimplemented for the same reason.
-//   - SetPin is unimplemented; the Cloud Filter pin attributes have not
-//     been explored.
-//   - LocalChanges is unimplemented: detecting an edit made directly
-//     through Explorer needs NOTIFY_FILE_CLOSE_COMPLETION or a USN journal
-//     scan, and this package currently reads placeholders but cannot carry
-//     local writes back to the server.
+// Update, Dehydrate, SetPin, and LocalChanges are now implemented --
+// CfUpdatePlaceholder, CfSetPinState, and the three NOTIFY_*_COMPLETION
+// callbacks -- but every one of them is unverified: none has ever run on
+// real Windows. See "Update, Dehydrate, SetPin, and LocalChanges: real but
+// unverified" below for what changed, what the risk surface actually is, and
+// what a probe run should check first.
 //
 // # CreatePlaceholders' ERROR_CLOUD_FILE_INVALID_REQUEST, and what changed
 //
@@ -198,4 +190,64 @@
 // assumption is ever wrong, the failure mode is a 60-second hang rather
 // than a clean error, which is the one place in this package where an
 // untested assumption was accepted instead of built around.
+//
+// # Update, Dehydrate, SetPin, and LocalChanges: real but unverified
+//
+// core/engine.go gained drainLocalChanges, the counterpart to pushOnce's
+// ScanLocal loop for a placeholder backend (see vfs.LocalEditApplier), and
+// this package now has something on the other end of it. Four things
+// changed together, and none of the four has ever run on real Windows:
+//
+//   - updateAndDehydrate is the new code upsert takes when a file's etag
+//     changes while it is already tracked here: CfUpdatePlaceholder with
+//     CF_UPDATE_FLAG_DEHYDRATE, against a share-nothing handle opened by
+//     openPlaceholderHandle in syscall_windows.go. Its own documentation
+//     requires an exclusive handle "or data corruption can occur," and
+//     recommends CfOpenFileWithOplock over a plain CreateFile -- this
+//     package uses the plain form, on the documented basis that the
+//     platform does not itself validate exclusivity, at the cost of a
+//     sharing violation (reported as an ordinary, non-fatal error; see
+//     upsert's own comment) instead of CfOpenFileWithOplock's more graceful
+//     coexistence with an application that has the file open. Worth
+//     revisiting if sharing violations turn out to be common in practice.
+//   - Dehydrate and SetPin call the same UpdatePlaceholder/SetPinState pair
+//     directly. Both are genuinely simple per their own documentation --
+//     SetPinState in particular needs only an attribute-level handle, no
+//     exclusivity -- so the risk here is much smaller than the dehydrate
+//     path above.
+//   - LocalChanges is real: CloseCompletion, DeleteCompletion, and
+//     RenameCompletion are registered unconditionally in ConnectSyncRoot
+//     (all three are documented as optional and reply-free, unlike their
+//     NOTIFY_DELETE/NOTIFY_RENAME counterparts, which are not registered --
+//     see callbackTypeNotifyDeleteCompletion's own comment in types.go for
+//     why those would hang instead of failing cleanly). Two things about
+//     this are heuristic rather than certain, and worth checking first
+//     against a real probe run:
+//
+//     1. NOTIFY_FILE_CLOSE_COMPLETION's own CF_CALLBACK_PARAMETERS arm
+//     carries only a Flags field -- nothing about what changed. Detecting an
+//     edit is a stat comparison against what this package last recorded
+//     (handleCloseCompletion), which cannot distinguish "a byte changed"
+//     from "an application opened and closed the file without writing," and
+//     depends on prev.ModTime (from the server's API response) and NTFS's
+//     own mtime agreeing to within the 2-second slop the comparison allows.
+//     Whether that slop is the right size, or whether false positives or
+//     false negatives show up in practice, is unknown until this runs.
+//
+//     2. selfOps (path.go) exists because this package's own writes
+//     (RenamePlaceholder's os.Rename, RemovePlaceholder's os.RemoveAll,
+//     updateAndDehydrate/Dehydrate/SetPin's CreateFile) are indistinguishable
+//     at the NTFS level from the same action taken by a user, so without it
+//     every server-driven change would echo back through LocalChanges and be
+//     pushed to the server a second time. It is a best-effort, time-windowed
+//     mark-and-consume with no way to verify the timing actually holds under
+//     real callback latency -- a mark that expires before its matching
+//     notification arrives (selfOpWindow, 30s) would leak exactly the
+//     feedback loop it exists to prevent.
+//
+// cmd/cfapi-volume-probe is the natural place to extend for exercising
+// these: rename and remove a placeholder through Volume as it already does,
+// then read from LocalChanges and confirm nothing arrived (proving
+// suppression), then touch the same file through an ordinary os.WriteFile
+// and confirm something does (proving detection).
 package cfapi

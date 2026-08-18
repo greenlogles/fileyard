@@ -25,6 +25,8 @@ var (
 	procCfCreatePlaceholders = modCldApi.NewProc("CfCreatePlaceholders")
 	procCfExecute            = modCldApi.NewProc("CfExecute")
 	procCfGetPlatformInfo    = modCldApi.NewProc("CfGetPlatformInfo")
+	procCfUpdatePlaceholder  = modCldApi.NewProc("CfUpdatePlaceholder")
+	procCfSetPinState        = modCldApi.NewProc("CfSetPinState")
 )
 
 const (
@@ -135,16 +137,23 @@ type Connection struct {
 	key               connectionKey
 	FetchData         func(info, params uintptr)
 	FetchPlaceholders func(info, params uintptr)
+	CloseCompletion   func(info, params uintptr)
+	DeleteCompletion  func(info, params uintptr)
+	RenameCompletion  func(info, params uintptr)
 }
 
 // ConnectSyncRoot opens a bi-directional channel to a registered sync root
 // and registers callbacks for CF_CALLBACK_TYPE_FETCH_DATA and
-// CF_CALLBACK_TYPE_FETCH_PLACEHOLDERS. Both are registered unconditionally:
-// the documentation is ambiguous about whether FETCH_PLACEHOLDERS must be in
-// the table at all under a non-ALWAYS_FULL population policy, or only when a
-// directory enumeration actually needs it, and a probe answering that
-// distinction was not worth the extra round trip when registering a no-op is
-// free.
+// CF_CALLBACK_TYPE_FETCH_PLACEHOLDERS, unconditionally (the documentation is
+// ambiguous about whether FETCH_PLACEHOLDERS must be in the table at all
+// under a non-ALWAYS_FULL population policy, or only when a directory
+// enumeration actually needs it, and a probe answering that distinction was
+// not worth the extra round trip when registering a no-op is free), plus the
+// three NOTIFY_*_COMPLETION callbacks a Connection's own fields are wired to
+// -- also unconditional, and for the same reason: all three are documented
+// as "implementation ... is optional," and a Connection built with nil funcs
+// (as every probe before cmd/cfapi-volume-probe's LocalChanges work did)
+// still works, since the wrapper below no-ops when the field is nil.
 func ConnectSyncRoot(path string, c *Connection) error {
 	pathPtr, err := windows.UTF16PtrFromString(path)
 	if err != nil {
@@ -163,10 +172,31 @@ func ConnectSyncRoot(path string, c *Connection) error {
 		}
 		return 0
 	})
+	closeCompletionPtr := syscall.NewCallback(func(info, params uintptr) uintptr {
+		if c.CloseCompletion != nil {
+			c.CloseCompletion(info, params)
+		}
+		return 0
+	})
+	deleteCompletionPtr := syscall.NewCallback(func(info, params uintptr) uintptr {
+		if c.DeleteCompletion != nil {
+			c.DeleteCompletion(info, params)
+		}
+		return 0
+	})
+	renameCompletionPtr := syscall.NewCallback(func(info, params uintptr) uintptr {
+		if c.RenameCompletion != nil {
+			c.RenameCompletion(info, params)
+		}
+		return 0
+	})
 
-	table := [3]callbackRegistration{
+	table := [6]callbackRegistration{
 		{Type: callbackTypeFetchData, Callback: fetchDataPtr},
 		{Type: callbackTypeFetchPlaceholders, Callback: fetchPlaceholdersPtr},
+		{Type: callbackTypeNotifyFileCloseCompletion, Callback: closeCompletionPtr},
+		{Type: callbackTypeNotifyDeleteCompletion, Callback: deleteCompletionPtr},
+		{Type: callbackTypeNotifyRenameCompletion, Callback: renameCompletionPtr},
 		{Type: callbackTypeNone},
 	}
 
@@ -314,29 +344,10 @@ func CreatePlaceholder(baseDir, name string, opts PlaceholderOptions) error {
 		return fmt.Errorf("encode placeholder name: %w", err)
 	}
 
-	mtime := opts.ModTime
-	if mtime.IsZero() {
-		mtime = time.Now()
-	}
-	ft := toFileTime(mtime)
-
-	size := opts.Size
-	if opts.IsDir {
-		size = 0
-	}
 	entry := placeholderCreateInfo{
 		RelativeFileName: namePtr,
-		FsMetadata: fsMetadata{
-			BasicInfo: basicInfo{
-				CreationTime:   ft,
-				LastAccessTime: ft,
-				LastWriteTime:  ft,
-				ChangeTime:     ft,
-				FileAttributes: opts.FileAttributes,
-			},
-			FileSize: size,
-		},
-		Flags: placeholderCreateFlagNone,
+		FsMetadata:       buildFsMetadata(opts.Size, opts.ModTime, opts.IsDir, opts.FileAttributes),
+		Flags:            placeholderCreateFlagNone,
 	}
 	if opts.IsDir {
 		entry.Flags |= placeholderCreateFlagDisableOnDemandPopulation
@@ -371,6 +382,125 @@ func CreatePlaceholder(baseDir, name string, opts PlaceholderOptions) error {
 func toFileTime(t time.Time) int64 {
 	const epochDelta = 11644473600 // seconds between 1601-01-01 and 1970-01-01
 	return (t.Unix()+epochDelta)*10000000 + int64(t.Nanosecond())/100
+}
+
+// buildFsMetadata assembles the CF_FS_METADATA both CreatePlaceholder and
+// UpdatePlaceholder send, so the two never drift on how a size/modTime/isDir
+// triple becomes FILETIME fields plus attributes.
+func buildFsMetadata(size int64, modTime time.Time, isDir bool, attrs uint32) fsMetadata {
+	mtime := modTime
+	if mtime.IsZero() {
+		mtime = time.Now()
+	}
+	ft := toFileTime(mtime)
+	if isDir {
+		size = 0
+	}
+	return fsMetadata{
+		BasicInfo: basicInfo{
+			CreationTime:   ft,
+			LastAccessTime: ft,
+			LastWriteTime:  ft,
+			ChangeTime:     ft,
+			FileAttributes: attrs,
+		},
+		FileSize: size,
+	}
+}
+
+// PlaceholderMetadata is the subset of CF_FS_METADATA UpdatePlaceholder
+// applies. Passed as a pointer, never a value, because a caller with nothing
+// to change must be able to omit it entirely -- see UpdatePlaceholder's own
+// comment on why a zeroed CF_FS_METADATA is not a safe stand-in for that.
+type PlaceholderMetadata struct {
+	Size           int64
+	ModTime        time.Time
+	IsDir          bool
+	FileAttributes uint32
+}
+
+// UpdatePlaceholder calls CfUpdatePlaceholder against an already-open handle.
+//
+// meta is applied only when non-nil. CfUpdatePlaceholder's own documentation
+// is explicit that there is no sentinel for "leave this field alone" within
+// CF_FS_METADATA itself -- "there is no special value in FileSize; a 0 value
+// truncates the file size to 0" -- so the only safe way to change nothing is
+// to omit the whole struct, which passing a nil *CF_FS_METADATA to the API
+// does.
+//
+// identity is optional; when empty, the placeholder's existing FileIdentity
+// is left as-is (CF_UPDATE_FLAG_REMOVE_FILE_IDENTITY, which would clear it,
+// is never set here).
+func UpdatePlaceholder(h windows.Handle, meta *PlaceholderMetadata, identity []byte, flags uint32) error {
+	var fsMetaPtr uintptr
+	if meta != nil {
+		fm := buildFsMetadata(meta.Size, meta.ModTime, meta.IsDir, meta.FileAttributes)
+		fsMetaPtr = uintptr(unsafe.Pointer(&fm))
+	}
+	var identityPtr uintptr
+	var identityLen uint32
+	if len(identity) > 0 {
+		identityPtr = uintptr(unsafe.Pointer(&identity[0]))
+		identityLen = uint32(len(identity))
+	}
+
+	var usn int64
+	hr, _, _ := procCfUpdatePlaceholder.Call(
+		uintptr(h),
+		fsMetaPtr,
+		identityPtr,
+		uintptr(identityLen),
+		0, // DehydrateRangeArray -- unused; updateFlagDehydrate invalidates the
+		0, // whole file and silently drops this pair, per its own documentation.
+		uintptr(flags),
+		uintptr(unsafe.Pointer(&usn)),
+		0, // Overlapped -- always synchronous; see the function's own doc comment.
+	)
+	if hr != 0 {
+		return hresultError(hr)
+	}
+	return nil
+}
+
+// SetPinState calls CfSetPinState against an already-open handle.
+func SetPinState(h windows.Handle, state, flags uint32) error {
+	hr, _, _ := procCfSetPinState.Call(uintptr(h), uintptr(state), uintptr(flags), 0)
+	if hr != 0 {
+		return hresultError(hr)
+	}
+	return nil
+}
+
+// openPlaceholderHandle opens native for UpdatePlaceholder or SetPinState.
+//
+// exclusive requests a share-nothing handle, which CF_UPDATE_FLAG_DEHYDRATE's
+// own documentation requires ("the caller must acquire an exclusive handle
+// ... or data corruption can occur", recommending CfOpenFileWithOplock,
+// which this package does not bind). A share-nothing CreateFile is the
+// documented fallback -- "the platform does not validate the exclusiveness
+// of the handle" -- at the cost of failing loudly with a sharing violation,
+// rather than risking corruption, when another application already has the
+// file open. That failure is treated as a plain, retryable error by every
+// caller here, never escalated.
+//
+// FILE_FLAG_BACKUP_SEMANTICS is set unconditionally: it is required to open
+// a directory handle at all, and is harmless on a file, which is simpler
+// than a caller having to know in advance which one native is.
+func openPlaceholderHandle(native string, access uint32, exclusive bool) (windows.Handle, error) {
+	p, err := windows.UTF16PtrFromString(native)
+	if err != nil {
+		return 0, fmt.Errorf("encode path: %w", err)
+	}
+	share := uint32(windows.FILE_SHARE_READ | windows.FILE_SHARE_WRITE | windows.FILE_SHARE_DELETE)
+	if exclusive {
+		share = 0
+	}
+	h, err := windows.CreateFile(p, access, share, nil, windows.OPEN_EXISTING,
+		windows.FILE_FLAG_BACKUP_SEMANTICS, 0)
+	if err != nil {
+		return 0, err
+	}
+	return h, nil
 }
 
 // hresultError decodes an HRESULT returned directly by a CldApi call (there
@@ -408,6 +538,29 @@ func NormalizedPath(info uintptr) string {
 func FetchDataRange(params uintptr) (offset, length int64) {
 	p := (*callbackParametersFetchData)(unsafe.Pointer(params)) //nolint:govet
 	return p.RequiredFileOffset, p.RequiredLength
+}
+
+// CloseCompletionDeleted reports whether a NOTIFY_FILE_CLOSE_COMPLETION
+// callback's params carry CF_CALLBACK_CLOSE_COMPLETION_FLAG_DELETED --
+// "the placeholder is deleted as a result of the close" -- which
+// handleCloseCompletion uses to defer to the DELETE_COMPLETION handler
+// instead of reporting a stat it would fail to take anyway.
+func CloseCompletionDeleted(params uintptr) bool {
+	p := (*callbackParametersCloseCompletion)(unsafe.Pointer(params)) //nolint:govet
+	return p.Flags&closeCompletionFlagDeleted != 0
+}
+
+// RenameCompletionSourcePath decodes the pre-rename path (relative to the
+// volume, backslash-separated -- the same shape NormalizedPath returns) from
+// a NOTIFY_RENAME_COMPLETION callback's params. NormalizedPath(info) gives
+// the *new* path for this same callback; the two together are what let
+// handleRenameCompletion build a vfs.LocalChange with both Path and OldPath.
+func RenameCompletionSourcePath(params uintptr) string {
+	p := (*callbackParametersRenameCompletion)(unsafe.Pointer(params)) //nolint:govet
+	if p.SourcePath == nil {
+		return ""
+	}
+	return windows.UTF16PtrToString(p.SourcePath)
 }
 
 // PlatformInfo reports the cloud files platform's build, revision, and
