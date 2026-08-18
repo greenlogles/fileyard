@@ -204,6 +204,8 @@ func (v *Volume) upsert(item vfs.Item) error {
 	// set when something is already there to overwrite.
 	_, statErr := os.Stat(v.native(rel))
 	alreadyExists := statErr == nil
+	v.log.Debug("CreatePlaceholder", "baseDir", v.native(parent), "name", path.Base(rel),
+		"root", v.root, "rel", rel, "alreadyExists", alreadyExists)
 	if err := CreatePlaceholder(v.native(parent), path.Base(rel), PlaceholderOptions{
 		Size:      item.Size,
 		ModTime:   item.ModTime,

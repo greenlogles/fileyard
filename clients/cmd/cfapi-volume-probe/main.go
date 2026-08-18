@@ -97,11 +97,24 @@ func run() error {
 		fmt.Println("cross-check: raw RegisterSyncRoot FAILED:", err)
 	} else {
 		fmt.Println("cross-check: raw RegisterSyncRoot SUCCEEDED")
-		fmt.Println("cross-check: calling raw cfapi.CreatePlaceholder...")
-		if err := cfapi.CreatePlaceholder(rawDir, "crosscheck.txt", cfapi.PlaceholderOptions{Size: 5}); err != nil {
-			fmt.Println("cross-check: raw CreatePlaceholder FAILED:", err)
+		// The first probe (cmd/cfapi-probe) always connected before
+		// creating a placeholder; this cross-check skipped that step on its
+		// first run and failed. Matching that order exactly this time.
+		rawConn := &cfapi.Connection{}
+		fmt.Println("cross-check: calling raw cfapi.ConnectSyncRoot...")
+		if err := cfapi.ConnectSyncRoot(rawDir, rawConn); err != nil {
+			fmt.Println("cross-check: raw ConnectSyncRoot FAILED:", err)
 		} else {
-			fmt.Println("cross-check: raw CreatePlaceholder SUCCEEDED")
+			fmt.Println("cross-check: raw ConnectSyncRoot SUCCEEDED")
+			fmt.Println("cross-check: calling raw cfapi.CreatePlaceholder on", rawDir, "...")
+			if err := cfapi.CreatePlaceholder(rawDir, "crosscheck.txt", cfapi.PlaceholderOptions{Size: 5}); err != nil {
+				fmt.Println("cross-check: raw CreatePlaceholder FAILED:", err)
+			} else {
+				fmt.Println("cross-check: raw CreatePlaceholder SUCCEEDED")
+			}
+			if err := cfapi.DisconnectSyncRoot(rawConn); err != nil {
+				fmt.Println("cross-check: raw DisconnectSyncRoot FAILED:", err)
+			}
 		}
 		if err := cfapi.UnregisterSyncRoot(rawDir); err != nil {
 			fmt.Println("cross-check: raw UnregisterSyncRoot FAILED:", err)
