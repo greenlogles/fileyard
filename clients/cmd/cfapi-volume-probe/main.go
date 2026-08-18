@@ -83,6 +83,31 @@ func run() error {
 
 	log := slog.New(slog.NewTextHandler(os.Stdout, &slog.HandlerOptions{Level: slog.LevelDebug}))
 
+	// Cross-check: register and create a placeholder through the raw
+	// primitives cmd/cfapi-probe already proved work, on a sibling
+	// directory, before touching Volume at all. If this ALSO fails, the
+	// problem is not specific to the Volume implementation.
+	rawDir := dir + "-raw-crosscheck"
+	if err := os.MkdirAll(rawDir, 0o700); err != nil {
+		return fmt.Errorf("create raw cross-check dir: %w", err)
+	}
+	defer os.RemoveAll(rawDir)
+	fmt.Println("cross-check: calling raw cfapi.RegisterSyncRoot on", rawDir, "...")
+	if err := cfapi.RegisterSyncRoot(rawDir, "Dormer (probe)", "0.0.0-probe"); err != nil {
+		fmt.Println("cross-check: raw RegisterSyncRoot FAILED:", err)
+	} else {
+		fmt.Println("cross-check: raw RegisterSyncRoot SUCCEEDED")
+		fmt.Println("cross-check: calling raw cfapi.CreatePlaceholder...")
+		if err := cfapi.CreatePlaceholder(rawDir, "crosscheck.txt", cfapi.PlaceholderOptions{Size: 5}); err != nil {
+			fmt.Println("cross-check: raw CreatePlaceholder FAILED:", err)
+		} else {
+			fmt.Println("cross-check: raw CreatePlaceholder SUCCEEDED")
+		}
+		if err := cfapi.UnregisterSyncRoot(rawDir); err != nil {
+			fmt.Println("cross-check: raw UnregisterSyncRoot FAILED:", err)
+		}
+	}
+
 	vol, err := cfapi.New(dir, "0.0.0-probe", fetcher, log)
 	if err != nil {
 		return fmt.Errorf("cfapi.New: %w", err)
