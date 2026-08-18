@@ -83,6 +83,34 @@ func relFromVolumePath(normalized, rootVol string) (string, error) {
 	return rest, nil
 }
 
+// placeholderMaxFileIdentityLength is CF_PLACEHOLDER_MAX_FILE_IDENTITY_LENGTH
+// (4KB), the documented cap on CF_PLACEHOLDER_CREATE_INFO.FileIdentity.
+const placeholderMaxFileIdentityLength = 4096
+
+// fileIdentity builds the blob passed as CF_PLACEHOLDER_CREATE_INFO.FileIdentity.
+// Microsoft's documentation calls this required for files (not directories),
+// but Nextcloud's shipping cfapiwrapper.cpp sets it for both, using its
+// local database row id -- this package has no such id at creation time, so
+// id (the server's vfs.Item.ID when known) is preferred and rel (the
+// mount-relative path) is the fallback, which is enough to make the field
+// non-empty and stable across the ensureParents synthetic-directory path,
+// where no server item exists yet. Never returns a blob over the documented
+// 4KB cap -- rel is already bounded by ordinary path length limits in
+// practice, but the truncation is here so a pathological path fails loudly
+// as a short identity rather than as an out-of-spec CfCreatePlaceholders
+// call.
+func fileIdentity(id, rel string) []byte {
+	s := id
+	if s == "" {
+		s = rel
+	}
+	b := []byte(s)
+	if len(b) > placeholderMaxFileIdentityLength {
+		b = b[:placeholderMaxFileIdentityLength]
+	}
+	return b
+}
+
 // descend maps a path under from to the same position under to, and reports
 // false for a path not under from at all -- the separator check is what
 // stops a rename of "Docs" from swallowing "Docs2".

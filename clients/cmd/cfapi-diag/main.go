@@ -18,8 +18,18 @@
 // calls FULL. That is exactly the ALWAYS_FULL value in Microsoft's
 // numbering, and ALWAYS_FULL is the one documented cause of
 // ERROR_CLOUD_FILE_INVALID_REQUEST specifically for CfCreatePlaceholders.
-// This sweeps every candidate value on separate sync roots to settle it
-// empirically rather than trusting either source further.
+// The matched-pair sweep below tries every candidate value on separate sync
+// roots to settle it empirically rather than trusting either source
+// further.
+//
+// That sweep never varies CF_SYNC_POLICIES.InSync or FileIdentity, both left
+// at their previous unset/empty values (see cfapi/types.go and cfapi/path.go)
+// until Nextcloud's shipping cfapiwrapper.cpp was cross-checked directly.
+// Nextcloud sets InSync = CF_INSYNC_POLICY_PRESERVE_INSYNC_FOR_SYNC_ENGINE at
+// registration and FileIdentity on every placeholder, file or directory. The
+// nextcloudCombo case below reproduces that combination exactly, registered
+// with CF_REGISTER_FLAG_UPDATE the way Nextcloud always does, so it can be
+// compared directly against the matched-pair sweep's outcome.
 //
 // Run on the same Windows machine:
 //
@@ -55,10 +65,15 @@ func main() {
 	}
 
 	for _, v := range values {
-		fmt.Printf("=== hydration=%s population=%s ===\n", v.name, v.name)
+		fmt.Printf("=== matched-pair sweep: hydration=%s population=%s ===\n", v.name, v.name)
 		if err := tryOne(v.value, v.value); err != nil {
 			fmt.Println("  overall:", err)
 		}
+	}
+
+	fmt.Println("=== nextcloudCombo: hydration=FULL/2 population=PARTIAL/0 InSync=PRESERVE_INSYNC_FOR_SYNC_ENGINE registerFlag=UPDATE ===")
+	if err := tryNextcloudCombo(); err != nil {
+		fmt.Println("  overall:", err)
 	}
 }
 
@@ -87,5 +102,50 @@ func tryOne(hydration, population uint16) error {
 		return fmt.Errorf("CreatePlaceholder: %w", err)
 	}
 	fmt.Println("  CreatePlaceholder SUCCEEDED  <-- this is the one that matters")
+	return nil
+}
+
+// tryNextcloudCombo registers and creates a placeholder using exactly the
+// field values cross-checked against Nextcloud's shipping
+// src/libsync/vfs/cfapi/cfapiwrapper.cpp -- the combination
+// cfapi.RegisterSyncRoot now uses by default (see its own doc comment), run
+// here in isolation so a failure or success is attributable to this
+// combination alone rather than mixed in with whatever else changed.
+func tryNextcloudCombo() error {
+	dir, err := os.MkdirTemp("", "dormer-cfapi-diag-nc-*")
+	if err != nil {
+		return fmt.Errorf("MkdirTemp: %w", err)
+	}
+	dir, _ = filepath.Abs(dir)
+	defer os.RemoveAll(dir)
+
+	if err := cfapi.RegisterSyncRoot(dir, "Dormer (diag)", "0.0.0-diag"); err != nil {
+		return fmt.Errorf("RegisterSyncRoot: %w", err)
+	}
+	fmt.Println("  RegisterSyncRoot SUCCEEDED")
+	defer cfapi.UnregisterSyncRoot(dir)
+
+	conn := &cfapi.Connection{}
+	if err := cfapi.ConnectSyncRoot(dir, conn); err != nil {
+		return fmt.Errorf("ConnectSyncRoot: %w", err)
+	}
+	fmt.Println("  ConnectSyncRoot SUCCEEDED")
+	defer cfapi.DisconnectSyncRoot(conn)
+
+	if err := cfapi.CreatePlaceholder(dir, "test.txt", cfapi.PlaceholderOptions{
+		Size:     5,
+		Identity: []byte("diag-test-identity"),
+	}); err != nil {
+		return fmt.Errorf("CreatePlaceholder(file): %w", err)
+	}
+	fmt.Println("  CreatePlaceholder(file) SUCCEEDED  <-- this is the one that matters")
+
+	if err := cfapi.CreatePlaceholder(dir, "testdir", cfapi.PlaceholderOptions{
+		IsDir:    true,
+		Identity: []byte("diag-testdir-identity"),
+	}); err != nil {
+		return fmt.Errorf("CreatePlaceholder(dir): %w", err)
+	}
+	fmt.Println("  CreatePlaceholder(dir) SUCCEEDED")
 	return nil
 }

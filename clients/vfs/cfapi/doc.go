@@ -157,6 +157,38 @@
 //     scan, and this package currently reads placeholders but cannot carry
 //     local writes back to the server.
 //
+// # CreatePlaceholders' ERROR_CLOUD_FILE_INVALID_REQUEST, and what changed
+//
+// The Volume implementation above ran into CfCreatePlaceholders failing with
+// ERROR_CLOUD_FILE_INVALID_REQUEST (HRESULT 0x8007017C) on every path tried
+// -- file or directory, with or without CF_PLACEHOLDER_CREATE_FLAG_SUPERSEDE,
+// varying file attributes and timing, and across a reboot. That ruled out a
+// path bug and accumulated registration state, and pointed at something set
+// once at CfRegisterSyncRoot rather than per placeholder.
+//
+// Cross-checking against Nextcloud's shipping
+// src/libsync/vfs/cfapi/cfapiwrapper.cpp turned up two registration-time
+// fields this package left unset that Nextcloud's working code sets
+// explicitly: CF_SYNC_POLICIES.InSync (left at CF_INSYNC_POLICY_NONE here;
+// Nextcloud uses CF_INSYNC_POLICY_PRESERVE_INSYNC_FOR_SYNC_ENGINE, 0x80000000)
+// and CF_REGISTER_FLAG_UPDATE on the CfRegisterSyncRoot call itself (this
+// package passed CF_REGISTER_FLAG_NONE). Also: CF_PLACEHOLDER_CREATE_INFO.FileIdentity
+// was never populated for anything, though Microsoft's documentation calls
+// it required for files; Nextcloud sets it for both files and directories,
+// using its local database row id. RegisterSyncRoot now matches Nextcloud's
+// combination (Hydration FULL, Population PARTIAL -- also a divergence, see
+// populationPartial's comment in types.go -- InSync
+// PRESERVE_INSYNC_FOR_SYNC_ENGINE, registerFlagUpdate), and every
+// CreatePlaceholder call in cfapi.go now sets Identity via fileIdentity in
+// path.go (the server's vfs.Item.ID when known, the mount-relative path as a
+// fallback for the ensureParents synthetic-directory case where no server
+// item exists yet).
+//
+// This combination has not run on real Windows yet -- cmd/cfapi-diag's
+// tryNextcloudCombo exercises it in isolation from the matched-pair
+// hydration/population sweep that was the previous leading theory, so a
+// success or failure there is attributable to this specific change.
+//
 // FETCH_PLACEHOLDERS is also not handled, but this is not the same kind of
 // gap: every directory placeholder this package creates carries
 // CF_PLACEHOLDER_CREATE_FLAG_DISABLE_ON_DEMAND_POPULATION, which tells the

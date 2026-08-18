@@ -27,15 +27,31 @@ var (
 	procCfGetPlatformInfo    = modCldApi.NewProc("CfGetPlatformInfo")
 )
 
-const registerFlagNone = 0
+const (
+	registerFlagNone = 0
+	// registerFlagUpdate is CF_REGISTER_FLAG_UPDATE (1): update the
+	// registration if the path is already a sync root instead of failing.
+	// Nextcloud's registerSyncRoot() always passes this, even on what it
+	// expects to be a first registration -- matched here rather than
+	// registerFlagNone on the theory that an unconditional NONE could be
+	// what differs between a probe run against a brand-new temp directory
+	// (which has always worked) and a directory that has been registered,
+	// unregistered, and re-created across repeated debugging runs.
+	registerFlagUpdate = 1
+)
 
 // RegisterSyncRoot claims path as a sync root for a provider identified by
-// name and version. This is the call that answers doc.go's single
+// name and version, using the policy values cross-checked against
+// Nextcloud's shipping cfapiwrapper.cpp (see the constants' own comments in
+// types.go for what changed and why): Hydration FULL, Population PARTIAL,
+// InSync PRESERVE_INSYNC_FOR_SYNC_ENGINE, HardLink NONE, registered with
+// CF_REGISTER_FLAG_UPDATE. This is the call that answers doc.go's single
 // unresolved question -- whether an unpackaged .exe can register a sync root
 // at all -- so its first real invocation must be on an actual Windows
 // machine (see cmd/cfapi-probe) before anything is built on top of it.
 func RegisterSyncRoot(path, providerName, providerVersion string) error {
-	return RegisterSyncRootWithPolicy(path, providerName, providerVersion, hydrationFull, populationFull)
+	return registerSyncRoot(path, providerName, providerVersion,
+		hydrationFull, populationPartial, insyncPreserveForSyncEngine, hardLinkNone, registerFlagUpdate)
 }
 
 // RegisterSyncRootWithPolicy is RegisterSyncRoot with the hydration and
@@ -44,9 +60,16 @@ func RegisterSyncRoot(path, providerName, providerVersion string) error {
 // third-party cfapi.h mirror disagree on CF_HYDRATION_POLICY_FULL's numeric
 // value (2 vs 3; see types.go), and no other lead has explained
 // CfCreatePlaceholders' ERROR_CLOUD_FILE_INVALID_REQUEST on this platform
-// version. Not exported for any other reason -- RegisterSyncRoot is the
-// real entry point.
+// version. InSync and HardLink are fixed at RegisterSyncRoot's values; only
+// the fields the original hydration/population sweep varied are exposed
+// here. Not exported for any other reason -- RegisterSyncRoot is the real
+// entry point.
 func RegisterSyncRootWithPolicy(path, providerName, providerVersion string, hydrationPrimary, populationPrimary uint16) error {
+	return registerSyncRoot(path, providerName, providerVersion,
+		hydrationPrimary, populationPrimary, insyncPreserveForSyncEngine, hardLinkNone, registerFlagUpdate)
+}
+
+func registerSyncRoot(path, providerName, providerVersion string, hydrationPrimary, populationPrimary uint16, insync, hardLink uint32, registerFlag uint32) error {
 	pathPtr, err := windows.UTF16PtrFromString(path)
 	if err != nil {
 		return fmt.Errorf("encode sync root path: %w", err)
@@ -69,13 +92,15 @@ func RegisterSyncRootWithPolicy(path, providerName, providerVersion string, hydr
 		StructSize: uint32(unsafe.Sizeof(syncPolicies{})),
 		Hydration:  hydrationPolicy{Primary: hydrationPrimary},
 		Population: populationPolicy{Primary: populationPrimary},
+		InSync:     insync,
+		HardLink:   hardLink,
 	}
 
 	hr, _, _ := procCfRegisterSyncRoot.Call(
 		uintptr(unsafe.Pointer(pathPtr)),
 		uintptr(unsafe.Pointer(&reg)),
 		uintptr(unsafe.Pointer(&pol)),
-		uintptr(registerFlagNone),
+		uintptr(registerFlag),
 	)
 	if hr != 0 {
 		return hresultError(hr)

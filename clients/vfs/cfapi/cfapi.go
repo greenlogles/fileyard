@@ -211,6 +211,7 @@ func (v *Volume) upsert(item vfs.Item) error {
 		ModTime:   item.ModTime,
 		IsDir:     item.IsDir,
 		Supersede: alreadyExists,
+		Identity:  fileIdentity(item.ID, rel),
 	}); err != nil {
 		return fmt.Errorf("create placeholder %s: %w", rel, err)
 	}
@@ -246,6 +247,7 @@ func (v *Volume) ensureParents(dir string) error {
 		if err := CreatePlaceholder(parentNative, path.Base(d), PlaceholderOptions{
 			IsDir:     true,
 			Supersede: true,
+			Identity:  fileIdentity("", d),
 		}); err != nil {
 			return fmt.Errorf("create parent folder %s: %w", d, err)
 		}

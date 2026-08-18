@@ -1,6 +1,9 @@
 package cfapi
 
-import "testing"
+import (
+	"strings"
+	"testing"
+)
 
 func TestCleanRelPathAcceptsAnOrdinaryPath(t *testing.T) {
 	got, err := cleanRelPath("Documents/report.pdf", isWindowsAbs)
@@ -161,5 +164,33 @@ func TestDescendDoesNotSwallowASimilarlyNamedSibling(t *testing.T) {
 func TestDescendIgnoresUnrelatedPaths(t *testing.T) {
 	if _, ok := descend("Other/file.txt", "Docs", "Archive"); ok {
 		t.Error("descend treated an unrelated path as being under Docs")
+	}
+}
+
+func TestFileIdentityPrefersTheServerID(t *testing.T) {
+	got := fileIdentity("file-42", "Documents/report.pdf")
+	if string(got) != "file-42" {
+		t.Errorf("got %q, want the server ID", got)
+	}
+}
+
+func TestFileIdentityFallsBackToThePath(t *testing.T) {
+	got := fileIdentity("", "Documents/report.pdf")
+	if string(got) != "Documents/report.pdf" {
+		t.Errorf("got %q, want the path", got)
+	}
+}
+
+func TestFileIdentityIsNeverEmptyForANonEmptyPath(t *testing.T) {
+	if got := fileIdentity("", "x"); len(got) == 0 {
+		t.Error("fileIdentity returned an empty blob, which CfCreatePlaceholders documents as required for files")
+	}
+}
+
+func TestFileIdentityIsCappedAtTheDocumentedLimit(t *testing.T) {
+	long := strings.Repeat("a", placeholderMaxFileIdentityLength+1000)
+	got := fileIdentity("", long)
+	if len(got) != placeholderMaxFileIdentityLength {
+		t.Errorf("len(fileIdentity(...)) = %d, want %d (CF_PLACEHOLDER_MAX_FILE_IDENTITY_LENGTH)", len(got), placeholderMaxFileIdentityLength)
 	}
 }

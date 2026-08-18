@@ -45,8 +45,32 @@ const (
 	// populationFull is CF_POPULATION_POLICY_FULL (2): the platform asks
 	// for a whole directory's entries on first access, matching doc.go's
 	// single FETCH_PLACEHOLDERS callback. PARTIAL (0) is documented as
-	// "not currently supported by the platform."
-	populationFull uint16 = 2
+	// "not currently supported by the platform," but Nextcloud's shipping
+	// cfapiwrapper.cpp registers with PARTIAL and works -- moot for either
+	// implementation in practice, since both set
+	// CF_PLACEHOLDER_CREATE_FLAG_DISABLE_ON_DEMAND_POPULATION on every
+	// directory, which means the platform never actually asks. Kept as
+	// FULL here because it matches the documentation; populationPartial
+	// exists so cmd/cfapi-diag can register a root that matches
+	// Nextcloud's exactly, in case the "not currently supported" note is
+	// stale.
+	populationFull    uint16 = 2
+	populationPartial uint16 = 0
+
+	// insyncPreserveForSyncEngine is
+	// CF_INSYNC_POLICY_PRESERVE_INSYNC_FOR_SYNC_ENGINE (0x80000000).
+	// CF_SYNC_POLICIES.InSync was left at its zero value
+	// (CF_INSYNC_POLICY_NONE) everywhere in this package until this was
+	// found: Nextcloud's registerSyncRoot() sets this value explicitly,
+	// and it is a registration-time field never varied by the
+	// hydration/population sweep in cmd/cfapi-diag, so it was never ruled
+	// out as the cause of CfCreatePlaceholders' ERROR_CLOUD_FILE_INVALID_REQUEST.
+	insyncPreserveForSyncEngine uint32 = 0x80000000
+
+	// hardLinkNone is CF_HARDLINK_POLICY_NONE (0) -- what this package
+	// already registers with by leaving the field zeroed, confirmed
+	// against Nextcloud's own explicit policies.HardLink = CF_HARDLINK_POLICY_NONE.
+	hardLinkNone uint32 = 0
 )
 
 // syncRegistration mirrors CF_SYNC_REGISTRATION (72 bytes on amd64: three
