@@ -288,4 +288,24 @@
 //     not attempt.
 //
 // Neither Reconcile nor FreeUpSpace has run on real Windows.
+//
+// # Directory placeholders need FILE_ATTRIBUTE_DIRECTORY explicitly
+//
+// buildFsMetadata (syscall_windows.go) did not set FILE_ATTRIBUTE_DIRECTORY
+// on a directory placeholder's FsMetadata -- only CF_PLACEHOLDER_CREATE_FLAG_DISABLE_ON_DEMAND_POPULATION
+// and a zero FileSize, neither of which tells NTFS what CreateFile-family
+// APIs decide from FILE_ATTRIBUTE_DIRECTORY. A top-level placeholder never
+// exposed this: its BaseDirectoryPath is the mount root itself, a real OS
+// directory from os.MkdirAll in Start, so CfCreatePlaceholders never had to
+// treat a *placeholder* as a directory. A second-level one does --
+// ensureParents creates "Camera" as a placeholder, and creating
+// "Camera/2026" then passes that placeholder as BaseDirectoryPath -- and
+// that failed on real Windows with ERROR_DIRECTORY (HRESULT 0x8007010B,
+// "The directory name is invalid"), reported against a real photo-backup
+// path (clients/android backing up to Camera/<year>). Fixed by OR-ing
+// FILE_ATTRIBUTE_DIRECTORY into attrs whenever isDir is true, matching
+// Nextcloud's cfapiwrapper.cpp, which sets this flag explicitly for the
+// same reason. Confirms the general shape of bug this package keeps
+// finding: something that works at the mount root and fails one level
+// deeper, because the root is real and everything under it is not.
 package cfapi

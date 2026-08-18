@@ -430,6 +430,19 @@ func toFileTime(t time.Time) int64 {
 // buildFsMetadata assembles the CF_FS_METADATA both CreatePlaceholder and
 // UpdatePlaceholder send, so the two never drift on how a size/modTime/isDir
 // triple becomes FILETIME fields plus attributes.
+//
+// isDir sets FILE_ATTRIBUTE_DIRECTORY unconditionally, on top of whatever
+// attrs the caller passed -- NTFS decides file-vs-directory from this flag,
+// the same as any CreateFile-family call, not from
+// CF_PLACEHOLDER_CREATE_FLAG_DISABLE_ON_DEMAND_POPULATION or a zero size.
+// Without it, a directory placeholder is created but not recognized as a
+// directory, and a later CfCreatePlaceholders call that names it as
+// BaseDirectoryPath fails with ERROR_DIRECTORY (HRESULT 0x8007010B, "The
+// directory name is invalid") -- confirmed on real Windows creating a
+// second-level folder (ensureParents's "Camera" placeholder, then a
+// CreatePlaceholder for "Camera/2026" naming it as BaseDirectoryPath).
+// Nextcloud's cfapiwrapper.cpp sets this same flag explicitly for the same
+// reason.
 func buildFsMetadata(size int64, modTime time.Time, isDir bool, attrs uint32) fsMetadata {
 	mtime := modTime
 	if mtime.IsZero() {
@@ -438,6 +451,7 @@ func buildFsMetadata(size int64, modTime time.Time, isDir bool, attrs uint32) fs
 	ft := toFileTime(mtime)
 	if isDir {
 		size = 0
+		attrs |= windows.FILE_ATTRIBUTE_DIRECTORY
 	}
 	return fsMetadata{
 		BasicInfo: basicInfo{
