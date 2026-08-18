@@ -771,14 +771,21 @@ func (v *Volume) Reconcile(ctx context.Context) ([]vfs.LocalChange, error) {
 // Unverified: this callback has never fired on real Windows through this
 // package. See doc.go.
 func (v *Volume) handleCloseCompletion(info, params uintptr) {
+	v.log.Debug("NOTIFY_FILE_CLOSE_COMPLETION", "normalizedPath", NormalizedPath(info),
+		"deleted", CloseCompletionDeleted(params))
 	if CloseCompletionDeleted(params) {
 		return // handleDeleteCompletion accounts for this instead.
 	}
 	rel, err := v.relFromNormalized(NormalizedPath(info))
-	if err != nil || rel == "" {
+	if err != nil {
+		v.log.Warn("NOTIFY_FILE_CLOSE_COMPLETION for a path this volume cannot resolve", "error", err)
+		return
+	}
+	if rel == "" {
 		return
 	}
 	if v.selfOps.consume(rel) {
+		v.log.Debug("NOTIFY_FILE_CLOSE_COMPLETION suppressed as a self-op", "path", rel)
 		return
 	}
 
@@ -788,6 +795,9 @@ func (v *Volume) handleCloseCompletion(info, params uintptr) {
 		// directory -- this callback "doesn't apply to directories" per its
 		// own documentation, so a directory match here would be surprising,
 		// not routine.
+		if err != nil {
+			v.log.Debug("NOTIFY_FILE_CLOSE_COMPLETION for a path that is already gone", "path", rel, "error", err)
+		}
 		return
 	}
 
@@ -806,6 +816,7 @@ func (v *Volume) handleCloseCompletion(info, params uintptr) {
 		// from NTFS by way of toFileTime's round trip -- both carry real
 		// precision, but nothing here has confirmed they agree to the
 		// nanosecond on real Windows.
+		v.log.Debug("NOTIFY_FILE_CLOSE_COMPLETION found no drift", "path", rel)
 		return
 	}
 
@@ -813,6 +824,7 @@ func (v *Volume) handleCloseCompletion(info, params uintptr) {
 	if !tracked {
 		kind = vfs.LocalCreate
 	}
+	v.log.Info("local edit detected", "path", rel, "kind", kind, "tracked", tracked)
 	v.emit(vfs.LocalChange{Kind: kind, Path: rel, ID: prev.ID, ETag: prev.ETag, Size: fi.Size()})
 }
 
@@ -824,17 +836,24 @@ func (v *Volume) handleCloseCompletion(info, params uintptr) {
 // Unverified: this callback has never fired on real Windows through this
 // package. See doc.go.
 func (v *Volume) handleDeleteCompletion(info, params uintptr) {
+	v.log.Debug("NOTIFY_DELETE_COMPLETION", "normalizedPath", NormalizedPath(info))
 	rel, err := v.relFromNormalized(NormalizedPath(info))
-	if err != nil || rel == "" {
+	if err != nil {
+		v.log.Warn("NOTIFY_DELETE_COMPLETION for a path this volume cannot resolve", "error", err)
+		return
+	}
+	if rel == "" {
 		return
 	}
 	if v.selfOps.consume(rel) {
+		v.log.Debug("NOTIFY_DELETE_COMPLETION suppressed as a self-op", "path", rel)
 		return
 	}
 	v.mu.Lock()
 	prev := v.items[rel]
 	delete(v.items, rel)
 	v.mu.Unlock()
+	v.log.Info("local delete detected", "path", rel)
 	v.emit(vfs.LocalChange{Kind: vfs.LocalDelete, Path: rel, ID: prev.ID})
 }
 
@@ -847,6 +866,8 @@ func (v *Volume) handleDeleteCompletion(info, params uintptr) {
 // Unverified: this callback has never fired on real Windows through this
 // package. See doc.go.
 func (v *Volume) handleRenameCompletion(info, params uintptr) {
+	v.log.Debug("NOTIFY_RENAME_COMPLETION", "normalizedPath", NormalizedPath(info),
+		"sourcePath", RenameCompletionSourcePath(params))
 	toRel, err := v.relFromNormalized(NormalizedPath(info))
 	if err != nil {
 		v.log.Warn("NOTIFY_RENAME_COMPLETION for a target this volume cannot resolve", "error", err)
@@ -858,6 +879,7 @@ func (v *Volume) handleRenameCompletion(info, params uintptr) {
 		return
 	}
 	if v.selfOps.consume(fromRel) {
+		v.log.Debug("NOTIFY_RENAME_COMPLETION suppressed as a self-op", "path", fromRel)
 		return
 	}
 
@@ -873,6 +895,7 @@ func (v *Volume) handleRenameCompletion(info, params uintptr) {
 	}
 	v.mu.Unlock()
 
+	v.log.Info("local rename detected", "from", fromRel, "to", toRel)
 	v.emit(vfs.LocalChange{
 		Kind: vfs.LocalRename, Path: toRel, OldPath: fromRel,
 		ID: prev.ID, ETag: prev.ETag, IsDir: tracked && prev.IsDir,
@@ -914,17 +937,19 @@ func (v *Volume) handleFetchData(conn *Connection, info, params uintptr) {
 		return
 	}
 
-	if length < 0 { // CF_EOF: "to the end of the file"
-		v.mu.Lock()
-		item, known := v.items[rel]
-		v.mu.Unlock()
-		if !known {
-			v.log.Warn("FETCH_DATA for an untracked item", "path", rel)
-			conn.FailTransfer(info, offset, length)
-			return
-		}
-		length = item.Size - offset
-	}
+	// length < 0 (CF_EOF, "to the end of the file") used to be resolved
+	// against v.items[rel].Size before asking the Fetcher for anything --
+	// which meant every whole-file open failed outright for a placeholder
+	// this process did not itself create in memory this run, since v.items
+	// is never persisted: any restart, or a placeholder from a previous
+	// session, hit "untracked item" and FailTransfer unconditionally. Fixed
+	// by passing length straight through unresolved: vfs.Fetcher's own doc
+	// comment already documents offset 0, length -1 as the "ask for the
+	// whole file" contract, and core.NewFetcher's Fetcher already honours it
+	// (client.Open sends no Range header at all for offset 0, length < 0,
+	// an open-ended "bytes=N-" one otherwise) -- so there was never a reason
+	// to resolve the size here first. TransferData below uses the buffer's
+	// actual length, not this length value, for the transfer.
 
 	if v.fetch == nil {
 		v.log.Warn("FETCH_DATA with no fetcher configured", "path", rel)
