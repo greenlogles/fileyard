@@ -108,7 +108,7 @@ Stated plainly so nothing here is a surprise:
 |---|---|
 | **Video transcoding** | Direct play only: H.264/AAC in MP4, VP9/Opus in WebM. An MKV with DTS audio will download but not play. |
 | **AVIF thumbnails** | The WASM decoder handles HEIC (HEVC), not AVIF (AV1). Browsers render AVIF natively, so it previews but has no grid tile. |
-| **A virtual "online only" drive** | The desktop client only offers a real folder kept in sync (`ModeSync`). Windows CloudFilter, macOS File Provider, and FUSE mounts are design notes, not code. |
+| **A virtual "online only" drive** | Implemented for Windows (Cloud Filter API, `clients/vfs/cfapi`) but not yet proven on real hardware beyond the sync-root registration and placeholder-creation round trip — local-edit detection, dehydration, and pinning are written but unverified. macOS File Provider and Linux FUSE mounts are still design notes, not code. `ModeSync` (a real folder kept in sync both directions) works on all three platforms today. |
 | **WebDAV for a folder grant, or for an S3 space** | WebDAV exposes whole spaces you're a member of; a folder shared with you shows up in the web UI, not `/dav/`. S3 spaces don't mount over WebDAV at all — see [Storing a space on S3](#storing-a-space-on-s3). |
 | **Converting a space between local and S3** | A space is created as one or the other and stays that way; no in-place migration. |
 | **Token scopes** | An app token (used by WebDAV, the sync clients, and the JSON API) currently carries your full account authority except account management itself, which is hand-fenced. A leaked device token is a bigger problem than it will be once scopes land. |
@@ -368,6 +368,13 @@ signing in with an app token or with your email and password directly; a
 password is traded for a token immediately and then forgotten, the same way
 the web UI's own login does. Build with `make release-clients`, or
 `cd clients && go build ./cmd/dormer-sync`.
+
+A mount is either "Always available" (a real folder, every platform) or
+"Online only" — a virtual drive that shows every file but stores only what's
+been opened or pinned, currently Windows-only and unverified on real hardware
+(see the table above). The settings page ships a "Free up space" control for a
+running virtual mount, which asks the platform to dehydrate the whole tree in
+one call rather than iterating files.
 
 **Android** backs up a phone's camera roll in the background — optionally into
 a per-device subfolder, so two phones backing up to one space don't collide —

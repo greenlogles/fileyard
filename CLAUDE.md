@@ -565,10 +565,21 @@ These are real and currently unfinished. Do not describe them as working.
   CR2 and ARW have. Point `DORMER_TEST_SAMPLES` at real files to check.
 - **Video transcoding**: none. Direct play only.
 - **Quotas**: not built.
-- **The virtual drive**: not built. `clients/vfs/cfapi`, `fileprovider` and
-  `fusefs` are design notes, not implementations, so a mount added as
-  "online only" reports itself unavailable and syncs nothing. Only
-  `ModeSync` -- a real folder of real files -- works today.
+- **The virtual drive**: implemented for Windows (`clients/vfs/cfapi`), wired
+  into `cmd/dormer-sync`'s `startRunner` behind a GOOS split
+  (`virtual_windows.go` / `virtual_other.go`), but **not proven on real
+  hardware** beyond the sync-root registration and `CfCreatePlaceholders`
+  round trip -- see `clients/vfs/cfapi/doc.go` for exactly what has and has
+  not run. Local-edit detection (`LocalChanges`, three
+  `NOTIFY_*_COMPLETION` callbacks), the periodic reconcile fallback
+  (`Volume.Reconcile`), stale-content dehydration on etag change, and
+  per-mount `FreeUpSpace` are all written but unverified. Per-folder pinning
+  has no UI -- `SetPin` works per-path but nothing walks a mount's tree to
+  expose it; real Explorer shell integration (the way OneDrive/Nextcloud do
+  it) is unbuilt. `fileprovider` (macOS) and `fusefs` (Linux) are still
+  design notes, not implementations, so "online only" reports itself
+  unavailable there. `ModeSync` -- a real folder of real files -- works on
+  all three platforms.
 - **Local renames are a delete and a create**: the client's scanner will not
   guess at a move, so renaming a large folder locally re-uploads it. The
   server's own scanner has the same restraint for the same reason.
