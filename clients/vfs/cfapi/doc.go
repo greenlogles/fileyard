@@ -109,15 +109,25 @@
 // callback problem: exactly the expected failure shape, confirming the
 // callback path is sound up to where CfExecute picks up.
 //
-// # The next unresolved question: CfExecute
+// # CfExecute works too -- the round trip is proven end to end
 //
-// Nothing has exercised CfExecute yet -- the call a FETCH_DATA callback must
-// make to hand real bytes back to the platform via a
-// CF_OPERATION_TYPE_TRANSFER_DATA operation. This is a synchronous call made
-// from inside the callback itself, on the OS's own thread-pool thread, so it
-// inherits the same "verify before building on it" caution: whether the
-// CF_OPERATION_INFO/CF_OPERATION_PARAMETERS union is bound correctly, and
-// whether calling back into CldApi.dll from within a callback it just
-// invoked is safe from that thread, are both unverified until a probe
-// actually completes a read this way.
+// cmd/cfapi-probe now calls CfExecute with CF_OPERATION_TYPE_TRANSFER_DATA
+// from inside its FETCH_DATA callback, and on real Windows the ordinary
+// os.Open + Read that triggered the callback received the placeholder's
+// actual bytes back. Every mechanism this package depends on --
+// registration, connection, callback invocation via syscall.NewCallback,
+// and completing a request via CfExecute from inside a callback -- is now
+// confirmed working, with no cgo, from a plain unpackaged binary.
+//
+// # What is not yet built
+//
+// This is still only the four primitives (Register/Connect/CreatePlaceholder
+// /TransferData) exercised by a throwaway probe, not the Volume interface
+// (see vfs.go in the parent package). What remains is ordinary engineering,
+// not unresolved risk: routing FETCH_DATA to vfs.Fetcher with real byte
+// ranges (CF_CALLBACK_PARAMETERS.FetchData carries the requested
+// offset/length, not read in full yet -- this probe always transfers the
+// whole file starting at 0), implementing FETCH_PLACEHOLDERS for directory
+// listing, Update/Rename/Remove, and pin-state mapping, per the file layout
+// sketched at the top of this file.
 package cfapi
