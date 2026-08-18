@@ -181,15 +181,21 @@
 // hydration/population sweep that was the previous leading theory, so a
 // success or failure there is attributable to this specific change.
 //
-// FETCH_PLACEHOLDERS is also not handled, but this is not the same kind of
-// gap: every directory placeholder this package creates carries
+// FETCH_PLACEHOLDERS is answered defensively rather than left silently
+// unhandled. Every directory placeholder this package creates carries
 // CF_PLACEHOLDER_CREATE_FLAG_DISABLE_ON_DEMAND_POPULATION, which tells the
 // platform never to ask for one, on the assumption (documented where the
 // flag is set, in types.go) that the engine always creates children
-// proactively rather than this backend answering a lazy listing. If that
-// assumption is ever wrong, the failure mode is a 60-second hang rather
-// than a clean error, which is the one place in this package where an
-// untested assumption was accepted instead of built around.
+// proactively rather than this backend answering a lazy listing -- so this
+// callback should never fire. It used to be registered with a nil handler,
+// which meant the previous failure mode if the assumption were ever wrong
+// was a silent 60-second hang: nothing would call CfExecute, and the
+// platform would keep waiting for a reply. handleFetchPlaceholders now
+// answers immediately with zero entries via Connection.CompletePlaceholders
+// (CF_OPERATION_TYPE_TRANSFER_PLACEHOLDERS,
+// DISABLE_ON_DEMAND_POPULATION), turning that hang into an immediate,
+// logged response instead -- the assumption is still untested, but its
+// failure mode no longer is a hang.
 //
 // # Update, Dehydrate, SetPin, and LocalChanges: real but unverified
 //
@@ -210,11 +216,13 @@
 //     upsert's own comment) instead of CfOpenFileWithOplock's more graceful
 //     coexistence with an application that has the file open. Worth
 //     revisiting if sharing violations turn out to be common in practice.
+//
 //   - Dehydrate and SetPin call the same UpdatePlaceholder/SetPinState pair
 //     directly. Both are genuinely simple per their own documentation --
 //     SetPinState in particular needs only an attribute-level handle, no
 //     exclusivity -- so the risk here is much smaller than the dehydrate
 //     path above.
+//
 //   - LocalChanges is real: CloseCompletion, DeleteCompletion, and
 //     RenameCompletion are registered unconditionally in ConnectSyncRoot
 //     (all three are documented as optional and reply-free, unlike their
@@ -250,4 +258,34 @@
 // then read from LocalChanges and confirm nothing arrived (proving
 // suppression), then touch the same file through an ordinary os.WriteFile
 // and confirm something does (proving detection).
+//
+// # Reconcile and FreeUpSpace: closing the two gaps the above still left
+//
+// Two things LocalChanges' design left open on its own are now covered:
+//
+//   - LocalChanges can only report what its notify callbacks actually
+//     receive. A missed one -- a callback the OS never delivers, or one that
+//     arrives while the process is not running -- was previously a local
+//     edit lost for good, with nothing behind it the way LocalTree's
+//     ScanLocal backstops diskfs. Volume.Reconcile (vfs.LocalReconciler) is
+//     that backstop: core.Engine.reconcileLocalIfDue walks the local tree
+//     periodically (default 10 minutes, Engine.ReconcileInterval) and
+//     compares it against v.items the same way handleCloseCompletion does
+//     for a single file, reporting drift by value rather than over
+//     LocalChanges' channel -- see reconcileLocalIfDue's own comment on why
+//     emitting there would deadlock against the engine's own drain step.
+//   - Dehydrate and SetPin only ever acted on one path at a time, with
+//     nothing in the client actually calling them -- a user with a library
+//     larger than the disk had no way to reclaim space. FreeUpSpace asks the
+//     platform to do it for the whole mount in one CfSetPinState call with
+//     CF_SET_PIN_FLAG_RECURSE, and cmd/dormer-sync's settings page now has a
+//     button for it (ui/index.html, gated on ui.MountView.CanFreeUpSpace).
+//     Per-folder pinning remains unbuilt -- SetPin exists and works
+//     per-path, but nothing in the UI walks a mount's tree to expose it, the
+//     way OneDrive's or Nextcloud's Explorer integration does natively
+//     through a registered shell extension rather than a web page. That
+//     shell integration is a separate, larger piece of work this pass does
+//     not attempt.
+//
+// Neither Reconcile nor FreeUpSpace has run on real Windows.
 package cfapi

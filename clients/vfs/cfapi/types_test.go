@@ -236,6 +236,30 @@ func TestCallbackParametersFetchDataLayoutMatchesCfApiH(t *testing.T) {
 	}
 }
 
+func TestOperationParametersTransferPlaceholdersLayoutMatchesCfApiH(t *testing.T) {
+	var p operationParametersTransferPlaceholders
+	if got, want := unsafe.Sizeof(p), uintptr(40); got != want {
+		t.Fatalf("sizeof(operationParametersTransferPlaceholders) = %d, want %d", got, want)
+	}
+	checks := []struct {
+		name string
+		got  uintptr
+		want uintptr
+	}{
+		{"Flags", unsafe.Offsetof(p.Flags), 8},
+		{"CompletionStatus", unsafe.Offsetof(p.CompletionStatus), 12},
+		{"PlaceholderTotalCount", unsafe.Offsetof(p.PlaceholderTotalCount), 16},
+		{"PlaceholderArray", unsafe.Offsetof(p.PlaceholderArray), 24},
+		{"PlaceholderCount", unsafe.Offsetof(p.PlaceholderCount), 32},
+		{"EntriesProcessed", unsafe.Offsetof(p.EntriesProcessed), 36},
+	}
+	for _, c := range checks {
+		if c.got != c.want {
+			t.Errorf("offsetof(operationParametersTransferPlaceholders.%s) = %d, want %d", c.name, c.got, c.want)
+		}
+	}
+}
+
 func TestCallbackParametersCloseCompletionLayoutMatchesCfApiH(t *testing.T) {
 	var p callbackParametersCloseCompletion
 	if got, want := unsafe.Sizeof(p), uintptr(8); got != want {

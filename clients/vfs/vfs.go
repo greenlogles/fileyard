@@ -169,6 +169,20 @@ type Uninstaller interface {
 	Uninstall(ctx context.Context) error
 }
 
+// SpaceReclaimer is implemented by a placeholder backend that can dehydrate
+// every locally hydrated file under a mount in one call, rather than one
+// Dehydrate per file -- the action behind a mount's "Free up space" control.
+// Capabilities.Dehydration is what a caller checks before offering
+// per-file dehydration; this is the coarser, mount-wide equivalent, and a
+// backend may implement one without the other.
+type SpaceReclaimer interface {
+	// FreeUpSpace dehydrates the whole mount. Best-effort: a file open
+	// elsewhere, or otherwise not currently dehydratable, is skipped rather
+	// than failing the whole call, the same tolerance Dehydrate's own
+	// non-escalation has for a single file.
+	FreeUpSpace(ctx context.Context) error
+}
+
 // LocalTree is a Volume whose items are ordinary files the user can edit, and
 // which reports those edits by comparing the tree against what it last wrote
 // rather than by receiving events from the OS.
@@ -224,6 +238,28 @@ type LocalEditApplier interface {
 	// calls this only once the local version is safe on the server under a
 	// conflicted-copy name.
 	Overwrite(ctx context.Context, item Item) error
+}
+
+// LocalReconciler is implemented by a placeholder backend whose local-edit
+// discovery (LocalChanges) is push-based -- the OS tells it, once, as an
+// edit happens -- and therefore fallible if a single notification is ever
+// missed: unlike LocalTree, there is no periodic scan behind it to catch
+// what a dropped event would lose.
+//
+// Reconcile is that scan, re-derived on demand rather than run continuously.
+// It reports drift by value, the same shape ScanLocal returns, rather than
+// over LocalChanges' channel: the engine calls this and drains that channel
+// in the same goroutine, one after the other, so a large drift published
+// there with nothing draining it concurrently would deadlock the caller
+// against its own next step.
+type LocalReconciler interface {
+	// Reconcile compares the local tree against what this backend last
+	// recorded and returns what it finds. Must not be called concurrently
+	// with anything that also touches this backend's own bookkeeping (a
+	// pull applying a server change, for instance) for the same reason
+	// ScanLocal must not: it would see state a concurrent write was in the
+	// middle of changing and misreport it.
+	Reconcile(ctx context.Context) ([]LocalChange, error)
 }
 
 // LocalChangeKind is what the user did.

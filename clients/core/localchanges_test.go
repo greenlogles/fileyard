@@ -182,3 +182,95 @@ func TestDrainLocalChangesSkipsAVolumeWithoutOne(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+// --- reconcileLocalIfDue -----------------------------------------------------
+//
+// The fallback for a missed LocalChanges notification (vfs.LocalReconciler).
+// reconcileVolume embeds channelVolume so it is both a LocalEditApplier (to
+// act on what Reconcile finds) and a LocalReconciler (to report it), the same
+// combination a real cfapi.Volume is.
+
+type reconcileVolume struct {
+	channelVolume
+
+	mu      sync.Mutex
+	changes []vfs.LocalChange
+	calls   int
+}
+
+func (r *reconcileVolume) Reconcile(context.Context) ([]vfs.LocalChange, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.calls++
+	c := r.changes
+	r.changes = nil // one report only, like a real walk finding nothing next time
+	return c, nil
+}
+
+func (r *reconcileVolume) callCount() int {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.calls
+}
+
+var _ vfs.LocalReconciler = (*reconcileVolume)(nil)
+
+func TestReconcileLocalIfDueUploadsWhatItFinds(t *testing.T) {
+	s := &spaceServer{}
+	vol := &reconcileVolume{channelVolume: *newChannelVolume()}
+	vol.files["drifted.txt"] = "found by reconcile"
+	vol.changes = []vfs.LocalChange{{Kind: vfs.LocalCreate, Path: "drifted.txt"}}
+
+	e := pushEngineVolume(t, s, vol, Mount{})
+	if err := e.reconcileLocalIfDue(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if got := s.files["drifted.txt"]; got != "found by reconcile" {
+		t.Errorf("the server holds %q, want %q", got, "found by reconcile")
+	}
+	if _, ok := vol.markedItem("drifted.txt"); !ok {
+		t.Error("the upload was not recorded")
+	}
+}
+
+func TestReconcileLocalIfDueDoesNotRunAgainBeforeTheInterval(t *testing.T) {
+	s := &spaceServer{}
+	vol := &reconcileVolume{channelVolume: *newChannelVolume()}
+	e := pushEngineVolume(t, s, vol, Mount{})
+	e.ReconcileInterval = time.Hour
+
+	if err := e.reconcileLocalIfDue(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.reconcileLocalIfDue(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if got := vol.callCount(); got != 1 {
+		t.Errorf("Reconcile was called %d times within the interval, want 1", got)
+	}
+}
+
+// A backend that implements LocalReconciler but not LocalEditApplier has no
+// way to act on what a reconcile would find, so it must not be called at
+// all rather than discovering drift it cannot report anywhere.
+type reconcilerOnlyVolume struct {
+	fakeVolume
+	calls int
+}
+
+func (r *reconcilerOnlyVolume) Reconcile(context.Context) ([]vfs.LocalChange, error) {
+	r.calls++
+	return nil, nil
+}
+
+func TestReconcileLocalIfDueSkipsAReconcilerThatCannotApplyChanges(t *testing.T) {
+	s := &spaceServer{}
+	vol := &reconcilerOnlyVolume{}
+	e := pushEngineVolume(t, s, vol, Mount{})
+	if err := e.reconcileLocalIfDue(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if vol.calls != 0 {
+		t.Error("Reconcile was called on a backend with no way to apply what it finds")
+	}
+}

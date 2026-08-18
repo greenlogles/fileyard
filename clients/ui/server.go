@@ -107,6 +107,10 @@ type State interface {
 	// RemoveMount stops syncing one. It never deletes local files: a user
 	// removing a mount is saying "stop managing this", not "throw it away".
 	RemoveMount(ctx context.Context, id string) error
+	// FreeUpSpace dehydrates a virtual mount's whole tree. A no-op, not an
+	// error, for a mount whose backend has no such capability -- see the
+	// implementation's own comment on why.
+	FreeUpSpace(ctx context.Context, id string) error
 	// Logs returns the tail of the client's log, oldest line first. The Windows
 	// build has no console, so this page is the only place a user can see why
 	// something is not working -- and the only thing they can paste into a bug
@@ -139,6 +143,13 @@ type MountView struct {
 	Cursor  int64  `json:"cursor"`
 	Synced  bool   `json:"synced"`
 	Pending int    `json:"pending"`
+	// CanFreeUpSpace is true when this mount's backend can dehydrate its
+	// whole tree in one call (vfs.SpaceReclaimer) -- so far only the
+	// Windows Cloud Filter API backend, and only once it is actually
+	// running, which is why this is computed per mount rather than from
+	// Mode alone: a virtual mount that failed to start has nothing to
+	// reclaim from.
+	CanFreeUpSpace bool `json:"canFreeUpSpace"`
 }
 
 // SpaceView is one space the account can see.
@@ -263,6 +274,7 @@ func (s *Server) handler() http.Handler {
 	mux.HandleFunc("GET /api/mounts", s.guard(s.handleMounts))
 	mux.HandleFunc("POST /api/mounts", s.guard(s.handleAddMount))
 	mux.HandleFunc("DELETE /api/mounts/{id}", s.guard(s.handleRemoveMount))
+	mux.HandleFunc("POST /api/mounts/{id}/free-up-space", s.guard(s.handleFreeUpSpace))
 	mux.HandleFunc("GET /api/logs", s.guard(s.handleLogs))
 
 	return s.checkHost(mux)
@@ -476,6 +488,14 @@ func (s *Server) handleAddMount(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleRemoveMount(w http.ResponseWriter, r *http.Request) {
 	if err := s.state.RemoveMount(r.Context(), r.PathValue("id")); err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
+}
+
+func (s *Server) handleFreeUpSpace(w http.ResponseWriter, r *http.Request) {
+	if err := s.state.FreeUpSpace(r.Context(), r.PathValue("id")); err != nil {
 		writeErr(w, http.StatusBadRequest, err.Error())
 		return
 	}

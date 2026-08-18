@@ -263,7 +263,10 @@ function renderMounts(mounts) {
             ${m.detail ? " &mdash; " + escapeHTML(m.detail) : ""}
           </div>
         </div>
-        <button class="danger" data-remove="${escapeHTML(m.id)}">Remove</button>
+        <div class="row">
+          ${m.canFreeUpSpace ? `<button data-free-up-space="${escapeHTML(m.id)}">Free up space</button>` : ""}
+          <button class="danger" data-remove="${escapeHTML(m.id)}">Remove</button>
+        </div>
       </div>
     </div>`).join("");
 
@@ -275,6 +278,16 @@ function renderMounts(mounts) {
       if (!confirm("Stop syncing this folder?\n\nFiles already on this computer are left alone.")) return;
       try { await api("DELETE", "/api/mounts/" + encodeURIComponent(b.dataset.remove)); await refresh(); }
       catch (e) { show("err", e.message); }
+    };
+  });
+
+  el.querySelectorAll("[data-free-up-space]").forEach((b) => {
+    b.onclick = async () => {
+      try {
+        await api("POST", "/api/mounts/" + encodeURIComponent(b.dataset.freeUpSpace) + "/free-up-space");
+        // No refresh needed: the platform dehydrates asynchronously in its
+        // own time, and this button has nothing new to report right away.
+      } catch (e) { show("err", e.message); }
     };
   });
 }

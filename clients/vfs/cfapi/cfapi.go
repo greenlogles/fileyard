@@ -14,6 +14,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"log/slog"
 	"os"
 	"path"
@@ -30,7 +31,9 @@ import (
 var (
 	_ vfs.Volume           = (*Volume)(nil)
 	_ vfs.LocalEditApplier = (*Volume)(nil)
+	_ vfs.LocalReconciler  = (*Volume)(nil)
 	_ vfs.Uninstaller      = (*Volume)(nil)
+	_ vfs.SpaceReclaimer   = (*Volume)(nil)
 )
 
 const providerName = "Dormer"
@@ -137,21 +140,22 @@ func (v *Volume) Start(ctx context.Context) error {
 		FetchData: func(info, params uintptr) {
 			v.handleFetchData(conn, info, params)
 		},
-		// FetchPlaceholders is deliberately left nil -- see its own note in
-		// handleFetchPlaceholders below, which does not exist yet. Every
-		// directory placeholder this package creates carries
+		// FetchPlaceholders answers defensively rather than staying nil.
+		// Every directory placeholder this package creates carries
 		// CF_PLACEHOLDER_CREATE_FLAG_DISABLE_ON_DEMAND_POPULATION, which
 		// tells the platform never to call FETCH_PLACEHOLDERS on it in the
-		// first place. That flag is sound only because the engine creates
-		// every child through CreatePlaceholder itself, proactively, as the
-		// journal delivers it -- never because this backend answers a lazy
-		// directory-listing request. A directory that somehow ends up
-		// without that flag (a bug, or a placeholder from a future version
-		// of this package that sets policy differently) would hang for 60
-		// seconds instead of failing cleanly; that risk is accepted for
-		// now and should be revisited before Dehydrate or partial
-		// population are ever implemented.
-
+		// first place -- sound only because the engine creates every child
+		// through CreatePlaceholder itself, proactively, as the journal
+		// delivers it, never because this backend answers a lazy
+		// directory-listing request. handleFetchPlaceholders is what
+		// happens if that assumption is ever wrong anyway: a nil callback
+		// would leave the platform waiting the full 60 seconds for a
+		// CfExecute reply that never comes (Connection's own wrapper simply
+		// returns without one), where this responds immediately with zero
+		// entries and re-asserts DISABLE_ON_DEMAND_POPULATION.
+		FetchPlaceholders: func(info, params uintptr) {
+			v.handleFetchPlaceholders(conn, info, params)
+		},
 		CloseCompletion: func(info, params uintptr) {
 			v.handleCloseCompletion(info, params)
 		},
@@ -215,20 +219,11 @@ func (v *Volume) Uninstall(ctx context.Context) error {
 // CreatePlaceholder and UpdatePlaceholder share one path: both must be safe
 // to call again for something that already exists (Volume's own contract),
 // and CF_PLACEHOLDER_CREATE_FLAG_SUPERSEDE is exactly "overwrite metadata
-// for an existing placeholder instead of failing", so there is no reason for
-// a second code path.
-//
-// UpdatePlaceholder's fuller contract -- discarding already-hydrated
-// content when the etag changes, so a stale local copy is never served
-// under a new size -- is not implemented. CfUpdatePlaceholder's dehydrate
-// path needs an open, exclusively-held file handle (its own documentation:
-// "the caller must acquire an exclusive handle... or data corruption can
-// occur"), which is a real additional risk surface (oplocks, handle
-// lifetime) this increment intentionally does not take on. Until it is: a
-// placeholder that was hydrated before an upstream edit keeps serving its
-// old bytes rather than the new ones. This is a real gap, not a cosmetic
-// one, and should be listed alongside the project's other known gaps
-// (CLAUDE.md) once this backend is wired into the engine.
+// for an existing placeholder instead of failing", so there is mostly no
+// reason for a second code path -- the one exception, upsert's call to
+// updateAndDehydrate when a tracked file's etag has changed, is upsert's own
+// concern; see its comment for why CreatePlaceholder+Supersede alone would
+// leave a hydrated placeholder serving stale content forever.
 func (v *Volume) CreatePlaceholder(ctx context.Context, item vfs.Item) error {
 	return v.upsert(item)
 }
@@ -501,6 +496,26 @@ func cfPinState(pin vfs.PinState) (uint32, error) {
 	}
 }
 
+// FreeUpSpace dehydrates every locally hydrated file under this mount in one
+// call, via CfSetPinState(CF_PIN_STATE_UNPINNED, CF_SET_PIN_FLAG_RECURSE) on
+// the mount root -- CF_PIN_STATE_UNPINNED's own documentation: "the sync
+// provider will be notified to dehydrate/invalidate the placeholder's
+// content on-disk asynchronously." The platform does the walk and the
+// dehydration itself; this package only asks for it, which is why this does
+// not go through updateAndDehydrate the way Dehydrate does for a single
+// file -- there is no one handle to hold exclusively for an operation the
+// platform performs on its own schedule across the whole tree.
+//
+// Unverified: never run on real Windows. See doc.go.
+func (v *Volume) FreeUpSpace(ctx context.Context) error {
+	h, err := openPlaceholderHandle(v.root, windows.GENERIC_READ, false)
+	if err != nil {
+		return fmt.Errorf("open mount root: %w", err)
+	}
+	defer windows.CloseHandle(h)
+	return SetPinState(h, pinStateUnpinned, setPinFlagRecurse)
+}
+
 // Dehydrate discards a file's locally hydrated content via CfUpdatePlaceholder,
 // leaving the placeholder itself in place. Refuses a directory outright
 // (CF_UPDATE_FLAG_DEHYDRATE is documented as files only) rather than passing
@@ -650,6 +665,95 @@ func (v *Volume) Overwrite(ctx context.Context, item vfs.Item) error {
 	return v.refreshPlaceholder(rel, item)
 }
 
+// Reconcile walks the local tree and compares it against what this backend
+// last recorded, as a fallback against a missed NOTIFY_*_COMPLETION
+// notification -- see vfs.LocalReconciler's own doc comment for why the
+// channel alone cannot guarantee nothing is ever dropped.
+//
+// Called by the engine strictly after the pull phase within one cycle
+// (core.Engine.syncOnce), never concurrently with it: a rename or delete
+// this backend just applied itself is not mistaken for local drift, because
+// v.items and disk are already consistent with each other by the time this
+// runs, whatever the matching notification's own timing turns out to be --
+// no self-op suppression is needed here for that reason.
+//
+// Renames are not detected as renames: a walk sees a before-snapshot and an
+// after-snapshot with no notion of identity between them, so a moved file
+// surfaces as a delete plus a create -- the same restraint diskfs's own
+// scanner applies and for the same reason (CLAUDE.md: "the client's scanner
+// will not guess at a move").
+//
+// Unverified: never run on real Windows. See doc.go.
+func (v *Volume) Reconcile(ctx context.Context) ([]vfs.LocalChange, error) {
+	v.mu.Lock()
+	known := make(map[string]vfs.Item, len(v.items))
+	for p, it := range v.items {
+		known[p] = it
+	}
+	v.mu.Unlock()
+
+	seen := make(map[string]bool, len(known))
+	var changes []vfs.LocalChange
+	walkErr := filepath.WalkDir(v.root, func(native string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if native == v.root {
+			return nil
+		}
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		rel, err := filepath.Rel(v.root, native)
+		if err != nil {
+			return nil
+		}
+		rel = filepath.ToSlash(rel)
+		seen[rel] = true
+
+		prev, tracked := known[rel]
+		if d.IsDir() {
+			if !tracked {
+				changes = append(changes, vfs.LocalChange{Kind: vfs.LocalCreate, Path: rel, IsDir: true})
+			}
+			return nil
+		}
+
+		info, err := d.Info()
+		if err != nil {
+			// Gone by the time we asked to stat it; the "not seen" pass below
+			// reports it as a delete if it stays gone.
+			return nil
+		}
+		diff := prev.ModTime.Sub(info.ModTime())
+		if diff < 0 {
+			diff = -diff
+		}
+		if tracked && prev.Size == info.Size() && diff < 2*time.Second {
+			return nil
+		}
+		kind := vfs.LocalModify
+		if !tracked {
+			kind = vfs.LocalCreate
+		}
+		changes = append(changes, vfs.LocalChange{
+			Kind: kind, Path: rel, ID: prev.ID, ETag: prev.ETag, Size: info.Size(),
+		})
+		return nil
+	})
+	if walkErr != nil {
+		return nil, fmt.Errorf("walk %s: %w", v.root, walkErr)
+	}
+
+	for rel, prev := range known {
+		if seen[rel] {
+			continue
+		}
+		changes = append(changes, vfs.LocalChange{Kind: vfs.LocalDelete, Path: rel, ID: prev.ID})
+	}
+	return changes, nil
+}
+
 // --- the OS reporting a local edit --------------------------------------------
 
 // handleCloseCompletion answers NOTIFY_FILE_CLOSE_COMPLETION by comparing the
@@ -776,6 +880,23 @@ func (v *Volume) handleRenameCompletion(info, params uintptr) {
 }
 
 // --- the OS asking for data ---------------------------------------------------
+
+// handleFetchPlaceholders answers a FETCH_PLACEHOLDERS callback with zero
+// entries via Connection.CompletePlaceholders, unconditionally. See
+// CompletePlaceholders' own comment for why this should never actually fire
+// and what it means if it does; logged at Warn because a real occurrence
+// means the DISABLE_ON_DEMAND_POPULATION assumption elsewhere in this
+// package (every directory placeholder is created with it) did not hold for
+// this directory, which is worth knowing about even though the response
+// itself keeps the request from hanging.
+func (v *Volume) handleFetchPlaceholders(conn *Connection, info, params uintptr) {
+	rel, _ := v.relFromNormalized(NormalizedPath(info))
+	v.log.Warn("FETCH_PLACEHOLDERS fired for a directory this backend should have marked fully populated",
+		"path", rel)
+	if err := conn.CompletePlaceholders(info); err != nil {
+		v.log.Warn("CompletePlaceholders failed", "path", rel, "error", err)
+	}
+}
 
 // handleFetchData answers a FETCH_DATA callback by fetching exactly the
 // requested range from the engine's Fetcher and delivering it via

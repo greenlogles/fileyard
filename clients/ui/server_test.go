@@ -74,6 +74,10 @@ func (f *fakeState) RemoveMount(_ context.Context, id string) error {
 	f.lastCall = "remove:" + id
 	return nil
 }
+func (f *fakeState) FreeUpSpace(_ context.Context, id string) error {
+	f.lastCall = "free-up-space:" + id
+	return nil
+}
 func (f *fakeState) Logs(_ context.Context, lines int) (LogView, error) {
 	f.lastCall = "logs:" + strconv.Itoa(lines)
 	return LogView{Path: "/tmp/dormer-sync.log", Lines: []string{"started"}}, nil

@@ -179,7 +179,35 @@ const (
 	// converted to STATUS_CLOUD_FILE_UNSUCCESSFUL by the platform, so an
 	// exact STATUS_CLOUD_FILE_* code is not needed just to report failure.
 	statusTransferFailed int32 = -1
+	// operationTypeTransferPlaceholders is CF_OPERATION_TYPE_TRANSFER_PLACEHOLDERS
+	// (4): fifth member of CF_OPERATION_TYPE by ordinary C enum numbering
+	// (TRANSFER_DATA, RETRIEVE_DATA, ACK_DATA, RESTART_HYDRATION,
+	// TRANSFER_PLACEHOLDERS), per the Microsoft Learn enum page.
+	operationTypeTransferPlaceholders uint32 = 4
+	// transferPlaceholdersFlagDisableOnDemandPopulation is
+	// CF_OPERATION_TRANSFER_PLACEHOLDERS_FLAG_DISABLE_ON_DEMAND_POPULATION
+	// (0x2): "prevents further CF_CALLBACK_TYPE_FETCH_PLACEHOLDERS
+	// callbacks" for the directory. Connection.CompletePlaceholders always
+	// sets this, on a zero-entry response -- see its own comment in
+	// syscall_windows.go for why FETCH_PLACEHOLDERS is answered this way
+	// rather than actually populated.
+	transferPlaceholdersFlagDisableOnDemandPopulation uint32 = 0x2
 )
+
+// operationParametersTransferPlaceholders mirrors the TransferPlaceholders
+// arm of the CF_OPERATION_PARAMETERS union (40 bytes on amd64, the same
+// "ParamSize plus 4 bytes of padding, then the arm starting at offset 8"
+// layout already confirmed for operationParametersTransferData).
+type operationParametersTransferPlaceholders struct {
+	ParamSize             uint32
+	_                     uint32
+	Flags                 uint32
+	CompletionStatus      int32
+	PlaceholderTotalCount int64
+	PlaceholderArray      uintptr
+	PlaceholderCount      uint32
+	EntriesProcessed      uint32
+}
 
 // callbackParametersFetchData mirrors the FetchData arm of the
 // CF_CALLBACK_PARAMETERS union (56 bytes on amd64). Read-only in this
@@ -380,14 +408,19 @@ const (
 	pinStatePinned uint32 = 1
 )
 
-// setPinFlagNone is CF_SET_PIN_FLAG_NONE (0). This package never sets
-// CF_SET_PIN_FLAG_RECURSE: the engine already calls SetPin once per item as
-// it walks a tree (see vfs.Volume's own doc comment on why every method
-// must tolerate being called this way), so recursion here would duplicate
-// work the caller already does, and CF_SET_PIN_FLAG_RECURSE has its own
-// documented per-item error-collection behavior this package has not
-// exercised.
+// setPinFlagNone is CF_SET_PIN_FLAG_NONE (0). SetPin always uses this: the
+// engine already calls it once per item as it walks a tree (see
+// vfs.Volume's own doc comment on why every method must tolerate being
+// called this way), so recursion there would duplicate work the caller
+// already does.
 const setPinFlagNone uint32 = 0
+
+// setPinFlagRecurse is CF_SET_PIN_FLAG_RECURSE (0x1): apply the pin state to
+// a directory handle and everything beneath it in one call. Used only by
+// FreeUpSpace, against the mount root -- the one case where recursion is the
+// point rather than a duplicate of what the caller already does one item at
+// a time.
+const setPinFlagRecurse uint32 = 0x1
 
 // placeholderCreateInfo mirrors CF_PLACEHOLDER_CREATE_INFO (88 bytes on
 // amd64: Result is padded to 8 to align the following int64 CreateUsn).

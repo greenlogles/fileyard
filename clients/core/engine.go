@@ -59,9 +59,20 @@ type Engine struct {
 	localChanges     <-chan vfs.LocalChange
 	localChangesInit bool
 
+	// lastReconcile is when Reconcile last ran, for a vfs.LocalReconciler
+	// backend. Zero means never.
+	lastReconcile time.Time
+
 	// PollInterval is how long to wait after an empty poll. Only used when the
 	// server has nothing new; a feed reporting More is read again immediately.
 	PollInterval time.Duration
+
+	// ReconcileInterval bounds how often a placeholder backend's local tree
+	// is re-walked as a fallback against a missed LocalChanges notification
+	// (see vfs.LocalReconciler). Zero uses defaultReconcileInterval. Has no
+	// effect on a backend that does not implement LocalReconciler, which
+	// already re-derives truth from disk every cycle via ScanLocal.
+	ReconcileInterval time.Duration
 
 	// OnCycle, when set, is called after every cycle with whatever that cycle
 	// produced -- nil when it succeeded. It exists because Run deliberately
@@ -162,11 +173,76 @@ func (e *Engine) syncOnce(ctx context.Context) error {
 		return err
 	}
 
+	// A fallback against a missed LocalChanges notification -- see
+	// vfs.LocalReconciler's own doc comment -- runs before the drain below so
+	// anything it finds is carried up in the same cycle it was found, rather
+	// than waiting a full cycle to be noticed.
+	if err := e.reconcileLocalIfDue(ctx); err != nil {
+		return err
+	}
+
 	// A placeholder backend's edits arrive on a channel instead of a scan (see
 	// drainLocalChanges), but the same "nothing concurrent with the pull"
 	// discipline applies: this runs in the same sequential phase as pushOnce,
 	// never overlapping the pull direction above.
 	return e.drainLocalChanges(ctx)
+}
+
+// defaultReconcileInterval is used when Engine.ReconcileInterval is zero.
+// Coarser than PollInterval on purpose: unlike the journal poll, a
+// reconcile pass walks the entire local tree, so running it every cycle
+// would make idle disk I/O scale with how large the mount is rather than
+// with how often something actually changes.
+const defaultReconcileInterval = 10 * time.Minute
+
+// reconcileLocalIfDue re-derives local state from disk for a
+// vfs.LocalReconciler backend, at most once per ReconcileInterval, as a
+// fallback against a missed LocalChanges notification -- see that
+// interface's own doc comment for why one is needed at all. A no-op for any
+// other backend, including one that implements only LocalEditApplier.
+func (e *Engine) reconcileLocalIfDue(ctx context.Context) error {
+	r, ok := e.volume.(vfs.LocalReconciler)
+	if !ok {
+		return nil
+	}
+	applier, ok := e.volume.(vfs.LocalEditApplier)
+	if !ok {
+		return nil
+	}
+
+	interval := e.ReconcileInterval
+	if interval <= 0 {
+		interval = defaultReconcileInterval
+	}
+	if !e.lastReconcile.IsZero() && time.Since(e.lastReconcile) < interval {
+		return nil
+	}
+	// Set before running, not after: a reconcile that keeps failing (a
+	// permissions problem, an unreadable subtree) must not turn into a tight
+	// retry loop hammering the disk every cycle.
+	e.lastReconcile = time.Now()
+
+	changes, err := r.Reconcile(ctx)
+	if err != nil {
+		return fmt.Errorf("reconcile local tree: %w", err)
+	}
+	if len(changes) == 0 {
+		return nil
+	}
+	e.log.Warn("local reconcile found drift a notification missed",
+		"mount", e.mount.ID, "changes", len(changes))
+
+	p := &push{engine: e, tree: applier, listings: map[string]map[string]Entry{}}
+	var failed []error
+	for _, c := range changes {
+		if err := p.apply(ctx, c); err != nil {
+			if IsUnauthorized(err) {
+				return err
+			}
+			failed = append(failed, fmt.Errorf("%s %q: %w", changeName(c.Kind), c.Path, err))
+		}
+	}
+	return errors.Join(failed...)
 }
 
 // drainLocalChanges carries edits a placeholder backend's OS callbacks

@@ -168,10 +168,23 @@ func (d *daemon) mountViewsLocked() []ui.MountView {
 		if state == "idle" && !m.Synced {
 			state = "walking"
 		}
+
+		// Computed from the running runner, not from Mode: a virtual mount
+		// that failed to start (see startRunner's "unavailable" path) has no
+		// volume to reclaim space from, and the settings page should not
+		// offer a control that can only fail.
+		var canFreeUpSpace bool
+		d.runMu.Lock()
+		if r, ok := d.runners[m.ID]; ok {
+			_, canFreeUpSpace = r.volume.(vfs.SpaceReclaimer)
+		}
+		d.runMu.Unlock()
+
 		out = append(out, ui.MountView{
 			ID: m.ID, SpaceID: m.SpaceID, SpaceName: d.spaceNames[m.SpaceID],
 			Prefix: m.Prefix, LocalPath: m.LocalPath, Mode: string(m.Mode),
 			State: state, Detail: detail, Cursor: m.Cursor, Synced: m.Synced,
+			CanFreeUpSpace: canFreeUpSpace,
 		})
 	}
 	return out
@@ -585,6 +598,26 @@ func (d *daemon) RemoveMount(ctx context.Context, id string) error {
 		}
 	}
 	return fmt.Errorf("no such folder")
+}
+
+// FreeUpSpace dehydrates a virtual mount's whole tree in one call. Not an
+// error for a mount whose backend has no such capability (ModeSync, or a
+// platform backend that hasn't implemented it) -- the settings page only
+// offers the control for a mount where it will do something, but a stale
+// page or a race with a mode change must not turn "nothing to do" into a
+// failure the user has to make sense of.
+func (d *daemon) FreeUpSpace(ctx context.Context, id string) error {
+	d.runMu.Lock()
+	r, ok := d.runners[id]
+	d.runMu.Unlock()
+	if !ok {
+		return fmt.Errorf("not syncing")
+	}
+	reclaimer, ok := r.volume.(vfs.SpaceReclaimer)
+	if !ok {
+		return nil
+	}
+	return reclaimer.FreeUpSpace(ctx)
 }
 
 // Save persists a mount's advancing cursor. Implements core.Store.

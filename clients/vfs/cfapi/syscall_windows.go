@@ -309,6 +309,49 @@ func (c *Connection) FailTransfer(info uintptr, offset, length int64) error {
 	return nil
 }
 
+// CompletePlaceholders answers a FETCH_PLACEHOLDERS callback with zero
+// entries and CF_OPERATION_TRANSFER_PLACEHOLDERS_FLAG_DISABLE_ON_DEMAND_POPULATION,
+// which both unblocks the pending 60-second request and marks the directory
+// fully populated so the platform never asks again.
+//
+// This callback should never fire in the first place: every directory
+// placeholder cfapi.go creates already carries
+// CF_PLACEHOLDER_CREATE_FLAG_DISABLE_ON_DEMAND_POPULATION for the same
+// reason (see its own comment in types.go), on the assumption that the
+// engine always creates children proactively. This is what happens if that
+// assumption is ever wrong: a clean, immediate response instead of the
+// 60-second hang a nil callback (the previous state) would produce, since
+// nothing would call CfExecute at all and the platform would keep waiting
+// for a reply that never comes.
+func (c *Connection) CompletePlaceholders(info uintptr) error {
+	view := (*callbackInfoView)(unsafe.Pointer(info)) //nolint:govet
+
+	opInfo := operationInfo{
+		StructSize:        uint32(unsafe.Sizeof(operationInfo{})),
+		Type:              operationTypeTransferPlaceholders,
+		ConnectionKey:     c.key,
+		TransferKey:       view.TransferKey,
+		CorrelationVector: view.CorrelationVector,
+		RequestKey:        view.RequestKey,
+	}
+	params := operationParametersTransferPlaceholders{
+		Flags:                 transferPlaceholdersFlagDisableOnDemandPopulation,
+		CompletionStatus:      statusSuccess,
+		PlaceholderTotalCount: 0,
+		PlaceholderCount:      0,
+	}
+	params.ParamSize = uint32(unsafe.Sizeof(params))
+
+	hr, _, _ := procCfExecute.Call(
+		uintptr(unsafe.Pointer(&opInfo)),
+		uintptr(unsafe.Pointer(&params)),
+	)
+	if hr != 0 {
+		return hresultError(hr)
+	}
+	return nil
+}
+
 // PlaceholderOptions describes the placeholder CreatePlaceholder creates.
 type PlaceholderOptions struct {
 	Size     int64
