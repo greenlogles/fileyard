@@ -155,6 +155,23 @@ func (v *Volume) Stop(ctx context.Context) error {
 	return nil
 }
 
+var _ vfs.Uninstaller = (*Volume)(nil)
+
+// Uninstall releases the registered sync root, permanently: every hydrated
+// placeholder under v.root reverts to a normal file and every placeholder
+// that was never hydrated is deleted -- CfUnregisterSyncRoot's own documented
+// behavior. That destructiveness is exactly why Stop never calls this (see
+// Stop's own comment); Uninstall exists for the one caller that means it, the
+// user removing the mount rather than merely stopping the client.
+//
+// Must be called after Stop -- the connection CfConnectSyncRoot opened has to
+// be gone before the registration underneath it is torn down; the daemon's
+// runner supervisor already guarantees this ordering (see
+// (*daemon).RemoveMount in cmd/dormer-sync).
+func (v *Volume) Uninstall(ctx context.Context) error {
+	return UnregisterSyncRoot(v.root)
+}
+
 // --- the pull direction ------------------------------------------------------
 
 // CreatePlaceholder and UpdatePlaceholder share one path: both must be safe

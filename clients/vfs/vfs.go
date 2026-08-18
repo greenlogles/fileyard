@@ -151,6 +151,24 @@ type Volume interface {
 	LocalChanges(ctx context.Context) (<-chan LocalChange, error)
 }
 
+// Uninstaller is implemented by a Volume backend that reserves OS state
+// beyond an ordinary directory -- a registered Cloud Filter sync root, for
+// instance -- which Stop deliberately leaves in place (see Volume.Stop's own
+// contract) so that pausing sync or signing out does not revert every
+// hydrated placeholder to a plain file and delete every one that never was.
+//
+// Uninstall is the explicit, destructive counterpart: the caller uses it only
+// when the user has said "stop managing this folder" for good, not merely
+// "stop syncing it for now." A backend with nothing to release -- diskfs, or
+// a future FUSE backend with no OS-level registration at all -- simply does
+// not implement this interface, the same way a non-editable backend does not
+// implement LocalTree.
+type Uninstaller interface {
+	// Uninstall releases whatever Start/CreatePlaceholder reserved with the
+	// OS, permanently. Must be safe to call after Stop has already run.
+	Uninstall(ctx context.Context) error
+}
+
 // LocalTree is a Volume whose items are ordinary files the user can edit, and
 // which reports those edits by comparing the tree against what it last wrote
 // rather than by receiving events from the OS.

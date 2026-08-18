@@ -3,11 +3,13 @@ package main
 import (
 	"context"
 	"errors"
+	"fmt"
 	"path/filepath"
 	"sync"
 	"time"
 
 	"github.com/greenlogles/dormer/clients/core"
+	"github.com/greenlogles/dormer/clients/vfs"
 	"github.com/greenlogles/dormer/clients/vfs/diskfs"
 )
 
@@ -25,6 +27,11 @@ type runner struct {
 	mountID string
 	cancel  context.CancelFunc
 	done    chan struct{}
+
+	// volume is kept so RemoveMount can release whatever OS state a virtual
+	// mount reserved (see (*daemon).RemoveMount) once this runner has fully
+	// stopped. nil for a runner that never got as far as building one.
+	volume vfs.Volume
 
 	mu     sync.Mutex
 	state  string // starting, syncing, idle, error, unavailable
@@ -136,27 +143,38 @@ func (d *daemon) startRunner(ctx context.Context, m core.Mount, client *core.Cli
 		state:   "starting",
 	}
 
-	// Online-only needs a placeholder filesystem -- CfAPI, File Provider, FUSE
-	// -- and none of those is built. Saying so plainly is the whole of the fix
-	// available today; pretending by falling back to a full download would give
-	// the user the one thing they chose this mode to avoid, which is a copy of
-	// a library too large for the disk.
-	if m.Mode != core.ModeSync {
-		r.set("unavailable",
-			"Online-only folders need the virtual drive, which is not built yet. "+
-				"Remove this folder and add it again as Always available.")
+	// Which backend materializes the mount is the one thing that differs by
+	// mode: ModeSync is a real directory (diskfs, every platform); ModeVirtual
+	// is a placeholder filesystem, which newVirtualVolume resolves per GOOS --
+	// see virtual_windows.go and virtual_other.go. Falling back to a full
+	// download when the virtual backend is unavailable would give the user the
+	// one thing they chose this mode to avoid: a copy of a library too large
+	// for the disk. So an unsupported platform is reported, not silently
+	// downgraded.
+	var volume vfs.Volume
+	var err error
+	switch m.Mode {
+	case core.ModeSync:
+		volume, err = diskfs.New(m.LocalPath, d.statePath(m.ID), core.NewFetcher(client, m), d.log)
+	case core.ModeVirtual:
+		volume, err = newVirtualVolume(m, core.NewFetcher(client, m), d.log)
+	default:
+		err = fmt.Errorf("unknown mount mode %q", m.Mode)
+	}
+	switch {
+	case errors.Is(err, vfs.ErrUnsupported):
+		r.set("unavailable", err.Error())
 		close(r.done)
 		cancel()
 		return r
-	}
-
-	volume, err := diskfs.New(m.LocalPath, d.statePath(m.ID), core.NewFetcher(client, m), d.log)
-	if err != nil {
+	case err != nil:
 		r.set("error", err.Error())
 		close(r.done)
 		cancel()
 		return r
 	}
+	r.volume = volume
+
 	engine, err := core.NewEngine(client, m, volume, d, d.log)
 	if err != nil {
 		r.set("error", err.Error())

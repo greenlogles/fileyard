@@ -15,6 +15,7 @@ import (
 
 	"github.com/greenlogles/dormer/clients/core"
 	"github.com/greenlogles/dormer/clients/ui"
+	"github.com/greenlogles/dormer/clients/vfs"
 )
 
 // daemon holds the client's state and implements ui.State, which is the whole
@@ -549,10 +550,36 @@ func (d *daemon) RemoveMount(ctx context.Context, id string) error {
 		if m.ID == id {
 			d.cfg.Mounts = append(d.cfg.Mounts[:i], d.cfg.Mounts[i+1:]...)
 			err := d.save()
+
+			// Captured before reconcile, which deletes it from d.runners as
+			// part of stopping it -- this is the only reference left
+			// afterwards.
+			d.runMu.Lock()
+			r := d.runners[id]
+			d.runMu.Unlock()
+
 			d.mu.Unlock()
 			// Stops the engine for it. The files stay: removing a folder means
 			// stop managing this, and the UI says so before asking.
 			d.reconcile(d.lifetime())
+
+			// A virtual mount reserves OS state beyond an ordinary directory --
+			// a registered Cloud Filter sync root -- that Stop deliberately
+			// leaves behind so that pausing sync or signing out does not
+			// revert every un-hydrated placeholder (see vfs.Uninstaller's own
+			// comment). Removing the mount is the one action that does mean
+			// "release it," and reconcile above has already waited for this
+			// runner's Stop to finish, so it is safe to call now. A mode with
+			// nothing to release (diskfs) simply does not implement this.
+			if r != nil {
+				if u, ok := r.volume.(vfs.Uninstaller); ok {
+					if err := u.Uninstall(context.Background()); err != nil {
+						d.log.Warn("could not release the virtual drive registration",
+							"mount", id, "path", m.LocalPath, "error", err)
+					}
+				}
+			}
+
 			d.mu.Lock()
 			return err
 		}
