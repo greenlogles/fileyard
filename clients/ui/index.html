@@ -165,7 +165,7 @@
           <label for="mode">How to store it</label>
           <select id="mode">
             <option value="sync">Always available &mdash; keep real files on this disk</option>
-            <option value="virtual" disabled>Online only &mdash; not built yet</option>
+            <option value="virtual">Online only &mdash; Windows only, still being verified</option>
           </select>
         </div>
       </div>
@@ -613,7 +613,9 @@ $("add-btn").onclick = async () => {
 
 $("mode").onchange = () => {
   $("mode-hint").textContent = $("mode").value === "virtual"
-    ? "Every file is listed but nothing is downloaded until you open it. Not built yet."
+    ? "Every file is listed but nothing is downloaded until you open it. Windows only "
+      + "for now (macOS and Linux report this folder as unavailable); still being "
+      + "verified, so keep a real backup of anything important while you try it."
     : "Real files on this disk, kept in step both ways. Changes here are uploaded, "
       + "changes on the server are downloaded, and a file changed in both places is "
       + "kept twice rather than one copy overwriting the other.";
