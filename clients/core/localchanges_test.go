@@ -1,0 +1,184 @@
+package core
+
+import (
+	"context"
+	"io"
+	"log/slog"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/greenlogles/dormer/clients/vfs"
+)
+
+// drainLocalChanges is the LocalChanges-channel counterpart to pushOnce's
+// ScanLocal loop (push_test.go). These exercise it against a minimal
+// placeholder-style backend that implements vfs.LocalEditApplier but
+// deliberately not vfs.LocalTree, since the two discovery mechanisms are
+// meant to be mutually exclusive on any real backend.
+
+type channelVolume struct {
+	fakeVolume
+
+	mu     sync.Mutex
+	files  map[string]string
+	marked map[string]vfs.Item
+	forgot []string
+
+	changes chan vfs.LocalChange
+}
+
+func newChannelVolume() *channelVolume {
+	return &channelVolume{
+		files:   map[string]string{},
+		marked:  map[string]vfs.Item{},
+		changes: make(chan vfs.LocalChange, 16),
+	}
+}
+
+func (c *channelVolume) LocalChanges(context.Context) (<-chan vfs.LocalChange, error) {
+	return c.changes, nil
+}
+
+func (c *channelVolume) OpenLocal(_ context.Context, p string) (io.ReadCloser, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	body, ok := c.files[p]
+	if !ok {
+		return nil, vfs.ErrNotFound
+	}
+	return io.NopCloser(strings.NewReader(body)), nil
+}
+
+func (c *channelVolume) MarkSynced(_ context.Context, item vfs.Item) error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.marked[item.Path] = item
+	return nil
+}
+
+func (c *channelVolume) Forget(_ context.Context, p string) error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.forgot = append(c.forgot, p)
+	return nil
+}
+
+func (c *channelVolume) Overwrite(ctx context.Context, item vfs.Item) error {
+	return c.fakeVolume.UpdatePlaceholder(ctx, item)
+}
+
+func (c *channelVolume) markedItem(p string) (vfs.Item, bool) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	i, ok := c.marked[p]
+	return i, ok
+}
+
+var _ vfs.LocalEditApplier = (*channelVolume)(nil)
+
+func pushEngineVolume(t *testing.T, s *spaceServer, vol vfs.Volume, m Mount) *Engine {
+	t.Helper()
+	if s.files == nil {
+		s.files = map[string]string{}
+	}
+	if s.dirs == nil {
+		s.dirs = map[string]bool{}
+	}
+	if m.ID == "" {
+		m.ID = "m1"
+	}
+	if m.SpaceID == "" {
+		m.SpaceID = "sp1"
+	}
+	if m.LocalPath == "" {
+		m.LocalPath = "/tmp/mount"
+	}
+	if m.Mode == "" {
+		m.Mode = ModeSync
+	}
+	m.Synced = true
+	e, err := NewEngine(s.start(t), m, vol, &memStore{}, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return e
+}
+
+func TestDrainLocalChangesUploadsAnEditReportedByTheBackend(t *testing.T) {
+	s := &spaceServer{}
+	vol := newChannelVolume()
+	vol.files["notes.txt"] = "mine"
+	vol.changes <- vfs.LocalChange{Kind: vfs.LocalCreate, Path: "notes.txt"}
+
+	e := pushEngineVolume(t, s, vol, Mount{})
+	if err := e.drainLocalChanges(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+
+	if got := s.files["notes.txt"]; got != "mine" {
+		t.Errorf("the server holds %q, want %q", got, "mine")
+	}
+	if _, ok := vol.markedItem("notes.txt"); !ok {
+		t.Fatal("the upload was not recorded; the next drain would upload it again")
+	}
+}
+
+// The channel is documented as blocking until there is something to report --
+// right for the backend producing it, wrong for this loop to wait on. With
+// nothing queued, drainLocalChanges must return promptly rather than hang
+// waiting for a next event.
+func TestDrainLocalChangesDoesNotBlockWhenNothingIsQueued(t *testing.T) {
+	s := &spaceServer{}
+	vol := newChannelVolume()
+	e := pushEngineVolume(t, s, vol, Mount{})
+
+	done := make(chan struct{})
+	go func() {
+		e.drainLocalChanges(context.Background())
+		close(done)
+	}()
+	select {
+	case <-done:
+	case <-time.After(2 * time.Second):
+		t.Fatal("drainLocalChanges blocked with nothing queued")
+	}
+}
+
+// A backend that never subscribes must not be asked again every cycle -- the
+// second call must not re-invoke LocalChanges (which, for a real cfapi.Volume,
+// registers OS callbacks and is not meant to be called repeatedly).
+func TestDrainLocalChangesSubscribesOnlyOnce(t *testing.T) {
+	s := &spaceServer{}
+	vol := newChannelVolume()
+	e := pushEngineVolume(t, s, vol, Mount{})
+
+	if err := e.drainLocalChanges(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if !e.localChangesInit {
+		t.Fatal("localChangesInit was not set after the first drain")
+	}
+	// A second drain with a fresh, unrelated channel value proves the engine
+	// kept the one it already had rather than subscribing again.
+	vol.changes = make(chan vfs.LocalChange, 1)
+	vol.changes <- vfs.LocalChange{Kind: vfs.LocalCreate, Path: "second.txt"}
+	if err := e.drainLocalChanges(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := s.files["second.txt"]; ok {
+		t.Error("the engine subscribed a second time and drained a channel it should have ignored")
+	}
+}
+
+// A backend with no OpenLocal/MarkSynced/Forget/Overwrite -- a bare
+// vfs.Volume, not a LocalEditApplier -- has nothing drainLocalChanges can act
+// on, and must be skipped rather than panicking on a failed type assertion.
+func TestDrainLocalChangesSkipsAVolumeWithoutOne(t *testing.T) {
+	s := &spaceServer{}
+	e := pushEngineVolume(t, s, &fakeVolume{}, Mount{})
+	if err := e.drainLocalChanges(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+}

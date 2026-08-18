@@ -194,10 +194,20 @@ type LocalTree interface {
 	// user deleted everything", and the engine would faithfully carry that up
 	// to the server.
 	ScanLocal(ctx context.Context) ([]LocalChange, error)
+	LocalEditApplier
+}
+
+// LocalEditApplier is the half of LocalTree that acts on an edit once one is
+// known about, independent of how it was discovered. A scanning backend
+// discovers edits itself (ScanLocal) and so implements the whole of
+// LocalTree; a placeholder backend is told about them by the OS instead (see
+// Volume.LocalChanges) and implements only this -- the engine drives both the
+// same way once it has a LocalChange in hand, via this interface.
+type LocalEditApplier interface {
 	// OpenLocal reads the bytes of a local file, for upload.
 	OpenLocal(ctx context.Context, path string) (io.ReadCloser, error)
 	// MarkSynced records that the local file now matches the server entry
-	// described by item, so the next scan does not report it again. Called
+	// described by item, so it is not reported as a local edit again. Called
 	// after a successful upload, and after settling a file that turned out to
 	// be identical on both sides.
 	MarkSynced(ctx context.Context, item Item) error

@@ -82,9 +82,14 @@ func (e *Engine) pushOnce(ctx context.Context) error {
 // push is one upload cycle. It caches directory listings, because resolving
 // whether the server already holds a newly-seen local file is a per-directory
 // question and a first run asks it for every file in the tree.
+//
+// tree is only the "act on it" half (vfs.LocalEditApplier): push.apply itself
+// never scans, so it works identically whether the changes it is given came
+// from ScanLocal (a LocalTree) or from Volume.LocalChanges (a placeholder
+// backend) -- see drainLocalChanges in engine.go for the second case.
 type push struct {
 	engine   *Engine
-	tree     vfs.LocalTree
+	tree     vfs.LocalEditApplier
 	listings map[string]map[string]Entry
 }
 
@@ -274,7 +279,7 @@ func (p *push) hashLocal(ctx context.Context, local string) (string, error) {
 	return hashLocal(ctx, p.tree, local)
 }
 
-func hashLocal(ctx context.Context, tree vfs.LocalTree, local string) (string, error) {
+func hashLocal(ctx context.Context, tree vfs.LocalEditApplier, local string) (string, error) {
 	rc, err := tree.OpenLocal(ctx, local)
 	if err != nil {
 		return "", fmt.Errorf("read the local file: %w", err)
@@ -301,10 +306,10 @@ func hashLocal(ctx context.Context, tree vfs.LocalTree, local string) (string, e
 // forking them would leave the user with duplicates of files they never
 // touched twice.
 func (e *Engine) resolveLocalEdit(ctx context.Context, item vfs.Item) error {
-	tree, ok := e.volume.(vfs.LocalTree)
+	tree, ok := e.volume.(vfs.LocalEditApplier)
 	if !ok {
-		// A placeholder backend has its own answer for this and does not report
-		// the refusal in the first place.
+		// A backend with neither a scan nor a LocalChanges subscription has no
+		// way to act on this at all.
 		return fmt.Errorf("%w: %s", vfs.ErrLocallyModified, item.Path)
 	}
 	remote := e.mount.Remote(item.Path)

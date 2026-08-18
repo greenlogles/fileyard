@@ -47,6 +47,18 @@ type Engine struct {
 
 	mount Mount
 
+	// localChanges is the subscription obtained from volume.LocalChanges, for
+	// a placeholder backend. Held across cycles rather than re-requested every
+	// time: LocalChanges is a one-time subscribe, not a poll (see its own doc
+	// comment), and a backend registering OS callbacks again on every cycle
+	// would be wrong even where it happened not to fail outright.
+	//
+	// localChangesInit distinguishes "not subscribed yet" from "subscribed,
+	// but the backend has nothing to report" (a nil channel is a valid state
+	// for the latter -- vfs.ErrUnsupported means never try again).
+	localChanges     <-chan vfs.LocalChange
+	localChangesInit bool
+
 	// PollInterval is how long to wait after an empty poll. Only used when the
 	// server has nothing new; a feed reporting More is read again immediately.
 	PollInterval time.Duration
@@ -146,7 +158,70 @@ func (e *Engine) syncOnce(ctx context.Context) error {
 	// Nothing runs concurrently with this -- a scan that overlapped the pull
 	// would see files the pull was in the middle of writing and offer them back
 	// to the server as the user's own edits.
-	return e.pushOnce(ctx)
+	if err := e.pushOnce(ctx); err != nil {
+		return err
+	}
+
+	// A placeholder backend's edits arrive on a channel instead of a scan (see
+	// drainLocalChanges), but the same "nothing concurrent with the pull"
+	// discipline applies: this runs in the same sequential phase as pushOnce,
+	// never overlapping the pull direction above.
+	return e.drainLocalChanges(ctx)
+}
+
+// drainLocalChanges carries edits a placeholder backend's OS callbacks
+// reported -- Explorer renames, saves, deletes -- to the server. It is the
+// LocalChanges-channel counterpart to pushOnce's ScanLocal loop: same
+// destination (push.apply), different discovery mechanism.
+//
+// The drain is non-blocking: LocalChanges documents its channel as something
+// that "blocks until there is something to report," which is right for the
+// backend producing it but wrong for this loop to wait on, since syncOnce
+// must still return promptly when there is nothing new so the poll cadence
+// (and the pull direction on the next cycle) is not held hostage by a quiet
+// mount. Whatever is queued is drained now; anything that arrives after is
+// picked up on the next cycle.
+func (e *Engine) drainLocalChanges(ctx context.Context) error {
+	applier, ok := e.volume.(vfs.LocalEditApplier)
+	if !ok {
+		return nil
+	}
+	if !e.localChangesInit {
+		e.localChangesInit = true
+		ch, err := e.volume.LocalChanges(ctx)
+		switch {
+		case errors.Is(err, vfs.ErrUnsupported):
+			return nil
+		case err != nil:
+			return fmt.Errorf("subscribe to local changes: %w", err)
+		}
+		e.localChanges = ch
+	}
+	if e.localChanges == nil {
+		return nil
+	}
+
+	p := &push{engine: e, tree: applier, listings: map[string]map[string]Entry{}}
+	var failed []error
+	for {
+		select {
+		case c, open := <-e.localChanges:
+			if !open {
+				e.localChanges = nil
+				return errors.Join(failed...)
+			}
+			if err := p.apply(ctx, c); err != nil {
+				if IsUnauthorized(err) {
+					// Not a per-file problem; the rest of the batch would fail
+					// identically.
+					return err
+				}
+				failed = append(failed, fmt.Errorf("%s %q: %w", changeName(c.Kind), c.Path, err))
+			}
+		default:
+			return errors.Join(failed...)
+		}
+	}
 }
 
 // pollOnce reads one page of the journal and applies it. It reports whether
