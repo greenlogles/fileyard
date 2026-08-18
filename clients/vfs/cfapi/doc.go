@@ -2,9 +2,10 @@
 // Cloud Filter API -- the same documented mechanism behind OneDrive's Files
 // On-Demand.
 //
-// The Volume interface is not implemented yet. This file records the design
-// so the shape is decided before the platform detail arrives, and so the
-// reasons behind it are not rediscovered later.
+// The Volume interface is implemented (see cfapi.go) but not yet run on real
+// Windows -- see "The Volume implementation exists" below. This file records
+// the design so the shape was decided before the platform detail arrived,
+// and so the reasons behind it are not rediscovered later.
 //
 // # What exists so far
 //
@@ -49,13 +50,16 @@
 // bad state. Assume this is the hard part and verify it early rather than
 // building everything else first.
 //
-// # Structure once implemented
+// # Structure
 //
-//	cfapi.go        Backend: Start registers and connects the sync root
-//	syscall.go      the DLL bindings, isolated so they can be reviewed alone
-//	placeholder.go  CreatePlaceholder / Update / Rename / Remove
-//	callback.go     the OS asking for data, routed to vfs.Fetcher
-//	pin.go          pin state, mapped to the OS's own pin attributes
+//	types.go            struct layouts, GOOS-independent, its own tests
+//	syscall_windows.go  the DLL bindings, isolated so they can be reviewed alone
+//	path.go             path safety and NormalizedPath translation, GOOS-independent
+//	cfapi.go            Volume: Start/Stop, CreatePlaceholder/Rename/Remove, FETCH_DATA
+//
+// No placeholder.go, callback.go, or pin.go as originally sketched: the
+// Volume surface turned out small enough to fit in cfapi.go directly once
+// written, and pin state is not implemented yet (see cfapi.go's SetPin).
 //
 // The signal that this is achievable: two Rust wrappers exist
 // (ho-229/cloud-filter-rs, ok-nick/wincs) and both use plain FFI rather than
@@ -119,15 +123,47 @@
 // and completing a request via CfExecute from inside a callback -- is now
 // confirmed working, with no cgo, from a plain unpackaged binary.
 //
-// # What is not yet built
+// # The Volume implementation exists, with real gaps left open on purpose
 //
-// This is still only the four primitives (Register/Connect/CreatePlaceholder
-// /TransferData) exercised by a throwaway probe, not the Volume interface
-// (see vfs.go in the parent package). What remains is ordinary engineering,
-// not unresolved risk: routing FETCH_DATA to vfs.Fetcher with real byte
-// ranges (CF_CALLBACK_PARAMETERS.FetchData carries the requested
-// offset/length, not read in full yet -- this probe always transfers the
-// whole file starting at 0), implementing FETCH_PLACEHOLDERS for directory
-// listing, Update/Rename/Remove, and pin-state mapping, per the file layout
-// sketched at the top of this file.
+// cfapi.go implements vfs.Volume: Start/Stop, CreatePlaceholder/
+// UpdatePlaceholder (the same code path -- see its own comment for why),
+// RenamePlaceholder/RemovePlaceholder (plain os.Rename/os.RemoveAll -- a
+// placeholder is a real NTFS entry, there is no CfRenamePlaceholder), and a
+// FETCH_DATA handler that routes the platform's real requested byte range
+// (not the whole file) to vfs.Fetcher and answers with CfExecute.
+//
+// It has never run -- unlike everything described above, none of cfapi.go
+// has been exercised on a real Windows machine yet. The path-handling logic
+// it depends on (cleanRelPath, relFromVolumePath, descend, all in path.go)
+// is GOOS-independent by construction and has its own test suite that
+// already caught two real bugs before Windows was ever involved -- see
+// path_test.go -- but the syscall-facing half (Start/Connect wiring,
+// CreatePlaceholder's flag choices, the FETCH_DATA handler's use of
+// FailTransfer) is unverified in exactly the way everything above this
+// section was, before its own probe ran.
+//
+// Three things are deliberately not implemented, and Capabilities() reports
+// them as such rather than silently no-op-ing:
+//
+//   - UpdatePlaceholder never discards already-hydrated content when the
+//     etag changes, because doing that safely needs CfUpdatePlaceholder
+//     against an exclusively-held file handle -- a real risk surface
+//     (oplocks, handle lifetime) this pass does not take on.
+//   - Dehydrate is unimplemented for the same reason.
+//   - SetPin is unimplemented; the Cloud Filter pin attributes have not
+//     been explored.
+//   - LocalChanges is unimplemented: detecting an edit made directly
+//     through Explorer needs NOTIFY_FILE_CLOSE_COMPLETION or a USN journal
+//     scan, and this package currently reads placeholders but cannot carry
+//     local writes back to the server.
+//
+// FETCH_PLACEHOLDERS is also not handled, but this is not the same kind of
+// gap: every directory placeholder this package creates carries
+// CF_PLACEHOLDER_CREATE_FLAG_DISABLE_ON_DEMAND_POPULATION, which tells the
+// platform never to ask for one, on the assumption (documented where the
+// flag is set, in types.go) that the engine always creates children
+// proactively rather than this backend answering a lazy listing. If that
+// assumption is ever wrong, the failure mode is a 60-second hang rather
+// than a clean error, which is the one place in this package where an
+// untested assumption was accepted instead of built around.
 package cfapi

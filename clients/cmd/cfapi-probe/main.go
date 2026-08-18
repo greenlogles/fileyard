@@ -113,7 +113,9 @@ func run() error {
 	placeholderSize := int64(len(placeholderContent))
 
 	fmt.Println("calling CfCreatePlaceholders...")
-	if err := cfapi.CreatePlaceholder(dir, placeholderName, placeholderSize, []byte("dormer-probe-identity")); err != nil {
+	if err := cfapi.CreatePlaceholder(dir, placeholderName, cfapi.PlaceholderOptions{
+		Size: placeholderSize,
+	}); err != nil {
 		return fmt.Errorf("create placeholder FAILED: %w", err)
 	}
 	fmt.Println("create placeholder SUCCEEDED")

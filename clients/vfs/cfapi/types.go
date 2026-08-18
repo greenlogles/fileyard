@@ -150,7 +150,28 @@ const (
 	transferDataFlagNone uint32 = 0
 	// statusSuccess is NTSTATUS STATUS_SUCCESS (0).
 	statusSuccess int32 = 0
+	// statusTransferFailed is a generic non-zero, non-STATUS_CLOUD_FILE_*
+	// failure status. CfExecute's documentation states any such value is
+	// converted to STATUS_CLOUD_FILE_UNSUCCESSFUL by the platform, so an
+	// exact STATUS_CLOUD_FILE_* code is not needed just to report failure.
+	statusTransferFailed int32 = -1
 )
+
+// callbackParametersFetchData mirrors the FetchData arm of the
+// CF_CALLBACK_PARAMETERS union (56 bytes on amd64). Read-only in this
+// package -- the platform fills this in before invoking FETCH_DATA, it is
+// never constructed here the way operationParametersTransferData is.
+type callbackParametersFetchData struct {
+	ParamSize             uint32
+	Flags                 uint32
+	RequiredFileOffset    int64
+	RequiredLength        int64
+	OptionalFileOffset    int64
+	OptionalLength        int64
+	LastDehydrationTime   int64
+	LastDehydrationReason uint32
+	_                     uint32
+}
 
 // operationParametersTransferData mirrors the TransferData arm of the
 // CF_OPERATION_PARAMETERS union (40 bytes on amd64). Per CfExecute's
@@ -216,6 +237,22 @@ type fsMetadata struct {
 const (
 	// placeholderCreateFlagNone is CF_PLACEHOLDER_CREATE_FLAG_NONE (0).
 	placeholderCreateFlagNone uint32 = 0
+	// placeholderCreateFlagDisableOnDemandPopulation is
+	// CF_PLACEHOLDER_CREATE_FLAG_DISABLE_ON_DEMAND_POPULATION (0x1). Set on
+	// every directory placeholder this package creates: FETCH_PLACEHOLDERS
+	// is not implemented (see cfapi.go), so a directory must never be left
+	// in the "partial, ask me later" state that flag's absence produces.
+	// This is sound only because the engine creates every child through
+	// CreatePlaceholder itself as the journal delivers it (doc.go); a
+	// backend that populated directories lazily could not make this
+	// simplification.
+	placeholderCreateFlagDisableOnDemandPopulation uint32 = 0x1
+	// placeholderCreateFlagSupersede is CF_PLACEHOLDER_CREATE_FLAG_SUPERSEDE
+	// (0x4): overwrite an existing placeholder's metadata instead of
+	// failing because one is already there. UpdatePlaceholder uses this
+	// rather than CfUpdatePlaceholder, which needs an open file handle this
+	// package does not otherwise have a reason to acquire.
+	placeholderCreateFlagSupersede uint32 = 0x4
 	// createFlagNone is CF_CREATE_FLAG_NONE (0): process every entry in the
 	// array even if one fails, per CfCreatePlaceholders' documented default.
 	createFlagNone uint32 = 0

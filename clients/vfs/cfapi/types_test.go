@@ -210,3 +210,28 @@ func TestOperationParametersTransferDataLayoutMatchesCfApiH(t *testing.T) {
 		t.Errorf("operationParametersTransferData size %d does not equal its own documented ParamSize %d", got, want)
 	}
 }
+
+func TestCallbackParametersFetchDataLayoutMatchesCfApiH(t *testing.T) {
+	var p callbackParametersFetchData
+	if got, want := unsafe.Sizeof(p), uintptr(56); got != want {
+		t.Fatalf("sizeof(callbackParametersFetchData) = %d, want %d", got, want)
+	}
+	checks := []struct {
+		name string
+		got  uintptr
+		want uintptr
+	}{
+		{"Flags", unsafe.Offsetof(p.Flags), 4},
+		{"RequiredFileOffset", unsafe.Offsetof(p.RequiredFileOffset), 8},
+		{"RequiredLength", unsafe.Offsetof(p.RequiredLength), 16},
+		{"OptionalFileOffset", unsafe.Offsetof(p.OptionalFileOffset), 24},
+		{"OptionalLength", unsafe.Offsetof(p.OptionalLength), 32},
+		{"LastDehydrationTime", unsafe.Offsetof(p.LastDehydrationTime), 40},
+		{"LastDehydrationReason", unsafe.Offsetof(p.LastDehydrationReason), 48},
+	}
+	for _, c := range checks {
+		if c.got != c.want {
+			t.Errorf("offsetof(callbackParametersFetchData.%s) = %d, want %d", c.name, c.got, c.want)
+		}
+	}
+}

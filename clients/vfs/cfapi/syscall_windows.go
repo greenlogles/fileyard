@@ -206,12 +206,60 @@ func (c *Connection) TransferData(info uintptr, buf []byte, offset int64) error 
 	return nil
 }
 
-// CreatePlaceholder creates one dehydrated placeholder file named name
-// inside baseDir (which must already be under a connected sync root), with
-// the given logical size and an opaque identity blob handed back to this
-// provider's callbacks. It does not write any file content -- that happens
-// later, in response to a FETCH_DATA callback.
-func CreatePlaceholder(baseDir, name string, size int64, identity []byte) error {
+// FailTransfer responds to a FETCH_DATA callback by reporting that this
+// provider could not supply the requested range, so the platform fails the
+// I/O that triggered it instead of leaving it pending until the 60-second
+// callback timeout. offset and length should be the range that failed --
+// CfExecute's documentation requires Length to be set to a valid value even
+// on failure, though Buffer is ignored.
+func (c *Connection) FailTransfer(info uintptr, offset, length int64) error {
+	view := (*callbackInfoView)(unsafe.Pointer(info)) //nolint:govet
+
+	opInfo := operationInfo{
+		StructSize:        uint32(unsafe.Sizeof(operationInfo{})),
+		Type:              operationTypeTransferData,
+		ConnectionKey:     c.key,
+		TransferKey:       view.TransferKey,
+		CorrelationVector: view.CorrelationVector,
+		RequestKey:        view.RequestKey,
+	}
+	params := operationParametersTransferData{
+		Flags:            transferDataFlagNone,
+		CompletionStatus: statusTransferFailed,
+		Offset:           offset,
+		Length:           length,
+	}
+	params.ParamSize = uint32(unsafe.Sizeof(params))
+
+	hr, _, _ := procCfExecute.Call(
+		uintptr(unsafe.Pointer(&opInfo)),
+		uintptr(unsafe.Pointer(&params)),
+	)
+	if hr != 0 {
+		return hresultError(hr)
+	}
+	return nil
+}
+
+// PlaceholderOptions describes the placeholder CreatePlaceholder creates.
+type PlaceholderOptions struct {
+	Size     int64
+	ModTime  time.Time
+	IsDir    bool
+	Identity []byte
+	// Supersede overwrites an existing placeholder's metadata via
+	// CF_PLACEHOLDER_CREATE_FLAG_SUPERSEDE, rather than failing because one
+	// is already there. Used for UpdatePlaceholder.
+	Supersede bool
+}
+
+// CreatePlaceholder creates one placeholder file or directory named name
+// inside baseDir (which must already be under a connected sync root). For a
+// file this does not write any content -- that happens later, in response
+// to a FETCH_DATA callback. A directory is created with
+// CF_PLACEHOLDER_CREATE_FLAG_DISABLE_ON_DEMAND_POPULATION always set; see
+// that flag's own comment in types.go for why that is sound here.
+func CreatePlaceholder(baseDir, name string, opts PlaceholderOptions) error {
 	baseDirPtr, err := windows.UTF16PtrFromString(baseDir)
 	if err != nil {
 		return fmt.Errorf("encode base directory: %w", err)
@@ -221,23 +269,38 @@ func CreatePlaceholder(baseDir, name string, size int64, identity []byte) error 
 		return fmt.Errorf("encode placeholder name: %w", err)
 	}
 
-	now := toFileTime(time.Now())
+	mtime := opts.ModTime
+	if mtime.IsZero() {
+		mtime = time.Now()
+	}
+	ft := toFileTime(mtime)
+
+	size := opts.Size
+	if opts.IsDir {
+		size = 0
+	}
 	entry := placeholderCreateInfo{
 		RelativeFileName: namePtr,
 		FsMetadata: fsMetadata{
 			BasicInfo: basicInfo{
-				CreationTime:   now,
-				LastAccessTime: now,
-				LastWriteTime:  now,
-				ChangeTime:     now,
+				CreationTime:   ft,
+				LastAccessTime: ft,
+				LastWriteTime:  ft,
+				ChangeTime:     ft,
 			},
 			FileSize: size,
 		},
 		Flags: placeholderCreateFlagNone,
 	}
-	if len(identity) > 0 {
-		entry.FileIdentity = uintptr(unsafe.Pointer(&identity[0]))
-		entry.FileIdentityLength = uint32(len(identity))
+	if opts.IsDir {
+		entry.Flags |= placeholderCreateFlagDisableOnDemandPopulation
+	}
+	if opts.Supersede {
+		entry.Flags |= placeholderCreateFlagSupersede
+	}
+	if len(opts.Identity) > 0 {
+		entry.FileIdentity = uintptr(unsafe.Pointer(&opts.Identity[0]))
+		entry.FileIdentityLength = uint32(len(opts.Identity))
 	}
 
 	var entriesProcessed uint32
@@ -275,4 +338,28 @@ func hresultError(hr uintptr) error {
 		return fmt.Errorf("HRESULT 0x%08X: %w", h, syscall.Errno(h&0xFFFF))
 	}
 	return fmt.Errorf("HRESULT 0x%08X", h)
+}
+
+// NormalizedPath decodes the absolute path Windows associates with the
+// callback that produced info -- the item's current path on disk, kept live
+// by NTFS itself rather than by anything this package tracks. That is a
+// deliberate choice over an identity blob: a blob this package set at
+// creation time goes stale the instant the file is renamed outside a call
+// this package makes, and nothing here would notice; NormalizedPath cannot
+// go stale, because the platform recomputes it on every callback.
+func NormalizedPath(info uintptr) string {
+	view := (*callbackInfoView)(unsafe.Pointer(info)) //nolint:govet
+	if view.NormalizedPath == nil {
+		return ""
+	}
+	return windows.UTF16PtrToString(view.NormalizedPath)
+}
+
+// FetchDataRange decodes the byte range a FETCH_DATA callback is asking for
+// from params, the callback's second argument. RequiredLength of -1
+// (documented as CF_EOF) means "to the end of the file" and is returned
+// unchanged; callers resolve that against the item's known size.
+func FetchDataRange(params uintptr) (offset, length int64) {
+	p := (*callbackParametersFetchData)(unsafe.Pointer(params)) //nolint:govet
+	return p.RequiredFileOffset, p.RequiredLength
 }
