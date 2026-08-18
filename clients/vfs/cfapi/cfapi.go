@@ -196,11 +196,19 @@ func (v *Volume) upsert(item vfs.Item) error {
 		return err
 	}
 
+	// CF_PLACEHOLDER_CREATE_FLAG_SUPERSEDE set unconditionally failed with
+	// ERROR_CLOUD_FILE_INVALID_REQUEST on the very first create of a path
+	// that had never existed -- confirmed on real Windows via
+	// cmd/cfapi-volume-probe. Whatever the flag actually requires, it is not
+	// "safe to pass even when there is nothing to supersede," so it is only
+	// set when something is already there to overwrite.
+	_, statErr := os.Stat(v.native(rel))
+	alreadyExists := statErr == nil
 	if err := CreatePlaceholder(v.native(parent), path.Base(rel), PlaceholderOptions{
 		Size:      item.Size,
 		ModTime:   item.ModTime,
 		IsDir:     item.IsDir,
-		Supersede: true,
+		Supersede: alreadyExists,
 	}); err != nil {
 		return fmt.Errorf("create placeholder %s: %w", rel, err)
 	}
