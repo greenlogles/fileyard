@@ -5,6 +5,7 @@ package cfapi
 import (
 	"fmt"
 	"syscall"
+	"time"
 	"unsafe"
 
 	"golang.org/x/sys/windows"
@@ -19,6 +20,9 @@ var (
 	modCldApi                = windows.NewLazySystemDLL("CldApi.dll")
 	procCfRegisterSyncRoot   = modCldApi.NewProc("CfRegisterSyncRoot")
 	procCfUnregisterSyncRoot = modCldApi.NewProc("CfUnregisterSyncRoot")
+	procCfConnectSyncRoot    = modCldApi.NewProc("CfConnectSyncRoot")
+	procCfDisconnectSyncRoot = modCldApi.NewProc("CfDisconnectSyncRoot")
+	procCfCreatePlaceholders = modCldApi.NewProc("CfCreatePlaceholders")
 )
 
 const registerFlagNone = 0
@@ -76,6 +80,138 @@ func UnregisterSyncRoot(path string) error {
 		return hresultError(hr)
 	}
 	return nil
+}
+
+const connectFlagNone = 0
+
+// Connection is an established CfConnectSyncRoot channel. The FetchData and
+// FetchPlaceholders funcs are invoked by the OS on arbitrary thread-pool
+// threads -- per doc.go, this is "the hard part": whether a Go func wrapped
+// by syscall.NewCallback survives being called this way, under a fixed
+// 60-second-per-request timeout, is unverified until cmd/cfapi-probe has run
+// on a real machine. Neither func has a return value; that mirrors CF_CALLBACK
+// itself (void, per cfapi.h), and syscall.NewCallback still requires a
+// uintptr return in Go -- the OS ignores it, matching the C signature.
+type Connection struct {
+	key               connectionKey
+	FetchData         func(info, params uintptr)
+	FetchPlaceholders func(info, params uintptr)
+}
+
+// ConnectSyncRoot opens a bi-directional channel to a registered sync root
+// and registers callbacks for CF_CALLBACK_TYPE_FETCH_DATA and
+// CF_CALLBACK_TYPE_FETCH_PLACEHOLDERS. Both are registered unconditionally:
+// the documentation is ambiguous about whether FETCH_PLACEHOLDERS must be in
+// the table at all under a non-ALWAYS_FULL population policy, or only when a
+// directory enumeration actually needs it, and a probe answering that
+// distinction was not worth the extra round trip when registering a no-op is
+// free.
+func ConnectSyncRoot(path string, c *Connection) error {
+	pathPtr, err := windows.UTF16PtrFromString(path)
+	if err != nil {
+		return fmt.Errorf("encode sync root path: %w", err)
+	}
+
+	fetchDataPtr := syscall.NewCallback(func(info, params uintptr) uintptr {
+		if c.FetchData != nil {
+			c.FetchData(info, params)
+		}
+		return 0
+	})
+	fetchPlaceholdersPtr := syscall.NewCallback(func(info, params uintptr) uintptr {
+		if c.FetchPlaceholders != nil {
+			c.FetchPlaceholders(info, params)
+		}
+		return 0
+	})
+
+	table := [3]callbackRegistration{
+		{Type: callbackTypeFetchData, Callback: fetchDataPtr},
+		{Type: callbackTypeFetchPlaceholders, Callback: fetchPlaceholdersPtr},
+		{Type: callbackTypeNone},
+	}
+
+	hr, _, _ := procCfConnectSyncRoot.Call(
+		uintptr(unsafe.Pointer(pathPtr)),
+		uintptr(unsafe.Pointer(&table[0])),
+		0,
+		uintptr(connectFlagNone),
+		uintptr(unsafe.Pointer(&c.key)),
+	)
+	if hr != 0 {
+		return hresultError(hr)
+	}
+	return nil
+}
+
+// DisconnectSyncRoot closes a channel opened by ConnectSyncRoot. Passed by
+// value, not by pointer -- CF_CONNECTION_KEY is exactly 8 bytes (see
+// types.go), so the Windows x64 ABI passes it in a register like any other
+// 8-byte scalar rather than by hidden reference.
+func DisconnectSyncRoot(c *Connection) error {
+	hr, _, _ := procCfDisconnectSyncRoot.Call(uintptr(c.key))
+	if hr != 0 {
+		return hresultError(hr)
+	}
+	return nil
+}
+
+// CreatePlaceholder creates one dehydrated placeholder file named name
+// inside baseDir (which must already be under a connected sync root), with
+// the given logical size and an opaque identity blob handed back to this
+// provider's callbacks. It does not write any file content -- that happens
+// later, in response to a FETCH_DATA callback.
+func CreatePlaceholder(baseDir, name string, size int64, identity []byte) error {
+	baseDirPtr, err := windows.UTF16PtrFromString(baseDir)
+	if err != nil {
+		return fmt.Errorf("encode base directory: %w", err)
+	}
+	namePtr, err := windows.UTF16PtrFromString(name)
+	if err != nil {
+		return fmt.Errorf("encode placeholder name: %w", err)
+	}
+
+	now := toFileTime(time.Now())
+	entry := placeholderCreateInfo{
+		RelativeFileName: namePtr,
+		FsMetadata: fsMetadata{
+			BasicInfo: basicInfo{
+				CreationTime:   now,
+				LastAccessTime: now,
+				LastWriteTime:  now,
+				ChangeTime:     now,
+			},
+			FileSize: size,
+		},
+		Flags: placeholderCreateFlagNone,
+	}
+	if len(identity) > 0 {
+		entry.FileIdentity = uintptr(unsafe.Pointer(&identity[0]))
+		entry.FileIdentityLength = uint32(len(identity))
+	}
+
+	var entriesProcessed uint32
+	hr, _, _ := procCfCreatePlaceholders.Call(
+		uintptr(unsafe.Pointer(baseDirPtr)),
+		uintptr(unsafe.Pointer(&entry)),
+		1,
+		uintptr(createFlagNone),
+		uintptr(unsafe.Pointer(&entriesProcessed)),
+	)
+	if hr != 0 {
+		return hresultError(hr)
+	}
+	if entry.Result != 0 {
+		return fmt.Errorf("create placeholder %q: %w", name, hresultError(uintptr(uint32(entry.Result))))
+	}
+	return nil
+}
+
+// toFileTime converts t to a Windows FILETIME value: 100-nanosecond
+// intervals since 1601-01-01, the epoch CF_FS_METADATA's timestamps use.
+func toFileTime(t time.Time) int64 {
+	const epochDelta = 11644473600 // seconds between 1601-01-01 and 1970-01-01
+	return (t.Unix()+epochDelta)*10000000 + int64(t.Nanosecond())/100
 }
 
 // hresultError decodes an HRESULT returned directly by a CldApi call (there

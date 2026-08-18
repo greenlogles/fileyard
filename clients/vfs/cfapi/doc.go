@@ -89,21 +89,25 @@
 // requirement. The threading means this package must be safe under concurrent
 // callbacks from the start rather than as a later fix.
 //
-// # The one unresolved question
+// # The packaging question is resolved
 //
-// Whether an unpackaged .exe can register a sync root. The documentation
-// contradicts itself: the conceptual overview states that sync engines "are
-// designed to use the Desktop Bridge as an implementation requirement", while
-// the CfRegisterSyncRoot reference page imposes no packaging precondition of
-// any kind and lists only a file-access requirement. Microsoft's own sample is
-// packaged, which is suggestive but not decisive. A question asking exactly
-// this on microsoft/WindowsAppSDK went unanswered.
+// An unpackaged .exe CAN register a sync root: cmd/cfapi-probe ran on a real
+// Windows 10/11 machine and both CfRegisterSyncRoot and CfUnregisterSyncRoot
+// succeeded, run as a plain `go run`, no installer or MSIX in the picture.
+// The Desktop Bridge language in the conceptual overview turned out to
+// describe Microsoft's own sample, not a platform requirement. This client
+// can ship as a plain installer.
 //
-// This decides whether the Windows client can ship as a plain installer or
-// needs an MSIX (or a sparse package for identity), so it must be settled by
-// experiment on a real Windows machine before any of this is written. It is the
-// single most consequential unknown in the whole client.
+// # The next unresolved question: the callback path
 //
-// Until it is, Capabilities() will be a statement of intent rather than fact,
-// and must say so.
+// The remaining risk, per the "no cgo, if it can be avoided" section above,
+// is whether CF_CALLBACK_REGISTRATION's function pointers can be produced by
+// syscall.NewCallback and actually invoked by the OS on a connected sync
+// root -- the callback registration limits and the 60-second-timeout,
+// arbitrary-thread-pool constraints apply here for the first time, and
+// nothing so far has exercised them. This must also be verified on a real
+// Windows machine before CreatePlaceholder/Update/Rename/Remove are written
+// on top of it, for the same reason the packaging question was: a wrong
+// assumption here is cheaper to find with one probe than with the whole
+// placeholder/hydration layer built on top of it.
 package cfapi

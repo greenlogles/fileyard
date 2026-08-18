@@ -75,3 +75,76 @@ type syncPolicies struct {
 	HardLink              uint32
 	PlaceholderManagement uint32
 }
+
+// connectionKey mirrors CF_CONNECTION_KEY, confirmed as `typedef LARGE_INTEGER
+// CF_CONNECTION_KEY` against a real (if imperfect -- see syscall_windows.go's
+// ConnectSyncRoot doc comment) mirror of cfapi.h. At exactly 8 bytes it is
+// eligible for register (not hidden-reference) passing under the Windows x64
+// ABI, which is what lets CfDisconnectSyncRoot take it by value.
+type connectionKey int64
+
+const (
+	// callbackTypeFetchData is CF_CALLBACK_TYPE_FETCH_DATA (0): the platform
+	// asking for a byte range of a dehydrated placeholder.
+	callbackTypeFetchData uint32 = 0
+	// callbackTypeFetchPlaceholders is CF_CALLBACK_TYPE_FETCH_PLACEHOLDERS
+	// (3): the platform asking for a directory's entries. Registered even
+	// though this probe never enumerates a directory, because the
+	// documentation is ambiguous about whether a non-ALWAYS_FULL population
+	// policy requires it to be present in the table at all, versus only when
+	// actually triggered.
+	callbackTypeFetchPlaceholders uint32 = 3
+	// callbackTypeNone is CF_CALLBACK_TYPE_NONE, the CF_CALLBACK_REGISTRATION
+	// array terminator. 0xffffffff per the Microsoft Learn enum page; the
+	// mingw-w64 stub cross-checked elsewhere in this package has this wrong
+	// as 0xFFFF, which is why it is not trusted for enum values.
+	callbackTypeNone uint32 = 0xffffffff
+)
+
+// callbackRegistration mirrors CF_CALLBACK_REGISTRATION (16 bytes on amd64:
+// Type is a 4-byte enum, padded to 8 to align the following function
+// pointer).
+type callbackRegistration struct {
+	Type     uint32
+	_        uint32
+	Callback uintptr
+}
+
+// basicInfo mirrors FILE_BASIC_INFO (winbase.h), embedded in CF_FS_METADATA.
+// 40 bytes on amd64: FileAttributes is padded to 8 so the struct's own size
+// satisfies the 8-byte alignment its LARGE_INTEGER members require.
+type basicInfo struct {
+	CreationTime   int64
+	LastAccessTime int64
+	LastWriteTime  int64
+	ChangeTime     int64
+	FileAttributes uint32
+	_              uint32
+}
+
+// fsMetadata mirrors CF_FS_METADATA (48 bytes on amd64).
+type fsMetadata struct {
+	BasicInfo basicInfo
+	FileSize  int64
+}
+
+const (
+	// placeholderCreateFlagNone is CF_PLACEHOLDER_CREATE_FLAG_NONE (0).
+	placeholderCreateFlagNone uint32 = 0
+	// createFlagNone is CF_CREATE_FLAG_NONE (0): process every entry in the
+	// array even if one fails, per CfCreatePlaceholders' documented default.
+	createFlagNone uint32 = 0
+)
+
+// placeholderCreateInfo mirrors CF_PLACEHOLDER_CREATE_INFO (88 bytes on
+// amd64: Result is padded to 8 to align the following int64 CreateUsn).
+type placeholderCreateInfo struct {
+	RelativeFileName   *uint16
+	FsMetadata         fsMetadata
+	FileIdentity       uintptr
+	FileIdentityLength uint32
+	Flags              uint32
+	Result             int32
+	_                  uint32
+	CreateUsn          int64
+}

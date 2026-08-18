@@ -58,3 +58,65 @@ func TestSyncPoliciesLayoutMatchesCfApiH(t *testing.T) {
 		}
 	}
 }
+
+func TestCallbackRegistrationLayoutMatchesCfApiH(t *testing.T) {
+	var r callbackRegistration
+	if got, want := unsafe.Sizeof(r), uintptr(16); got != want {
+		t.Fatalf("sizeof(callbackRegistration) = %d, want %d", got, want)
+	}
+	if got, want := unsafe.Offsetof(r.Callback), uintptr(8); got != want {
+		t.Errorf("offsetof(callbackRegistration.Callback) = %d, want %d", got, want)
+	}
+}
+
+func TestConnectionKeyIsRegisterSized(t *testing.T) {
+	var k connectionKey
+	if got, want := unsafe.Sizeof(k), uintptr(8); got != want {
+		t.Fatalf("sizeof(connectionKey) = %d, want %d -- a size other than 8 changes it from register to hidden-reference passing under the Windows x64 ABI", got, want)
+	}
+}
+
+func TestBasicInfoLayoutMatchesWinbaseH(t *testing.T) {
+	var b basicInfo
+	if got, want := unsafe.Sizeof(b), uintptr(40); got != want {
+		t.Fatalf("sizeof(basicInfo) = %d, want %d", got, want)
+	}
+	if got, want := unsafe.Offsetof(b.FileAttributes), uintptr(32); got != want {
+		t.Errorf("offsetof(basicInfo.FileAttributes) = %d, want %d", got, want)
+	}
+}
+
+func TestFsMetadataLayoutMatchesCfApiH(t *testing.T) {
+	var m fsMetadata
+	if got, want := unsafe.Sizeof(m), uintptr(48); got != want {
+		t.Fatalf("sizeof(fsMetadata) = %d, want %d", got, want)
+	}
+	if got, want := unsafe.Offsetof(m.FileSize), uintptr(40); got != want {
+		t.Errorf("offsetof(fsMetadata.FileSize) = %d, want %d", got, want)
+	}
+}
+
+func TestPlaceholderCreateInfoLayoutMatchesCfApiH(t *testing.T) {
+	var p placeholderCreateInfo
+	if got, want := unsafe.Sizeof(p), uintptr(88); got != want {
+		t.Fatalf("sizeof(placeholderCreateInfo) = %d, want %d", got, want)
+	}
+	checks := []struct {
+		name string
+		got  uintptr
+		want uintptr
+	}{
+		{"RelativeFileName", unsafe.Offsetof(p.RelativeFileName), 0},
+		{"FsMetadata", unsafe.Offsetof(p.FsMetadata), 8},
+		{"FileIdentity", unsafe.Offsetof(p.FileIdentity), 56},
+		{"FileIdentityLength", unsafe.Offsetof(p.FileIdentityLength), 64},
+		{"Flags", unsafe.Offsetof(p.Flags), 68},
+		{"Result", unsafe.Offsetof(p.Result), 72},
+		{"CreateUsn", unsafe.Offsetof(p.CreateUsn), 80},
+	}
+	for _, c := range checks {
+		if c.got != c.want {
+			t.Errorf("offsetof(placeholderCreateInfo.%s) = %d, want %d", c.name, c.got, c.want)
+		}
+	}
+}
