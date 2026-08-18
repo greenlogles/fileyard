@@ -98,16 +98,26 @@
 // describe Microsoft's own sample, not a platform requirement. This client
 // can ship as a plain installer.
 //
-// # The next unresolved question: the callback path
+// # The callback path is resolved too
 //
-// The remaining risk, per the "no cgo, if it can be avoided" section above,
-// is whether CF_CALLBACK_REGISTRATION's function pointers can be produced by
-// syscall.NewCallback and actually invoked by the OS on a connected sync
-// root -- the callback registration limits and the 60-second-timeout,
-// arbitrary-thread-pool constraints apply here for the first time, and
-// nothing so far has exercised them. This must also be verified on a real
-// Windows machine before CreatePlaceholder/Update/Rename/Remove are written
-// on top of it, for the same reason the packaging question was: a wrong
-// assumption here is cheaper to find with one probe than with the whole
-// placeholder/hydration layer built on top of it.
+// A Go closure wrapped by syscall.NewCallback, registered via
+// CF_CALLBACK_REGISTRATION and invoked by the OS as a real CF_CALLBACK,
+// works: cmd/cfapi-probe registered FETCH_DATA and FETCH_PLACEHOLDERS,
+// created a placeholder, and opened it -- the FETCH_DATA callback fired and
+// ran the Go code inside it. The read itself then failed with "The cloud
+// file provider is not running", which is CfExecute's absence, not a
+// callback problem: exactly the expected failure shape, confirming the
+// callback path is sound up to where CfExecute picks up.
+//
+// # The next unresolved question: CfExecute
+//
+// Nothing has exercised CfExecute yet -- the call a FETCH_DATA callback must
+// make to hand real bytes back to the platform via a
+// CF_OPERATION_TYPE_TRANSFER_DATA operation. This is a synchronous call made
+// from inside the callback itself, on the OS's own thread-pool thread, so it
+// inherits the same "verify before building on it" caution: whether the
+// CF_OPERATION_INFO/CF_OPERATION_PARAMETERS union is bound correctly, and
+// whether calling back into CldApi.dll from within a callback it just
+// invoked is safe from that thread, are both unverified until a probe
+// actually completes a read this way.
 package cfapi

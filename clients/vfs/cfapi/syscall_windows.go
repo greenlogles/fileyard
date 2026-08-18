@@ -23,6 +23,7 @@ var (
 	procCfConnectSyncRoot    = modCldApi.NewProc("CfConnectSyncRoot")
 	procCfDisconnectSyncRoot = modCldApi.NewProc("CfDisconnectSyncRoot")
 	procCfCreatePlaceholders = modCldApi.NewProc("CfCreatePlaceholders")
+	procCfExecute            = modCldApi.NewProc("CfExecute")
 )
 
 const registerFlagNone = 0
@@ -150,6 +151,55 @@ func ConnectSyncRoot(path string, c *Connection) error {
 // 8-byte scalar rather than by hidden reference.
 func DisconnectSyncRoot(c *Connection) error {
 	hr, _, _ := procCfDisconnectSyncRoot.Call(uintptr(c.key))
+	if hr != 0 {
+		return hresultError(hr)
+	}
+	return nil
+}
+
+// TransferData responds to a FETCH_DATA (or VALIDATE_DATA) callback by
+// delivering buf as the file's bytes at the given offset, via CfExecute with
+// CF_OPERATION_TYPE_TRANSFER_DATA. info must be the raw pointer the OS
+// passed as the first argument of the callback that triggered this request
+// -- TransferKey and RequestKey, which CfExecute requires, are read out of
+// it (see callbackInfoView in types.go) rather than tracked separately,
+// since the platform hands them out fresh with every callback.
+//
+// Per CfExecute's documentation, Offset and Length must be 4KB-aligned
+// unless the range ends at the file's logical size; callers transferring a
+// file smaller than 4KB in one call (as cmd/cfapi-probe does) satisfy that
+// by construction.
+func (c *Connection) TransferData(info uintptr, buf []byte, offset int64) error {
+	// go vet's unsafeptr check flags this uintptr->Pointer conversion --
+	// correctly, in general, since a uintptr does not keep its target alive
+	// for the GC. It does not apply here: info is an address the OS handed
+	// this process for the duration of the callback, not a uintptr obtained
+	// from (and needing to stay in sync with) a Go pointer.
+	view := (*callbackInfoView)(unsafe.Pointer(info)) //nolint:govet
+
+	opInfo := operationInfo{
+		StructSize:        uint32(unsafe.Sizeof(operationInfo{})),
+		Type:              operationTypeTransferData,
+		ConnectionKey:     c.key,
+		TransferKey:       view.TransferKey,
+		CorrelationVector: view.CorrelationVector,
+		RequestKey:        view.RequestKey,
+	}
+	params := operationParametersTransferData{
+		Flags:            transferDataFlagNone,
+		CompletionStatus: statusSuccess,
+		Offset:           offset,
+		Length:           int64(len(buf)),
+	}
+	params.ParamSize = uint32(unsafe.Sizeof(params))
+	if len(buf) > 0 {
+		params.Buffer = uintptr(unsafe.Pointer(&buf[0]))
+	}
+
+	hr, _, _ := procCfExecute.Call(
+		uintptr(unsafe.Pointer(&opInfo)),
+		uintptr(unsafe.Pointer(&params)),
+	)
 	if hr != 0 {
 		return hresultError(hr)
 	}

@@ -1,12 +1,13 @@
 //go:build windows
 
-// cfapi-probe is a throwaway experiment, not a shipped tool. Its first
-// version answered whether an unpackaged .exe can call CfRegisterSyncRoot at
-// all (yes, confirmed on real Windows -- see clients/vfs/cfapi/doc.go). This
-// version answers doc.go's next unresolved question: whether a Go function
-// wrapped by syscall.NewCallback can actually be invoked by the OS as a
-// CF_CALLBACK, on a real connected sync root, with a real placeholder to
-// fetch.
+// cfapi-probe is a throwaway experiment, not a shipped tool. Earlier
+// versions answered whether an unpackaged .exe can call CfRegisterSyncRoot
+// (yes) and whether a Go function wrapped by syscall.NewCallback can be
+// invoked by the OS as a real CF_CALLBACK (also yes -- both confirmed on
+// real Windows, see clients/vfs/cfapi/doc.go). This version closes the loop:
+// it responds to the FETCH_DATA callback with a real CfExecute
+// TRANSFER_DATA call and checks whether the read that triggered it actually
+// receives the bytes.
 //
 // Run on a real Windows 10 (1709+) or Windows 11 machine:
 //
@@ -15,11 +16,12 @@
 //
 // It registers a temp folder as a sync root, connects with FETCH_DATA and
 // FETCH_PLACEHOLDERS callbacks registered, creates one dehydrated placeholder
-// file, and opens+reads it -- which should cause Windows to invoke the
-// FETCH_DATA callback to satisfy the read. The probe does not implement
-// CfExecute to actually supply file data (that is the next increment), so
-// the read itself is expected to eventually fail or time out; what matters
-// is whether "callback invoked" prints before that happens.
+// file, opens+reads it in the background, and inside the resulting
+// FETCH_DATA callback calls CfExecute to deliver the file's five bytes. A
+// successful run prints "read SUCCEEDED" with the actual placeholder
+// content; anything else means one of TransferKey/RequestKey extraction,
+// the CF_OPERATION_INFO/CF_OPERATION_PARAMETERS layout, or calling CfExecute
+// from inside a callback thread is wrong.
 package main
 
 import (
@@ -65,13 +67,22 @@ func run() error {
 		os.RemoveAll(dir)
 	}()
 
+	const placeholderContent = "hello"
+
 	fetchDataCalled := make(chan struct{}, 1)
+	transferResult := make(chan error, 1)
 	fetchPlaceholdersCalled := make(chan struct{}, 1)
-	conn := &cfapi.Connection{
+	var conn *cfapi.Connection
+	conn = &cfapi.Connection{
 		FetchData: func(info, params uintptr) {
 			fmt.Printf("FETCH_DATA callback invoked (info=%#x params=%#x)\n", info, params)
 			select {
 			case fetchDataCalled <- struct{}{}:
+			default:
+			}
+			err := conn.TransferData(info, []byte(placeholderContent), 0)
+			select {
+			case transferResult <- err:
 			default:
 			}
 		},
@@ -99,7 +110,7 @@ func run() error {
 	}()
 
 	const placeholderName = "probe.txt"
-	const placeholderSize = 5 // len("hello"), never actually delivered by this probe
+	placeholderSize := int64(len(placeholderContent))
 
 	fmt.Println("calling CfCreatePlaceholders...")
 	if err := cfapi.CreatePlaceholder(dir, placeholderName, placeholderSize, []byte("dormer-probe-identity")); err != nil {
@@ -109,26 +120,47 @@ func run() error {
 
 	placeholderPath := filepath.Join(dir, placeholderName)
 	fmt.Println("opening and reading", placeholderPath, "to trigger FETCH_DATA...")
+	readResult := make(chan string, 1)
 	go func() {
 		f, err := os.Open(placeholderPath)
 		if err != nil {
-			fmt.Println("open (in background, after probe may have already exited) FAILED:", err)
+			readResult <- fmt.Sprintf("open FAILED: %v", err)
 			return
 		}
 		defer f.Close()
 		buf := make([]byte, placeholderSize)
 		if _, err := f.Read(buf); err != nil {
-			fmt.Println("read (in background) FAILED (expected -- CfExecute is not implemented yet):", err)
+			readResult <- fmt.Sprintf("read FAILED: %v", err)
 			return
 		}
-		fmt.Println("read SUCCEEDED (unexpected without CfExecute):", string(buf))
+		readResult <- fmt.Sprintf("read SUCCEEDED: %q", string(buf))
 	}()
 
 	select {
 	case <-fetchDataCalled:
-		fmt.Println("RESULT: FETCH_DATA callback fired -- syscall.NewCallback works for this")
+		fmt.Println("FETCH_DATA callback fired -- syscall.NewCallback works for this")
 	case <-time.After(15 * time.Second):
 		fmt.Println("RESULT: FETCH_DATA callback did NOT fire within 15s")
+		fmt.Println("done")
+		return nil
+	}
+
+	select {
+	case err := <-transferResult:
+		if err != nil {
+			fmt.Println("RESULT: CfExecute (TRANSFER_DATA) FAILED:", err)
+		} else {
+			fmt.Println("CfExecute (TRANSFER_DATA) SUCCEEDED")
+		}
+	case <-time.After(5 * time.Second):
+		fmt.Println("RESULT: CfExecute (TRANSFER_DATA) did not report a result within 5s")
+	}
+
+	select {
+	case r := <-readResult:
+		fmt.Println("RESULT: the actual read that FETCH_DATA was servicing:", r)
+	case <-time.After(5 * time.Second):
+		fmt.Println("RESULT: the read never completed within 5s of a successful transfer")
 	}
 
 	select {

@@ -120,3 +120,93 @@ func TestPlaceholderCreateInfoLayoutMatchesCfApiH(t *testing.T) {
 		}
 	}
 }
+
+func TestCallbackInfoViewLayoutMatchesCfApiHPrefix(t *testing.T) {
+	var v callbackInfoView
+	checks := []struct {
+		name string
+		got  uintptr
+		want uintptr
+	}{
+		{"ConnectionKey", unsafe.Offsetof(v.ConnectionKey), 8},
+		{"CallbackContext", unsafe.Offsetof(v.CallbackContext), 16},
+		{"VolumeGuidName", unsafe.Offsetof(v.VolumeGuidName), 24},
+		{"VolumeDosName", unsafe.Offsetof(v.VolumeDosName), 32},
+		{"VolumeSerialNumber", unsafe.Offsetof(v.VolumeSerialNumber), 40},
+		{"SyncRootFileId", unsafe.Offsetof(v.SyncRootFileId), 48},
+		{"SyncRootIdentity", unsafe.Offsetof(v.SyncRootIdentity), 56},
+		{"SyncRootIdentityLength", unsafe.Offsetof(v.SyncRootIdentityLength), 64},
+		{"FileId", unsafe.Offsetof(v.FileId), 72},
+		{"FileSize", unsafe.Offsetof(v.FileSize), 80},
+		{"FileIdentity", unsafe.Offsetof(v.FileIdentity), 88},
+		{"FileIdentityLength", unsafe.Offsetof(v.FileIdentityLength), 96},
+		{"NormalizedPath", unsafe.Offsetof(v.NormalizedPath), 104},
+		{"TransferKey", unsafe.Offsetof(v.TransferKey), 112},
+		{"PriorityHint", unsafe.Offsetof(v.PriorityHint), 120},
+		{"CorrelationVector", unsafe.Offsetof(v.CorrelationVector), 128},
+		{"ProcessInfo", unsafe.Offsetof(v.ProcessInfo), 136},
+		{"RequestKey", unsafe.Offsetof(v.RequestKey), 144},
+	}
+	for _, c := range checks {
+		if c.got != c.want {
+			t.Errorf("offsetof(callbackInfoView.%s) = %d, want %d", c.name, c.got, c.want)
+		}
+	}
+	if got, want := unsafe.Sizeof(v), uintptr(152); got != want {
+		t.Errorf("sizeof(callbackInfoView) = %d, want %d", got, want)
+	}
+}
+
+func TestOperationInfoLayoutMatchesCfApiH(t *testing.T) {
+	var o operationInfo
+	if got, want := unsafe.Sizeof(o), uintptr(48); got != want {
+		t.Fatalf("sizeof(operationInfo) = %d, want %d", got, want)
+	}
+	checks := []struct {
+		name string
+		got  uintptr
+		want uintptr
+	}{
+		{"Type", unsafe.Offsetof(o.Type), 4},
+		{"ConnectionKey", unsafe.Offsetof(o.ConnectionKey), 8},
+		{"TransferKey", unsafe.Offsetof(o.TransferKey), 16},
+		{"CorrelationVector", unsafe.Offsetof(o.CorrelationVector), 24},
+		{"SyncStatus", unsafe.Offsetof(o.SyncStatus), 32},
+		{"RequestKey", unsafe.Offsetof(o.RequestKey), 40},
+	}
+	for _, c := range checks {
+		if c.got != c.want {
+			t.Errorf("offsetof(operationInfo.%s) = %d, want %d", c.name, c.got, c.want)
+		}
+	}
+}
+
+func TestOperationParametersTransferDataLayoutMatchesCfApiH(t *testing.T) {
+	var p operationParametersTransferData
+	if got, want := unsafe.Sizeof(p), uintptr(40); got != want {
+		t.Fatalf("sizeof(operationParametersTransferData) = %d, want %d", got, want)
+	}
+	checks := []struct {
+		name string
+		got  uintptr
+		want uintptr
+	}{
+		{"Flags", unsafe.Offsetof(p.Flags), 8},
+		{"CompletionStatus", unsafe.Offsetof(p.CompletionStatus), 12},
+		{"Buffer", unsafe.Offsetof(p.Buffer), 16},
+		{"Offset", unsafe.Offsetof(p.Offset), 24},
+		{"Length", unsafe.Offsetof(p.Length), 32},
+	}
+	for _, c := range checks {
+		if c.got != c.want {
+			t.Errorf("offsetof(operationParametersTransferData.%s) = %d, want %d", c.name, c.got, c.want)
+		}
+	}
+	// CfExecute's documented contract: ParamSize = offsetof(the union arm
+	// used) + sizeof(that arm). Since this type IS that arm plus its own
+	// leading ParamSize field, that contract collapses to "ParamSize equals
+	// this type's own size" -- which is what CreateTransferData sets it to.
+	if got, want := unsafe.Sizeof(p), uintptr(40); got != want {
+		t.Errorf("operationParametersTransferData size %d does not equal its own documented ParamSize %d", got, want)
+	}
+}

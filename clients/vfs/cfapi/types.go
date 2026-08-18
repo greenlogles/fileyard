@@ -83,6 +83,91 @@ type syncPolicies struct {
 // ABI, which is what lets CfDisconnectSyncRoot take it by value.
 type connectionKey int64
 
+// transferKey and requestKey mirror CF_TRANSFER_KEY and CF_REQUEST_KEY.
+// Not independently confirmed the way connectionKey was -- no MS Learn page
+// gives their underlying definition -- but both follow the same "opaque key"
+// naming pattern as CF_CONNECTION_KEY, and the mingw-w64 stub (imperfect
+// elsewhere, but exact on every struct shape cross-checked so far) declares
+// both as LARGE_INTEGER too. Treated as 8 bytes on that basis.
+type transferKey int64
+type requestKey int64
+
+// callbackInfoView mirrors the CF_CALLBACK_INFO prefix through RequestKey --
+// deliberately not the whole struct. CF_CALLBACK_INFO carries fields this
+// package has no use for yet (VolumeGuidName, ProcessInfo, ...), and getting
+// one of their types wrong would silently misalign everything after it. This
+// view only needs to be exact through the fields FetchData actually reads
+// (TransferKey, CorrelationVector, RequestKey) to build a CF_OPERATION_INFO;
+// reading a correctly-offset prefix of a larger real struct is safe even
+// though this type's own declared size is smaller than the real one.
+type callbackInfoView struct {
+	StructSize             uint32
+	_                      uint32
+	ConnectionKey          connectionKey
+	CallbackContext        uintptr
+	VolumeGuidName         *uint16
+	VolumeDosName          *uint16
+	VolumeSerialNumber     uint32
+	_                      uint32
+	SyncRootFileId         int64
+	SyncRootIdentity       uintptr
+	SyncRootIdentityLength uint32
+	_                      uint32
+	FileId                 int64
+	FileSize               int64
+	FileIdentity           uintptr
+	FileIdentityLength     uint32
+	_                      uint32
+	NormalizedPath         *uint16
+	TransferKey            transferKey
+	PriorityHint           byte
+	_                      [7]byte
+	CorrelationVector      uintptr
+	ProcessInfo            uintptr
+	RequestKey             requestKey
+}
+
+// operationInfo mirrors CF_OPERATION_INFO (48 bytes on amd64, no padding).
+type operationInfo struct {
+	StructSize        uint32
+	Type              uint32
+	ConnectionKey     connectionKey
+	TransferKey       transferKey
+	CorrelationVector uintptr
+	SyncStatus        uintptr
+	RequestKey        requestKey
+}
+
+const (
+	// operationTypeTransferData is CF_OPERATION_TYPE_TRANSFER_DATA (0):
+	// first member of CF_OPERATION_TYPE in both the Microsoft Learn union
+	// documentation order and the cross-checked stub, so 0 by ordinary C
+	// enum numbering regardless of the two sources' disagreement over what
+	// comes after it.
+	operationTypeTransferData uint32 = 0
+	// transferDataFlagNone is CF_OPERATION_TRANSFER_DATA_FLAG_NONE (0), the
+	// only value CfExecute's documentation allows for this field.
+	transferDataFlagNone uint32 = 0
+	// statusSuccess is NTSTATUS STATUS_SUCCESS (0).
+	statusSuccess int32 = 0
+)
+
+// operationParametersTransferData mirrors the TransferData arm of the
+// CF_OPERATION_PARAMETERS union (40 bytes on amd64). Per CfExecute's
+// documentation, ParamSize must equal this arm's own offset within the union
+// (8, after ParamSize plus the padding to the union's 8-byte alignment) plus
+// its size -- which is exactly unsafe.Sizeof(operationParametersTransferData{}),
+// since that offset is baked into this type's own layout.
+type operationParametersTransferData struct {
+	ParamSize        uint32
+	_                uint32
+	Flags            uint32
+	CompletionStatus int32
+	Buffer           uintptr
+	Offset           int64
+	Length           int64
+}
+
 const (
 	// callbackTypeFetchData is CF_CALLBACK_TYPE_FETCH_DATA (0): the platform
 	// asking for a byte range of a dehydrated placeholder.
