@@ -35,6 +35,18 @@ const registerFlagNone = 0
 // at all -- so its first real invocation must be on an actual Windows
 // machine (see cmd/cfapi-probe) before anything is built on top of it.
 func RegisterSyncRoot(path, providerName, providerVersion string) error {
+	return RegisterSyncRootWithPolicy(path, providerName, providerVersion, hydrationFull, populationFull)
+}
+
+// RegisterSyncRootWithPolicy is RegisterSyncRoot with the hydration and
+// population primary policy values exposed, purely so cmd/cfapi-diag can
+// sweep candidate values empirically: Microsoft's own reference pages and a
+// third-party cfapi.h mirror disagree on CF_HYDRATION_POLICY_FULL's numeric
+// value (2 vs 3; see types.go), and no other lead has explained
+// CfCreatePlaceholders' ERROR_CLOUD_FILE_INVALID_REQUEST on this platform
+// version. Not exported for any other reason -- RegisterSyncRoot is the
+// real entry point.
+func RegisterSyncRootWithPolicy(path, providerName, providerVersion string, hydrationPrimary, populationPrimary uint16) error {
 	pathPtr, err := windows.UTF16PtrFromString(path)
 	if err != nil {
 		return fmt.Errorf("encode sync root path: %w", err)
@@ -55,8 +67,8 @@ func RegisterSyncRoot(path, providerName, providerVersion string) error {
 	}
 	pol := syncPolicies{
 		StructSize: uint32(unsafe.Sizeof(syncPolicies{})),
-		Hydration:  hydrationPolicy{Primary: hydrationFull},
-		Population: populationPolicy{Primary: populationFull},
+		Hydration:  hydrationPolicy{Primary: hydrationPrimary},
+		Population: populationPolicy{Primary: populationPrimary},
 	}
 
 	hr, _, _ := procCfRegisterSyncRoot.Call(
