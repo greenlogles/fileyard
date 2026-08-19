@@ -7,6 +7,10 @@ architecture — read it before making design decisions.
 "Dormer" is a working name and may change; keep the name in one place
 (`internal/config`) rather than hardcoding it across the tree.
 
+**Naming candidate:** **Filestead** — evokes a stable, dependable home for files.
+A preliminary search found no relevant software or storage product using the name;
+trademark, domain, package, and registry availability still need formal verification.
+
 ## Build and run
 
 ```bash
