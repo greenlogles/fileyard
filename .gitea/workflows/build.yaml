@@ -43,7 +43,11 @@ jobs:
       - uses: actions/setup-go@v5
         with:
           go-version: ${{ env.GO_VERSION }}
-          cache: true
+          # The Dockerized runners advertise their cache server on a container
+          # address that job networks cannot reach. Each restore and save then
+          # waits about 4.5 minutes to time out. The job image already contains
+          # Go 1.25, so leave cross-job caching off until that endpoint is fixed.
+          cache: false
 
       # internal/webui embeds this directory with `go:embed all:dist`, so it
       # must exist for the package to compile. The tests don't need the real UI.
@@ -78,7 +82,7 @@ jobs:
       - uses: actions/setup-go@v5
         with:
           go-version: ${{ env.GO_VERSION }}
-          cache: true
+          cache: false
 
       - name: Stub the embedded UI
         run: |
@@ -129,7 +133,7 @@ jobs:
       - uses: actions/setup-go@v5
         with:
           go-version: ${{ env.GO_VERSION }}
-          cache: true
+          cache: false
 
       - name: Stub the embedded UI
         run: |
@@ -222,7 +226,7 @@ jobs:
       - uses: actions/setup-go@v5
         with:
           go-version: ${{ env.GO_VERSION }}
-          cache: true
+          cache: false
 
       - uses: actions/setup-node@v4
         with:
@@ -273,7 +277,7 @@ jobs:
       - uses: actions/setup-go@v5
         with:
           go-version: ${{ env.GO_VERSION }}
-          cache: true
+          cache: false
 
       - name: Derive version
         id: version
