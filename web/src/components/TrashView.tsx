@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState } from "react";
 import { api, formatBytes, formatDate, type TrashItem } from "../api";
+import { Icon } from "./Icon";
 
 export function TrashView({ spaceId, onRestored }: { spaceId: string; onRestored: () => void }) {
   const [items, setItems] = useState<TrashItem[]>([]);
@@ -50,7 +51,7 @@ export function TrashView({ spaceId, onRestored }: { spaceId: string; onRestored
           <span className="spin" />
         ) : items.length === 0 ? (
           <div className="empty">
-            <div className="big">&#128465;</div>
+            <div className="big"><Icon name="trash" size={44} /></div>
             <p>The trash is empty.</p>
           </div>
         ) : (

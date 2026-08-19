@@ -8,8 +8,16 @@ import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.material3.MaterialTheme
+import androidx.compose.foundation.layout.padding
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.Backup
+import androidx.compose.material.icons.outlined.Folder
+import androidx.compose.material3.Icon
+import androidx.compose.material3.NavigationBar
+import androidx.compose.material3.NavigationBarItem
+import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.remember
 import androidx.lifecycle.viewmodel.compose.viewModel
@@ -19,7 +27,7 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         setContent {
-            MaterialTheme {
+            DormerTheme {
                 Surface {
                     App()
                 }
@@ -51,20 +59,47 @@ private fun App() {
         }
     }
 
-    when (val screen = vm.screen) {
-        is Screen.SignIn -> SignInScreen(vm)
-        is Screen.Home -> HomeScreen(vm) { permissions.launch(mediaPermissions()) }
-        is Screen.Settings -> {
-            BackHandler { vm.closeSettings() }
-            SettingsScreen(vm, onRequestPermissions = { permissions.launch(mediaPermissions()) }, onBack = { vm.closeSettings() })
-        }
-        is Screen.Browse -> {
-            // Built here rather than alongside the view model: a client cannot
-            // be constructed before there is a server address, and on first
-            // launch there is not one.
-            val thumbs = remember(vm.prefs.serverUrl, vm.prefs.token) { ThumbLoader(vm.client()) }
-            BackHandler { vm.up() }
-            BrowseScreen(vm, screen.space, screen.path, thumbs) { filePicker.launch(arrayOf("*/*")) }
+    val current = vm.screen
+    if (current is Screen.SignIn) {
+        SignInScreen(vm)
+        return
+    }
+
+    Scaffold(
+        bottomBar = {
+            NavigationBar {
+                NavigationBarItem(
+                    selected = current is Screen.Home || current is Screen.Browse,
+                    onClick = { vm.openFiles() },
+                    icon = { Icon(Icons.Outlined.Folder, contentDescription = null) },
+                    label = { Text("Files") },
+                )
+                NavigationBarItem(
+                    selected = current is Screen.Settings,
+                    onClick = { vm.openSettings() },
+                    icon = { Icon(Icons.Outlined.Backup, contentDescription = null) },
+                    label = { Text("Backup") },
+                )
+            }
+        },
+    ) { contentPadding ->
+        Surface(modifier = androidx.compose.ui.Modifier.padding(contentPadding)) {
+            when (val screen = current) {
+                is Screen.SignIn -> Unit
+                is Screen.Home -> HomeScreen(vm)
+                is Screen.Settings -> {
+                    BackHandler { vm.closeSettings() }
+                    SettingsScreen(vm, onRequestPermissions = { permissions.launch(mediaPermissions()) }, onBack = { vm.closeSettings() })
+                }
+                is Screen.Browse -> {
+                    // Built here rather than alongside the view model: a client cannot
+                    // be constructed before there is a server address, and on first
+                    // launch there is not one.
+                    val thumbs = remember(vm.prefs.serverUrl, vm.prefs.token) { ThumbLoader(vm.client()) }
+                    BackHandler { vm.up() }
+                    BrowseScreen(vm, screen.space, screen.path, thumbs) { filePicker.launch(arrayOf("*/*")) }
+                }
+            }
         }
     }
 }

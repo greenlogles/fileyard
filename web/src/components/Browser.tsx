@@ -14,6 +14,7 @@ import { Modal } from "./Modal";
 import { Viewer } from "./Viewer";
 import { ShareDialog } from "./ShareDialog";
 import { VersionHistory } from "./VersionHistory";
+import { Icon, type IconName } from "./Icon";
 
 interface UploadTask {
   id: number;
@@ -23,15 +24,10 @@ interface UploadTask {
   error?: string;
 }
 
-function iconFor(e: Entry): string {
-  if (e.isDir) return "\u{1F4C1}";
+function iconFor(e: Entry): IconName {
+  if (e.isDir) return "folder";
   switch (e.preview) {
-    case "image": case "derived": return "\u{1F5BC}";
-    case "video": return "\u{1F3AC}";
-    case "audio": return "\u{1F3B5}";
-    case "pdf": return "\u{1F4C4}";
-    case "text": return "\u{1F4C3}";
-    default: return "\u{1F4E6}";
+    default: return "file";
   }
 }
 
@@ -546,17 +542,17 @@ export function Browser({
             {canWrite && (
               <>
                 <button className="btn sm" onClick={copySelected}>Copy</button>
-                <button className="btn sm danger" onClick={deleteSelected}>Delete</button>
+                <button className="btn sm danger" onClick={deleteSelected}><Icon name="trash" size={16} /> Move to trash</button>
               </>
             )}
           </>
         )}
-        <button className="btn sm" onClick={downloadSelected}>Download</button>
+        <button className="btn sm" onClick={downloadSelected}><Icon name="download" size={16} /> Download</button>
         {canWrite && (
           <>
-            <button className="btn sm" onClick={() => fileInput.current?.click()}>Upload files</button>
+            <button className="btn sm primary" onClick={() => fileInput.current?.click()}><Icon name="upload" size={16} /> Upload files</button>
             <button className="btn sm" onClick={() => folderInput.current?.click()}>Upload folder</button>
-            <button className="btn sm" onClick={() => setNewFolderOpen(true)}>New folder</button>
+            <button className="btn sm" onClick={() => setNewFolderOpen(true)}><Icon name="plus" size={16} /> New folder</button>
           </>
         )}
         <button
@@ -564,7 +560,7 @@ export function Browser({
           title={layout === "list" ? "Grid view" : "List view"}
           onClick={() => setLayout((l) => (l === "list" ? "grid" : "list"))}
         >
-          {layout === "list" ? "▦" : "☰"}
+          <Icon name={layout === "list" ? "grid" : "list"} size={18} />
         </button>
         <button className="btn sm ghost" title="Rescan this folder from disk" onClick={async () => {
           try {
@@ -575,7 +571,7 @@ export function Browser({
             setError(err.message || "Rescan failed");
           }
         }}>
-          &#8635;
+          <Icon name="refresh" size={18} />
         </button>
       </div>
 
@@ -594,9 +590,9 @@ export function Browser({
           <div className="empty"><span className="spin" /></div>
         ) : sorted.length === 0 ? (
           <div className="empty">
-            <div className="big">&#128193;</div>
-            <p>This folder is empty.</p>
-            {canWrite && <p className="hint">Drop files here to upload them.</p>}
+            <div className="big"><Icon name="folder" size={44} /></div>
+            <p><strong>This folder is empty</strong></p>
+            {canWrite && <p className="hint">Upload files or drop them here.</p>}
           </div>
         ) : layout === "grid" ? (
           <div className="grid">
@@ -610,7 +606,7 @@ export function Browser({
                   {!e.isDir && e.thumb ? (
                     <img src={api.thumbURL(spaceId, e.path)} alt="" loading="lazy" />
                   ) : (
-                    <span>{iconFor(e)}</span>
+                    <Icon name={iconFor(e)} size={36} />
                   )}
                 </div>
                 <div className="tile-name" title={e.name}>{e.name}</div>
@@ -691,7 +687,7 @@ export function Browser({
                     {!e.isDir && e.thumb ? (
                       <img className="thumb" src={api.thumbURL(spaceId, e.path)} alt="" loading="lazy" />
                     ) : (
-                      <span className="icon">{iconFor(e)}</span>
+                      <span className="icon"><Icon name={iconFor(e)} size={22} /></span>
                     )}
                   </td>
                   <td>
@@ -709,18 +705,19 @@ export function Browser({
                   <td className="col-date">{formatDate(e.modTime)}</td>
                   <td className="col-actions">
                     {canManage && (
-                      <button className="btn sm ghost" title="Share" onClick={() => setSharing(e)}>&#128279;</button>
+                      <button className="btn sm ghost" aria-label={`Share ${e.name}`} title="Share" onClick={() => setSharing(e)}><Icon name="share" size={17} /></button>
                     )}
                     {!e.isDir && (
                       // Viewer-level: reading history is reading the file, and
                       // restoring from the dialog checks editor rights itself.
                       <button className="btn sm ghost" title="Version history"
-                        onClick={() => setHistory(e)}>&#128340;</button>
+                        onClick={() => setHistory(e)}><Icon name="versions" size={17} /></button>
                     )}
                     {canWrite && (
                       <button className="btn sm ghost" title="Rename"
+                        aria-label={`Rename ${e.name}`}
                         onClick={() => { setRenaming(e); setRenameValue(e.name); }}>
-                        &#9998;
+                        <Icon name="edit" size={17} />
                       </button>
                     )}
                     {/* Delete lived only in the selection toolbar, which needed
@@ -728,8 +725,9 @@ export function Browser({
                         no visible way to delete anything at all. */}
                     {canWrite && (
                       <button className="btn sm ghost danger" title="Move to trash"
+                        aria-label={`Move ${e.name} to trash`}
                         onClick={() => void deleteEntries([e.path])}>
-                        &#128465;
+                        <Icon name="trash" size={17} />
                       </button>
                     )}
                   </td>

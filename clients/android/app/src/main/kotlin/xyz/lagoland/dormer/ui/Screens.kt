@@ -20,10 +20,20 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.CloudUpload
+import androidx.compose.material.icons.outlined.Folder
+import androidx.compose.material.icons.automirrored.outlined.InsertDriveFile
+import androidx.compose.material.icons.outlined.MoreVert
+import androidx.compose.material.icons.outlined.People
+import androidx.compose.material.icons.outlined.Refresh
+import androidx.compose.material.icons.outlined.Settings
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Card
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.Divider
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.FloatingActionButton
@@ -134,7 +144,7 @@ fun SignInScreen(vm: AppViewModel) {
 }
 
 @Composable
-fun HomeScreen(vm: AppViewModel, onRequestPermissions: () -> Unit) {
+fun HomeScreen(vm: AppViewModel) {
     val prefs = vm.prefs
 
     Column(
@@ -150,9 +160,9 @@ fun HomeScreen(vm: AppViewModel, onRequestPermissions: () -> Unit) {
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Column {
-                Text("Dormer", style = MaterialTheme.typography.headlineMedium)
+                Text("Files", style = MaterialTheme.typography.headlineMedium)
                 Text(
-                    "${prefs.username} at ${prefs.serverUrl}",
+                    prefs.serverUrl,
                     style = MaterialTheme.typography.bodySmall,
                 )
                 // Which build this is. Every CI run produces an APK that looks
@@ -163,7 +173,9 @@ fun HomeScreen(vm: AppViewModel, onRequestPermissions: () -> Unit) {
                     style = MaterialTheme.typography.bodySmall,
                 )
             }
-            TextButton(onClick = { vm.openSettings() }) { Text("Backup settings") }
+            IconButton(onClick = { vm.openSettings() }) {
+                Icon(Icons.Outlined.Settings, contentDescription = "Backup settings")
+            }
         }
 
         Text("Spaces", style = MaterialTheme.typography.titleMedium)
@@ -173,49 +185,38 @@ fun HomeScreen(vm: AppViewModel, onRequestPermissions: () -> Unit) {
                     .fillMaxWidth()
                     .clickable { vm.open(space, "") }
             ) {
-                Column(Modifier.padding(16.dp)) {
-                    Text(space.name, style = MaterialTheme.typography.titleSmall)
-                    Text(
-                        if (space.isPersonal) "Personal" else space.role,
-                        style = MaterialTheme.typography.bodySmall,
+                Row(
+                    Modifier.padding(16.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(16.dp),
+                ) {
+                    Icon(
+                        if (space.isPersonal) Icons.Outlined.Folder else Icons.Outlined.People,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(32.dp),
                     )
+                    Column(Modifier.weight(1f)) {
+                        Text(space.name, style = MaterialTheme.typography.titleSmall)
+                        Text(
+                            if (space.isPersonal) "Personal space" else "${space.role.replaceFirstChar { it.uppercase() }} access",
+                            style = MaterialTheme.typography.bodySmall,
+                        )
+                    }
                 }
-            }
-        }
-
-        // A compact status line rather than the full backup card: the toggle
-        // is the one control worth having on the front screen, everything else
-        // lives one tap away in Settings now.
-        Card(Modifier.fillMaxWidth()) {
-            Row(
-                Modifier
-                    .fillMaxWidth()
-                    .padding(16.dp),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Column {
-                    Text("Back up photos", style = MaterialTheme.typography.titleSmall)
-                    Text(
-                        prefs.lastRun.ifEmpty { "No backup has run yet." },
-                        style = MaterialTheme.typography.bodySmall,
-                    )
-                }
-                Switch(
-                    checked = vm.backupEnabled,
-                    onCheckedChange = {
-                        if (it) onRequestPermissions()
-                        vm.updateBackupEnabled(it)
-                    },
-                )
             }
         }
 
         if (vm.busy) CircularProgressIndicator()
         vm.error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
 
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            OutlinedButton(onClick = { vm.refresh() }) { Text("Refresh") }
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+            OutlinedButton(onClick = { vm.refresh() }) {
+                Icon(Icons.Outlined.Refresh, contentDescription = null)
+                Text(" Refresh")
+            }
+            Spacer(Modifier.weight(1f))
+            Text(prefs.username, style = MaterialTheme.typography.bodySmall)
             TextButton(onClick = { vm.signOut() }) { Text("Sign out") }
         }
     }
@@ -238,7 +239,7 @@ fun SettingsScreen(vm: AppViewModel, onRequestPermissions: () -> Unit, onBack: (
     ) {
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             TextButton(onClick = onBack) { Text("< Back") }
-            Text("Backup settings", style = MaterialTheme.typography.headlineSmall)
+            Text("Photo backup", style = MaterialTheme.typography.headlineSmall)
         }
 
         Card(Modifier.fillMaxWidth()) {
@@ -262,7 +263,7 @@ fun SettingsScreen(vm: AppViewModel, onRequestPermissions: () -> Unit, onBack: (
                     style = MaterialTheme.typography.bodySmall,
                 )
 
-                Divider()
+                HorizontalDivider()
 
                 Row(
                     Modifier.fillMaxWidth(),
@@ -318,7 +319,7 @@ fun SettingsScreen(vm: AppViewModel, onRequestPermissions: () -> Unit, onBack: (
                     Switch(checked = video, onCheckedChange = { video = it; vm.setIncludeVideo(it) })
                 }
 
-                Divider()
+                HorizontalDivider()
                 Text(
                     prefs.lastRun.ifEmpty { "No backup has run yet." },
                     style = MaterialTheme.typography.bodyMedium,
@@ -373,14 +374,14 @@ fun BrowseScreen(vm: AppViewModel, space: Space, path: String, thumbs: ThumbLoad
 
     Box(Modifier.fillMaxSize()) {
         Column(Modifier.fillMaxSize()) {
-            Column(Modifier.padding(16.dp)) {
+            Column(Modifier.padding(horizontal = 16.dp, vertical = 12.dp)) {
                 Text(space.name, style = MaterialTheme.typography.titleMedium)
                 Text(
-                    if (path.isEmpty()) "/" else "/$path",
+                    if (path.isEmpty()) "Space root" else path,
                     style = MaterialTheme.typography.bodySmall,
                 )
             }
-            Divider()
+            HorizontalDivider()
             if (vm.busy) CircularProgressIndicator(Modifier.padding(16.dp))
             vm.error?.let { Text(it, color = MaterialTheme.colorScheme.error, modifier = Modifier.padding(16.dp)) }
             vm.notice?.let { Text(it, Modifier.padding(horizontal = 16.dp), style = MaterialTheme.typography.bodySmall) }
@@ -410,7 +411,7 @@ fun BrowseScreen(vm: AppViewModel, space: Space, path: String, thumbs: ThumbLoad
             modifier = Modifier
                 .align(Alignment.BottomEnd)
                 .padding(20.dp),
-        ) { Text("+") }
+        ) { Icon(Icons.Outlined.CloudUpload, contentDescription = "Upload file") }
     }
 
     val entry = actionEntry
@@ -467,7 +468,12 @@ private fun EntryRow(
             contentAlignment = Alignment.Center,
         ) {
             if (entry.isDir) {
-                Text("/", style = MaterialTheme.typography.titleMedium)
+                Icon(
+                    Icons.Outlined.Folder,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.size(28.dp),
+                )
             } else {
                 val image: ImageBitmap? by produceState<ImageBitmap?>(null, entry.path) {
                     value = if (entry.hasThumbnail) thumbs.load(space.id, entry.path, 128) else null
@@ -476,7 +482,7 @@ private fun EntryRow(
                 if (bitmap != null) {
                     Image(bitmap, entry.name, Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
                 } else {
-                    Text(entry.name.substringAfterLast('.', "?").take(4))
+                    Icon(Icons.AutoMirrored.Outlined.InsertDriveFile, contentDescription = null)
                 }
             }
         }
@@ -487,7 +493,9 @@ private fun EntryRow(
             }
         }
         Box {
-            TextButton(onClick = { menu = true }) { Text("⋮") }
+            IconButton(onClick = { menu = true }) {
+                Icon(Icons.Outlined.MoreVert, contentDescription = "Actions for ${entry.name}")
+            }
             DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
                 if (!entry.isDir) DropdownMenuItem(text = { Text("Open") }, onClick = { menu = false; onOpen() })
                 if (!entry.isDir) DropdownMenuItem(text = { Text("Save to Downloads") }, onClick = { menu = false; onDownload() })

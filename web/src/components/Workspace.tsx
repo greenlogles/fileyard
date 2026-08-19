@@ -9,6 +9,7 @@ import { SettingsView } from "./SettingsView";
 import { SpaceSettings } from "./SpaceSettings";
 import { Modal } from "./Modal";
 import { Notifications } from "./Notifications";
+import { Icon } from "./Icon";
 
 type View =
   | { kind: "files"; spaceId: string; path: string }
@@ -74,8 +75,17 @@ export function Workspace({ user, onSignOut }: { user: User; onSignOut: () => vo
     <div className="app">
       <aside className={`sidebar${sidebarOpen ? " open" : ""}`}>
         <div className="sidebar-header">
-          <span>&#127968;</span>
+          <span className="brand-mark"><Icon name="home" size={18} /></span>
           <span className="grow">Dormer</span>
+        </div>
+
+        <div className="sidebar-section">
+          <div className="sidebar-label">Files</div>
+          <button className={`nav-item${view?.kind === "search" ? " active" : ""}`}
+            onClick={() => document.querySelector<HTMLInputElement>(".global-search")?.focus()}>
+            <Icon name="search" />
+            <span className="grow">Search</span>
+          </button>
         </div>
 
         <div className="sidebar-section">
@@ -86,7 +96,7 @@ export function Workspace({ user, onSignOut }: { user: User; onSignOut: () => vo
                 className={`nav-item${view?.kind === "files" && activeSpaceId === sp.id ? " active" : ""}`}
                 onClick={() => go({ kind: "files", spaceId: sp.id, path: "" })}
               >
-                <span>{sp.isPersonal ? "\u{1F4C1}" : "\u{1F465}"}</span>
+                <Icon name={sp.isPersonal ? "folder" : "people"} />
                 <span className="grow">{sp.name}</span>
               </button>
               <button
@@ -95,12 +105,12 @@ export function Workspace({ user, onSignOut }: { user: User; onSignOut: () => vo
                 aria-label={`Settings for ${sp.name}`}
                 onClick={(e) => { e.stopPropagation(); setSpaceSettingsFor(sp); }}
               >
-                &#9881;
+                <Icon name="settings" size={17} />
               </button>
             </div>
           ))}
           <button className="nav-item" onClick={() => setNewSpaceOpen(true)}>
-            <span>+</span>
+            <Icon name="plus" />
             <span className="grow">New space</span>
           </button>
         </div>
@@ -115,7 +125,7 @@ export function Workspace({ user, onSignOut }: { user: User; onSignOut: () => vo
                 onClick={() => go({ kind: "files", spaceId: g.spaceId, path: g.path })}
                 title={`${g.path || g.spaceName} — shared by ${g.userName || g.createdByEmail} (${g.role})`}
               >
-                <span>&#128194;</span>
+                <Icon name="folder" />
                 <span className="grow">{g.path.split("/").pop() || g.spaceName}</span>
               </button>
             ))}
@@ -129,7 +139,7 @@ export function Workspace({ user, onSignOut }: { user: User; onSignOut: () => vo
               className={`nav-item${view?.kind === "trash" ? " active" : ""}`}
               onClick={() => go({ kind: "trash", spaceId: activeSpaceId })}
             >
-              <span>&#128465;</span>
+              <Icon name="trash" />
               <span className="grow">Trash</span>
             </button>
           )}
@@ -137,7 +147,7 @@ export function Workspace({ user, onSignOut }: { user: User; onSignOut: () => vo
             className={`nav-item${view?.kind === "settings" ? " active" : ""}`}
             onClick={() => go({ kind: "settings" })}
           >
-            <span>&#128100;</span>
+            <Icon name="account" />
             <span className="grow">Settings &amp; sharing</span>
           </button>
           {user.isAdmin && (
@@ -145,7 +155,7 @@ export function Workspace({ user, onSignOut }: { user: User; onSignOut: () => vo
               className={`nav-item${view?.kind === "admin" ? " active" : ""}`}
               onClick={() => go({ kind: "admin" })}
             >
-              <span>&#9881;</span>
+              <Icon name="admin" />
               <span className="grow">Administration</span>
             </button>
           )}
@@ -153,12 +163,12 @@ export function Workspace({ user, onSignOut }: { user: User; onSignOut: () => vo
 
         <div className="spacer" />
         <div className="sidebar-section">
-          <div className="nav-item" style={{ cursor: "default" }}>
-            <span>&#128100;</span>
+          <div className="account-summary">
+            <span className="avatar" aria-hidden="true">{(user.displayName || user.email).slice(0, 1).toUpperCase()}</span>
             <span className="grow" title={user.email}>{user.displayName || user.email}</span>
           </div>
           <button className="nav-item" onClick={onSignOut}>
-            <span>&#8617;</span>
+            <Icon name="signout" />
             <span className="grow">Sign out</span>
           </button>
         </div>
@@ -166,19 +176,21 @@ export function Workspace({ user, onSignOut }: { user: User; onSignOut: () => vo
 
       <main className="main">
         <div className="toolbar">
-          <button className="btn ghost sm menu-btn" onClick={() => setSidebarOpen((v) => !v)}
-            aria-label="Menu">&#9776;</button>
-          <input
-            className="input"
-            style={{ flex: 1, maxWidth: 380 }}
-            placeholder="Search files by name..."
+          <button className="icon-btn menu-btn" onClick={() => setSidebarOpen((v) => !v)}
+            aria-label="Open navigation"><Icon name="menu" /></button>
+          <div className="search-shell">
+            <Icon name="search" size={19} />
+            <input
+            className="global-search"
+            placeholder="Search files and folders"
             value={search}
             onChange={(e) => setSearch(e.target.value)}
             onKeyDown={(e) => {
               if (e.key === "Enter" && search.trim()) go({ kind: "search", query: search.trim() });
               if (e.key === "Escape") setSearch("");
             }}
-          />
+            />
+          </div>
           <div className="spacer" />
           <Notifications
             onOpenTarget={(spaceId, path) => go({ kind: "files", spaceId, path })}
@@ -189,7 +201,7 @@ export function Workspace({ user, onSignOut }: { user: User; onSignOut: () => vo
 
         {!view && (
           <div className="empty">
-            <div className="big">&#128193;</div>
+            <div className="big"><Icon name="folder" size={44} /></div>
             <p>Create a space to get started.</p>
           </div>
         )}

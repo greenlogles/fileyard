@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import { api, formatBytes, formatDate, parentPath, type SearchHit } from "../api";
+import { Icon } from "./Icon";
 
 export function SearchView({
   query, onOpen,
@@ -31,7 +32,7 @@ export function SearchView({
           <span className="spin" />
         ) : hits.length === 0 ? (
           <div className="empty">
-            <div className="big">&#128269;</div>
+            <div className="big"><Icon name="search" size={44} /></div>
             <p>Nothing matched.</p>
             <p className="hint">Search covers file and folder names, not the contents of documents.</p>
           </div>
@@ -44,7 +45,7 @@ export function SearchView({
               {hits.map((h) => (
                 <tr key={`${h.spaceId}:${h.path}`} style={{ cursor: "pointer" }}
                   onClick={() => onOpen(h.spaceId, h.isDir ? h.path : parentPath(h.path))}>
-                  <td>{h.isDir ? "\u{1F4C1} " : ""}{h.name}</td>
+                  <td><span className="name-cell"><Icon name={h.isDir ? "folder" : "file"} size={19} /><span>{h.name}</span></span></td>
                   <td style={{ color: "var(--text-muted)" }}>{h.spaceName} / {parentPath(h.path) || "."}</td>
                   <td>{h.isDir ? "—" : formatBytes(h.size)}</td>
                   <td>{formatDate(h.modTime)}</td>

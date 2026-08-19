@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { api, formatDate, type Notification } from "../api";
+import { Icon } from "./Icon";
 
 // Unread count is polled rather than pushed. SSE would be instant and cheaper,
 // but long-lived connections are exactly what homelab reverse-proxy defaults
@@ -109,7 +110,7 @@ export function Notifications({
     <div className="notif" ref={ref}>
       <button className="btn ghost sm notif-bell" onClick={toggle}
         aria-label={unread ? `${unread} unread notifications` : "Notifications"}>
-        &#128276;
+        <Icon name="bell" size={19} />
         {unread > 0 && <span className="notif-badge">{unread > 99 ? "99+" : unread}</span>}
       </button>
 

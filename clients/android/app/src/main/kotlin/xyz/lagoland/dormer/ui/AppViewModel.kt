@@ -277,6 +277,8 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
     fun closeSettings() { screen = Screen.Home }
 
+    fun openFiles() { screen = Screen.Home }
+
     fun backUpNow() = BackupWorker.runNow(getApplication(), prefs)
 
     private fun reschedule() = BackupWorker.schedule(getApplication(), prefs)

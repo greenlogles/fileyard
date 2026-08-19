@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { api, formatBytes, formatDate, type Entry } from "../api";
 import { Viewer } from "./Viewer";
+import { Icon } from "./Icon";
 
 // The page behind an unlisted /s/<token> URL. It must work for someone with no
 // account, so it never touches the session API.
@@ -184,7 +185,7 @@ export function PublicShare({ token }: { token: string }) {
 
       <div className="content">
         {entries.length === 0 ? (
-          <div className="empty"><div className="big">&#128193;</div><p>This folder is empty.</p></div>
+          <div className="empty"><div className="big"><Icon name="folder" size={44} /></div><p>This folder is empty.</p></div>
         ) : (
           <table className="files">
             <thead>
@@ -213,7 +214,7 @@ export function PublicShare({ token }: { token: string }) {
                     {!e.isDir && (
                       <a className="btn sm ghost"
                         href={api.publicDownloadURL(token, path ? `${path}/${e.name}` : e.name, password)}>
-                        &#8595;
+                        <Icon name="download" size={17} />
                       </a>
                     )}
                   </td>
