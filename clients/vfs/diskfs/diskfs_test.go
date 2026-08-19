@@ -49,6 +49,19 @@ func item(path, etag string, size int64) vfs.Item {
 	return vfs.Item{Path: path, ETag: etag, Size: size, ModTime: time.Unix(1700000000, 0)}
 }
 
+func scanThroughSettling(t *testing.T, v *Volume, ctx context.Context) []vfs.LocalChange {
+	t.Helper()
+	var changes []vfs.LocalChange
+	for range settledScans {
+		var err error
+		changes, err = v.ScanLocal(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	return changes
+}
+
 func TestCreateWritesTheFile(t *testing.T) {
 	v, _, root := newVolume(t, map[string]string{"notes.txt": "hello"})
 	ctx := context.Background()
@@ -139,10 +152,7 @@ func TestScanReportsWhatTheUserDid(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	changes, err := v.ScanLocal(ctx)
-	if err != nil {
-		t.Fatal(err)
-	}
+	changes := scanThroughSettling(t, v, ctx)
 	byPath := map[string]vfs.LocalChange{}
 	for _, c := range changes {
 		byPath[c.Path] = c
@@ -206,6 +216,97 @@ func TestScanIgnoresTheStagingDirectory(t *testing.T) {
 	}
 	if len(changes) != 0 {
 		t.Errorf("unexpected changes: %+v", changes)
+	}
+}
+
+// Browsers write partial downloads into the chosen download folder before an
+// atomic rename gives the completed file its requested name. Those partial
+// files must not be uploaded or create a conflict with a remote file of the
+// same temporary name.
+func TestScanIgnoresBrowserDownloadArtifacts(t *testing.T) {
+	v, _, root := newVolume(t, nil)
+	ctx := context.Background()
+
+	for name := range map[string]struct{}{
+		"large-video.mkv.part":   {}, // Firefox
+		"archive.zip.crdownload": {}, // Chromium browsers
+		"archive.zip.filepart":   {}, // ownCloud/Nextcloud-style clients
+		".~lock.notes.txt#":      {}, // LibreOffice
+		"Thumbs.db":              {}, // Windows metadata
+		"notes.txt":              {}, // ordinary files still sync
+	} {
+		p := filepath.Join(root, filepath.FromSlash(name))
+		if err := os.MkdirAll(filepath.Dir(p), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, []byte("partial"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	changes := scanThroughSettling(t, v, ctx)
+	if len(changes) != 1 || changes[0].Kind != vfs.LocalCreate || changes[0].Path != "notes.txt" {
+		t.Errorf("changes = %+v, want only a create for notes.txt", changes)
+	}
+}
+
+func TestScanDoesNotDeleteAnExcludedArtifactTrackedByAnOlderClient(t *testing.T) {
+	v, _, root := newVolume(t, map[string]string{"old-download.part": "partial"})
+	ctx := context.Background()
+	if err := v.CreatePlaceholder(ctx, item("old-download.part", "e1", 7)); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(filepath.Join(root, "old-download.part")); err != nil {
+		t.Fatal(err)
+	}
+
+	changes, err := v.ScanLocal(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(changes) != 0 {
+		t.Errorf("excluded artifact disappearance reported as changes: %+v", changes)
+	}
+}
+
+func TestScanWaitsForANewFileToSettle(t *testing.T) {
+	v, _, root := newVolume(t, nil)
+	ctx := context.Background()
+	p := filepath.Join(root, "large.bin")
+	if err := os.WriteFile(p, []byte("first chunk"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	for i := 0; i < settledScans-1; i++ {
+		changes, err := v.ScanLocal(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(changes) != 0 {
+			t.Fatalf("scan %d reported an unsettled file: %+v", i+1, changes)
+		}
+	}
+
+	// A continued download resets the settling window.
+	if err := os.WriteFile(p, []byte("a larger second chunk"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i < settledScans-1; i++ {
+		changes, err := v.ScanLocal(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(changes) != 0 {
+			t.Fatalf("scan %d after growth reported an unsettled file: %+v", i+1, changes)
+		}
+	}
+
+	changes, err := v.ScanLocal(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(changes) != 1 || changes[0].Kind != vfs.LocalCreate || changes[0].Path != "large.bin" {
+		t.Errorf("settled changes = %+v, want a create for large.bin", changes)
 	}
 }
 
@@ -435,10 +536,7 @@ func TestMarkSyncedSettlesALocalFile(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(root, "mine.txt"), []byte("mine"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	changes, err := v.ScanLocal(ctx)
-	if err != nil {
-		t.Fatal(err)
-	}
+	changes := scanThroughSettling(t, v, ctx)
 	if len(changes) != 1 || changes[0].Kind != vfs.LocalCreate {
 		t.Fatalf("scan = %+v, want one create", changes)
 	}
@@ -446,7 +544,7 @@ func TestMarkSyncedSettlesALocalFile(t *testing.T) {
 	if err := v.MarkSynced(ctx, vfs.Item{Path: "mine.txt", ETag: "e9"}); err != nil {
 		t.Fatal(err)
 	}
-	changes, err = v.ScanLocal(ctx)
+	changes, err := v.ScanLocal(ctx)
 	if err != nil {
 		t.Fatal(err)
 	}

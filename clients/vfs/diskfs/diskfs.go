@@ -61,6 +61,56 @@ import (
 // own disk. It is excluded from every scan, so it never syncs.
 const tmpDir = ".dormer-tmp"
 
+// isExcludedName is the fixed local-exclude set, derived from Nextcloud's
+// shipped sync-exclude.lst. These are browser partial downloads, application
+// lock/backup files, OS metadata, and other synchronizer internals -- none is
+// a useful shared document. In particular, Firefox writes "report.pdf.part"
+// and Chromium writes "report.pdf.crdownload" until a download completes.
+// Uploading either can preserve incomplete data or create a spurious conflict.
+//
+// This deliberately does not exclude generic *.tmp: unlike these conventional
+// transient names, .tmp is often an intentional file in source trees and
+// application data. Settling below covers unknown temporary names safely.
+func isExcludedName(rel string) bool {
+	name := strings.ToLower(path.Base(rel))
+	if strings.HasPrefix(name, "~$") || strings.HasPrefix(name, ".~lock.") ||
+		strings.HasPrefix(name, "._") || strings.HasPrefix(name, ".trash-") ||
+		strings.HasPrefix(name, "fuse_hidden") || strings.HasPrefix(name, "nfs") ||
+		strings.HasPrefix(name, ".synkron.") ||
+		(strings.HasPrefix(name, "~") && strings.HasSuffix(name, ".tmp")) ||
+		isVimSwap(name) {
+		return true
+	}
+	if strings.HasSuffix(name, "~") || strings.HasSuffix(name, ".part") ||
+		strings.HasSuffix(name, ".filepart") || strings.HasSuffix(name, ".crdownload") ||
+		strings.HasSuffix(name, ".idlk") || strings.HasSuffix(name, ".prlock") ||
+		strings.HasSuffix(name, ".dwl") || strings.HasSuffix(name, ".dwl2") ||
+		strings.HasSuffix(name, "~lock~") || strings.HasSuffix(name, ".kate-swp") ||
+		strings.HasSuffix(name, ".unison") || strings.HasSuffix(name, ".textclipping") {
+		return true
+	}
+	switch name {
+	case ".ds_store", "thumbs.db", "photothumb.db", "desktop.ini",
+		"system volume information", ".temporaryitems", ".trashes",
+		".documentrevisions-v100", ".fseventd", ".apdisk", ".spotlight-v100",
+		".directory", ".sync.ffs_db", "symform", "symform-store",
+		".stfolder", ".stignore", ".stversions", "my saved places.":
+		return true
+	}
+	return strings.HasPrefix(name, ".gnucash.tmp-")
+}
+
+func isVimSwap(name string) bool {
+	ext := path.Ext(name)
+	return strings.HasPrefix(name, ".") && len(ext) == 4 && strings.HasPrefix(ext, ".sw")
+}
+
+// settledScans is deliberately three rather than one. A normal local save
+// waits at most two polling intervals, while a file whose size or timestamp
+// continues to move never becomes an upload candidate. This is the fallback
+// for downloaders and editors that do not use a recognized temporary suffix.
+const settledScans = 3
+
 // The engine only pushes through vfs.LocalTree. A missing method here would
 // not fail to compile anywhere else -- it would leave a client that downloads
 // and never uploads, quietly.
@@ -81,6 +131,11 @@ type Volume struct {
 	// slash path. It is the difference between "the user changed this" and "we
 	// put it there", and it is the whole basis of the scan.
 	known map[string]record
+	// pending holds newly discovered regular files until they have the same
+	// metadata in settledScans consecutive scans. It is intentionally in-memory:
+	// restarting while a file is being written merely restarts the short safety
+	// delay; persisting it would make stale pending state a correctness concern.
+	pending map[string]pendingRecord
 }
 
 // record is one tracked item. The local size and mtime are read back from the
@@ -94,6 +149,12 @@ type record struct {
 	IsDir   bool      `json:"isDir,omitempty"`
 	Size    int64     `json:"size"`
 	ModTime time.Time `json:"modTime"`
+}
+
+type pendingRecord struct {
+	Size        int64
+	ModTime     time.Time
+	StableScans int
 }
 
 // New builds a volume rooted at dir.
@@ -112,11 +173,12 @@ func New(dir, statePath string, fetch vfs.Fetcher, log *slog.Logger) (*Volume, e
 		log = slog.Default()
 	}
 	return &Volume{
-		root:  filepath.Clean(dir),
-		state: statePath,
-		fetch: fetch,
-		log:   log,
-		known: map[string]record{},
+		root:    filepath.Clean(dir),
+		state:   statePath,
+		fetch:   fetch,
+		log:     log,
+		known:   map[string]record{},
+		pending: map[string]pendingRecord{},
 	}, nil
 }
 
@@ -391,6 +453,9 @@ func (v *Volume) ScanLocal(ctx context.Context) ([]vfs.LocalChange, error) {
 		if rel == tmpDir {
 			return filepath.SkipDir
 		}
+		if isExcludedName(rel) {
+			return nil
+		}
 		// A symlink is not followed and not uploaded. Following one would let a
 		// link inside the folder pull the whole filesystem into the space, and
 		// the target is usually outside anything the user meant to sync.
@@ -420,8 +485,15 @@ func (v *Volume) ScanLocal(ctx context.Context) ([]vfs.LocalChange, error) {
 	var creates, modifies, deletes []vfs.LocalChange
 	for rel, fi := range found {
 		rec, tracked := v.known[rel]
+		if tracked {
+			delete(v.pending, rel)
+		}
 		switch {
 		case !tracked:
+			if !fi.IsDir() && !v.settledLocked(rel, fi) {
+				continue
+			}
+			delete(v.pending, rel)
 			creates = append(creates, vfs.LocalChange{
 				Kind: vfs.LocalCreate, Path: rel, IsDir: fi.IsDir(), Size: fi.Size(),
 			})
@@ -435,7 +507,18 @@ func (v *Volume) ScanLocal(ctx context.Context) ([]vfs.LocalChange, error) {
 			})
 		}
 	}
+	for rel := range v.pending {
+		if _, stillExists := found[rel]; !stillExists {
+			delete(v.pending, rel)
+		}
+	}
 	for rel, rec := range v.known {
+		// Excluded artifacts are deliberately never synchronized. In particular,
+		// do not turn their disappearance into a remote delete if an older
+		// client happened to have recorded one before this exclusion existed.
+		if isExcludedName(rel) {
+			continue
+		}
 		if _, ok := found[rel]; !ok {
 			deletes = append(deletes, vfs.LocalChange{
 				Kind: vfs.LocalDelete, Path: rel, ID: rec.ID, ETag: rec.ETag, IsDir: rec.IsDir,
@@ -462,6 +545,20 @@ func (v *Volume) ScanLocal(ctx context.Context) ([]vfs.LocalChange, error) {
 	out = append(out, creates...)
 	out = append(out, modifies...)
 	return append(out, deletes...), nil
+}
+
+// settledLocked records a newly found regular file and reports whether it has
+// remained unchanged for enough consecutive scans to upload. v.mu is held by
+// ScanLocal for the whole call.
+func (v *Volume) settledLocked(rel string, fi os.FileInfo) bool {
+	p, ok := v.pending[rel]
+	if !ok || p.Size != fi.Size() || !p.ModTime.Equal(fi.ModTime()) {
+		v.pending[rel] = pendingRecord{Size: fi.Size(), ModTime: fi.ModTime(), StableScans: 1}
+		return false
+	}
+	p.StableScans++
+	v.pending[rel] = p
+	return p.StableScans >= settledScans
 }
 
 func (v *Volume) OpenLocal(ctx context.Context, p string) (io.ReadCloser, error) {
