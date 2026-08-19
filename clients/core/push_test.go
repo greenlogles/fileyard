@@ -496,6 +496,26 @@ func TestALocalDeleteIsCarriedToTheServer(t *testing.T) {
 	}
 }
 
+func TestALocalDeleteInAPrefixedMountStaysWithinTheSelectedFolder(t *testing.T) {
+	s := &spaceServer{files: map[string]string{
+		"Work/Reports/gone.txt": "x",
+		"Work/Private/keep.txt": "y",
+	}}
+	tree := newTree()
+	tree.changes = []vfs.LocalChange{{Kind: vfs.LocalDelete, Path: "gone.txt"}}
+
+	e := pushEngine(t, s, tree, Mount{Prefix: "Work/Reports"})
+	if err := e.pushOnce(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if len(s.deleted) != 1 || s.deleted[0] != "Work/Reports/gone.txt" {
+		t.Errorf("deleted = %v, want only the item under the selected folder", s.deleted)
+	}
+	if _, exists := s.files["Work/Private/keep.txt"]; !exists {
+		t.Error("a delete in the selected folder touched another part of the space")
+	}
+}
+
 // A folder that already exists on the server is not an error. Two machines
 // creating the same tree is the ordinary case.
 func TestAFolderThatAlreadyExistsIsNotAFailure(t *testing.T) {
