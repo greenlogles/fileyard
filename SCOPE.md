@@ -281,6 +281,57 @@ background upload on Android/iOS is app-level behavior, not a protocol.
   thin uploader against your existing chunked-upload API. That is a separate project
   with its own scope doc, and it should not gate v1.
 
+#### Mobile media transfer modes
+
+The native mobile client has since grown beyond the original thin-uploader plan, but
+automatic camera-roll transfer still has two deliberately different contracts:
+
+1. **Photo backup (default, implemented direction).** This is one-way and additive.
+   New photos and videos are uploaded into a configured `space / folder`. Deleting a
+   local item from the phone never deletes the server copy, and deleting the server
+   copy does not delete the phone original. This is the safe default and is called
+   *backup*, never sync.
+2. **Two-way photo sync (advanced, planned; not implemented).** This is an explicit
+   opt-in for users who want a configured device collection and remote folder to
+   converge. Creates, supported changes, and deletions flow in both directions.
+   A deletion becomes a server trash operation, then propagates to every enrolled
+   device syncing that same space/folder. The settings warning must say: **“Deleted
+   photos and videos will be deleted on the server and on every device syncing this
+   folder.”** Enabling it requires a separate confirmation after choosing the exact
+   source collection and remote destination.
+
+Two-way sync cannot be implemented as “anything absent locally is deleted remotely.”
+Android/iOS permissions can disappear, removable storage can be unmounted, a media
+query can fail or return an incomplete result, and reinstalling the app loses local
+history. Treating any of those as deletion would turn a permission problem into mass
+data loss. The feature therefore requires all of these guards:
+
+- a durable per-device record that an item was previously observed and matched to a
+  specific remote file ID/path; only a real deletion event or confirmed absence from
+  a complete, healthy scan may create a tombstone;
+- a first-run/enrolment baseline that never propagates deletion, including after app
+  reinstall, database loss, permission restoration, destination change, or relink;
+- `ErrRootMissing`-style refusal when the source collection is unavailable, empty in
+  an unexplained way, permission-limited, or only partially enumerated;
+- server journal/tombstone processing so an offline device learns about deletions in
+  order rather than inferring them from a listing;
+- conditional operations and the existing conflict policy; a changed item is never
+  silently destroyed to satisfy a deletion;
+- server deletion goes to trash, preserving the normal retention and restore path;
+- restoration is itself a new journaled change that can re-create the item on synced
+  devices rather than fighting an old tombstone;
+- a visible scope and health state per enrolled device, plus a way to pause/unlink a
+  device without deleting either side;
+- an editor-or-higher role for the destination and a pause if that permission is lost;
+- a large/bursty deletion safeguard that pauses propagation and asks for confirmation
+  rather than immediately deleting an unexpected share of the collection.
+
+This mode applies only to the explicitly configured media collection and remote
+folder. It does not make the entire phone, space, or ordinary mobile file browser a
+two-way filesystem mirror. Multiple devices may enroll in one destination only with
+the stated all-devices deletion semantics; the UI must list those devices before the
+user enables the mode.
+
 **What v1 must do to not foreclose any of this:** ship a clean, documented HTTP API
 with a change journal (`/changes?since=<seq>`), a stable etag per file, and
 token-based auth for non-browser clients. Every client above becomes additive.
