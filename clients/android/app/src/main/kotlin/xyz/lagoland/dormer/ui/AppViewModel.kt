@@ -13,6 +13,7 @@ import android.net.Uri
 import android.provider.OpenableColumns
 import xyz.lagoland.dormer.Downloads
 import xyz.lagoland.dormer.Notifications
+import xyz.lagoland.dormer.OpenCache
 import xyz.lagoland.dormer.Prefs
 import xyz.lagoland.dormer.backup.BackupQueue
 import xyz.lagoland.dormer.backup.BackupWorker
@@ -32,6 +33,8 @@ sealed interface Screen {
     data class Browse(val space: Space, val path: String) : Screen
 }
 
+data class OpenRequest(val uri: Uri, val mimeType: String)
+
 class AppViewModel(app: Application) : AndroidViewModel(app) {
     val prefs = Prefs(app)
 
@@ -50,6 +53,10 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     var uploadedCount by mutableStateOf(0)
         private set
     var backupEnabled by mutableStateOf(prefs.backupEnabled)
+        private set
+    var openRequest by mutableStateOf<OpenRequest?>(null)
+        private set
+    var shareUrl by mutableStateOf<String?>(null)
         private set
 
     /**
@@ -136,6 +143,53 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         }
         notice = "Saved ${saved.name} to Downloads"
         Notifications.notifyDownloaded(getApplication(), saved, entry.mimeType)
+    }
+
+    /** Downloads into the app cache, then lets Android offer a compatible app. */
+    fun openFile(space: Space, entry: Entry) = work {
+        val uri = client().open(space.id, entry.path).use { body ->
+            OpenCache.save(getApplication(), space.id, entry.path, entry.etag, entry.name, body.byteStream())
+        }
+        openRequest = OpenRequest(uri, entry.mimeType.ifEmpty { "application/octet-stream" })
+    }
+
+    fun consumeOpenRequest() { openRequest = null }
+
+    fun share(space: Space, entry: Entry) = work {
+        shareUrl = client().createShareLink(space.id, entry.path)
+        notice = "Share link created for ${entry.name}"
+    }
+
+    fun consumeShareUrl() { shareUrl = null }
+
+    fun reportError(message: String) { error = message }
+
+    fun rename(space: Space, entry: Entry, name: String) {
+        val clean = name.trim()
+        if (clean.isEmpty() || clean.contains('/')) {
+            error = "Enter a name without a slash"
+            return
+        }
+        move(space, entry, parentPath(entry.path), clean)
+    }
+
+    fun move(space: Space, entry: Entry, destinationFolder: String, name: String = entry.name) {
+        val folder = destinationFolder.trim().trim('/')
+        val to = if (folder.isEmpty()) name else "$folder/$name"
+        if (to == entry.path) return
+        work {
+            client().move(space.id, entry.path, to)
+            notice = "Moved ${entry.name}"
+            val s = screen
+            if (s is Screen.Browse && s.space.id == space.id) entries = client().listAll(space.id, s.path)
+        }
+    }
+
+    fun delete(space: Space, entry: Entry) = work {
+        client().delete(space.id, entry.path)
+        notice = "Moved ${entry.name} to trash"
+        val s = screen
+        if (s is Screen.Browse && s.space.id == space.id) entries = client().listAll(space.id, s.path)
     }
 
     /**
@@ -261,4 +315,6 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         val model = android.os.Build.MODEL.orEmpty()
         return if (model.isEmpty()) "Android" else model
     }
+
+    private fun parentPath(path: String): String = path.substringBeforeLast('/', "")
 }

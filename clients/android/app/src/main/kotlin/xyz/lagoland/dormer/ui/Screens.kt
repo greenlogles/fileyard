@@ -1,5 +1,6 @@
 package xyz.lagoland.dormer.ui
 
+import android.content.Intent
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -19,6 +20,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Card
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Divider
@@ -32,6 +34,7 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
@@ -41,6 +44,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
@@ -337,6 +341,36 @@ fun SettingsScreen(vm: AppViewModel, onRequestPermissions: () -> Unit, onBack: (
 
 @Composable
 fun BrowseScreen(vm: AppViewModel, space: Space, path: String, thumbs: ThumbLoader, onUpload: () -> Unit) {
+    val context = LocalContext.current
+    var actionEntry by remember { mutableStateOf<Entry?>(null) }
+    var action by remember { mutableStateOf("") }
+
+    vm.openRequest?.let { request ->
+        LaunchedEffect(request.uri) {
+            try {
+                val intent = Intent(Intent.ACTION_VIEW)
+                    .setDataAndType(request.uri, request.mimeType)
+                    .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                context.startActivity(Intent.createChooser(intent, "Open file"))
+            } catch (_: Exception) {
+                vm.reportError("No installed app can open this file")
+            } finally {
+                vm.consumeOpenRequest()
+            }
+        }
+    }
+    vm.shareUrl?.let { url ->
+        LaunchedEffect(url) {
+            try {
+                context.startActivity(Intent.createChooser(Intent(Intent.ACTION_SEND)
+                    .setType("text/plain")
+                    .putExtra(Intent.EXTRA_TEXT, url), "Share link"))
+            } finally {
+                vm.consumeShareUrl()
+            }
+        }
+    }
+
     Box(Modifier.fillMaxSize()) {
         Column(Modifier.fillMaxSize()) {
             Column(Modifier.padding(16.dp)) {
@@ -353,9 +387,15 @@ fun BrowseScreen(vm: AppViewModel, space: Space, path: String, thumbs: ThumbLoad
 
             LazyColumn(Modifier.fillMaxSize()) {
                 items(vm.entries, key = { it.path }) { entry ->
-                    EntryRow(entry, space, thumbs) {
-                        if (entry.isDir) vm.open(space, entry.path) else vm.download(space, entry)
-                    }
+                    EntryRow(
+                        entry, space, thumbs,
+                        onOpen = { if (entry.isDir) vm.open(space, entry.path) else vm.openFile(space, entry) },
+                        onDownload = { vm.download(space, entry) },
+                        onRename = { actionEntry = entry; action = "rename" },
+                        onMove = { actionEntry = entry; action = "move" },
+                        onShare = { vm.share(space, entry) },
+                        onDelete = { actionEntry = entry; action = "delete" },
+                    )
                 }
                 if (vm.entries.isEmpty() && !vm.busy) {
                     item {
@@ -372,14 +412,50 @@ fun BrowseScreen(vm: AppViewModel, space: Space, path: String, thumbs: ThumbLoad
                 .padding(20.dp),
         ) { Text("+") }
     }
+
+    val entry = actionEntry
+    when (action) {
+        "rename" -> entry?.let {
+            NameDialog("Rename ${it.name}", it.name, "New name", onDismiss = { action = "" }) { name ->
+                vm.rename(space, it, name)
+                action = ""
+            }
+        }
+        "move" -> entry?.let {
+            NameDialog("Move ${it.name}", path, "Destination folder", onDismiss = { action = "" }) { folder ->
+                vm.move(space, it, folder)
+                action = ""
+            }
+        }
+        "delete" -> entry?.let {
+            AlertDialog(
+                onDismissRequest = { action = "" },
+                title = { Text("Move to trash?") },
+                text = { Text("${it.name} will be removed from this space and can be restored from trash.") },
+                confirmButton = { TextButton(onClick = { vm.delete(space, it); action = "" }) { Text("Move to trash") } },
+                dismissButton = { TextButton(onClick = { action = "" }) { Text("Cancel") } },
+            )
+        }
+    }
 }
 
 @Composable
-private fun EntryRow(entry: Entry, space: Space, thumbs: ThumbLoader, onClick: () -> Unit) {
+private fun EntryRow(
+    entry: Entry,
+    space: Space,
+    thumbs: ThumbLoader,
+    onOpen: () -> Unit,
+    onDownload: () -> Unit,
+    onRename: () -> Unit,
+    onMove: () -> Unit,
+    onShare: () -> Unit,
+    onDelete: () -> Unit,
+) {
+    var menu by remember { mutableStateOf(false) }
     Row(
         Modifier
             .fillMaxWidth()
-            .clickable(onClick = onClick)
+            .clickable(onClick = onOpen)
             .padding(12.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(12.dp),
@@ -410,7 +486,30 @@ private fun EntryRow(entry: Entry, space: Space, thumbs: ThumbLoader, onClick: (
                 Text(humanSize(entry.size), style = MaterialTheme.typography.bodySmall)
             }
         }
+        Box {
+            TextButton(onClick = { menu = true }) { Text("⋮") }
+            DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
+                if (!entry.isDir) DropdownMenuItem(text = { Text("Open") }, onClick = { menu = false; onOpen() })
+                if (!entry.isDir) DropdownMenuItem(text = { Text("Save to Downloads") }, onClick = { menu = false; onDownload() })
+                DropdownMenuItem(text = { Text("Rename") }, onClick = { menu = false; onRename() })
+                DropdownMenuItem(text = { Text("Move") }, onClick = { menu = false; onMove() })
+                DropdownMenuItem(text = { Text("Share link") }, onClick = { menu = false; onShare() })
+                DropdownMenuItem(text = { Text("Move to trash") }, onClick = { menu = false; onDelete() })
+            }
+        }
     }
+}
+
+@Composable
+private fun NameDialog(title: String, initial: String, label: String, onDismiss: () -> Unit, onConfirm: (String) -> Unit) {
+    var value by remember(title, initial) { mutableStateOf(initial) }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(title) },
+        text = { OutlinedTextField(value = value, onValueChange = { value = it }, label = { Text(label) }, singleLine = true) },
+        confirmButton = { TextButton(onClick = { onConfirm(value) }, enabled = value.trim().isNotEmpty()) { Text("Save") } },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } },
+    )
 }
 
 private fun humanSize(bytes: Long): String {

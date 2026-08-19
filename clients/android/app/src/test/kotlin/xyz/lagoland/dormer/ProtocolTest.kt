@@ -131,6 +131,23 @@ class ProtocolTest : ServerTest() {
     }
 
     @Test
+    fun `move delete and share link use the file operations API`() {
+        val dir = scratch("operations")
+        val original = "$dir/original.txt"
+        Uploader(client).upload(spaceId, original, 2) { ByteArrayInputStream("ok".toByteArray()) }
+
+        val renamed = "$dir/renamed.txt"
+        assertEquals(renamed, client.move(spaceId, original, renamed).path)
+        assertEquals(listOf("renamed.txt"), client.listAll(spaceId, dir).map { it.name })
+
+        val url = client.createShareLink(spaceId, renamed)
+        assertTrue("share URL was empty", url.isNotBlank())
+
+        client.delete(spaceId, renamed)
+        assertTrue("deleted file remains in its folder", client.listAll(spaceId, dir).isEmpty())
+    }
+
+    @Test
     fun `paging returns every entry once`() {
         val dir = scratch("paging")
         repeat(5) { client.createFolder(spaceId, "$dir/f$it") }

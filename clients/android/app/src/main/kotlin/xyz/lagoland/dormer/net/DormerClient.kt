@@ -174,6 +174,19 @@ class DormerClient(
         }
     }
 
+    /** Moves or renames a file or folder without re-uploading its contents. */
+    fun move(spaceId: String, from: String, to: String): Entry {
+        val url = base.newBuilder().addPathSegments("api/spaces/$spaceId/move").build()
+        return Entry.from(postJson(url, JSONObject().put("from", from).put("to", to)))
+    }
+
+    /** Creates a read-only public link and returns its one-time URL. */
+    fun createShareLink(spaceId: String, path: String): String {
+        val url = base.newBuilder().addPathSegments("api/spaces/$spaceId/links").build()
+        val response = postJson(url, JSONObject().put("path", path).put("mode", "read"))
+        return response.optString("url").ifEmpty { throw IOException("the server returned no share URL") }
+    }
+
     /** Opens a file for reading. The caller closes the body. */
     fun open(spaceId: String, path: String): ResponseBody {
         val url = base.newBuilder()
