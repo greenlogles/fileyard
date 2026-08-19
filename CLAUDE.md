@@ -76,6 +76,28 @@ WebDAV response. Filter it at the lowest level, not in each handler.
 deliberate tradeoff of the mirrored layout: moving a file outside the app breaks
 shares pointing at it. Surface that as a broken-link state, never a 500.
 
+## Desktop sync: temporary files and settling
+
+`clients/vfs/diskfs` scans an ordinary sync folder for local edits. It must not
+offer a downloader's incomplete file to the server: that can upload partial
+bytes or manufacture a conflict with a remote file of the same temporary name.
+
+The scanner therefore excludes the fixed, Nextcloud-derived local-name set:
+browser partial downloads (`*.part`, `*.filepart`, `*.crdownload`), editor
+locks/backups, OS metadata, and synchronizer internals. See `isExcludedName`
+for the exact list. An excluded path is neither uploaded nor treated as a
+remote deletion if an older client had recorded it. Do not casually add generic
+application extensions here: exclusions intentionally make matching user files
+local-only. In particular, ordinary `*.tmp` files are not excluded.
+
+For unknown temporary names, a newly discovered regular file is held in memory
+until its size and modification time match for **three consecutive scans**.
+Any change resets the count. This delays an ordinary new-file upload by at most
+two poll intervals (normally 60 seconds), but prevents a large active download
+from being uploaded mid-write. Existing tracked-file edits and new directories
+remain immediate. Pending observations are deliberately not persisted; after a
+restart the short settling period simply begins again.
+
 ## Layout
 
 ```
