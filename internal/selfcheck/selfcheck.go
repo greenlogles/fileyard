@@ -21,6 +21,7 @@ import (
 	"os/user"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/greenlogles/dormer/internal/space"
@@ -301,48 +302,59 @@ func (r *Runner) checkRemoteSpace(ctx context.Context, name string, backend stor
 
 func (r *Runner) checkSpaceTree(ctx context.Context, name, root string) Check {
 	var (
-		unreadable []string
-		files      int
-		dirs       int
-		truncated  bool
+		problems  []string
+		files     int
+		dirs      int
+		truncated bool
 	)
+	record := func(p, problem string) {
+		rel, err := filepath.Rel(root, p)
+		if err != nil {
+			rel = p
+		}
+		if len(problems) < maxUnreadableListed {
+			problems = append(problems, rel+": "+problem)
+		} else {
+			truncated = true
+		}
+	}
 
 	err := filepath.WalkDir(root, func(p string, d fs.DirEntry, err error) error {
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
 		if err != nil {
-			if len(unreadable) < maxUnreadableListed {
-				rel, _ := filepath.Rel(root, p)
-				unreadable = append(unreadable, rel)
-			} else {
-				truncated = true
-			}
+			record(p, "cannot read: "+err.Error())
 			if d != nil && d.IsDir() {
 				return filepath.SkipDir
 			}
 			return nil
 		}
-		// The sidecar is ours and is checked by the write test instead.
-		if d.IsDir() && d.Name() == vfs.SidecarDir {
-			return filepath.SkipDir
-		}
 		if d.IsDir() {
-			dirs++
+			// Creating a file is the only dependable writability test: mode bits
+			// do not account for ACLs, read-only mounts, or a filesystem that ran
+			// out of space. Test every directory because writes publish into the
+			// destination's parent; a writable space root says nothing about a
+			// read-only folder three levels below it.
+			if werr := writable(p); werr != nil {
+				record(p, "cannot write: "+werr.Error())
+			}
+			if !insideSidecar(root, p) {
+				dirs++
+			}
 			return nil
 		}
-		files++
+		if !insideSidecar(root, p) {
+			files++
+		}
 
 		// A directory that walks fine can still hold files this uid cannot
 		// open, which is exactly the silent case.
-		if len(unreadable) < maxUnreadableListed {
-			f, oerr := os.Open(p)
-			if oerr != nil {
-				rel, _ := filepath.Rel(root, p)
-				unreadable = append(unreadable, rel)
-			} else {
-				f.Close()
-			}
+		f, oerr := os.Open(p)
+		if oerr != nil {
+			record(p, "cannot read: "+oerr.Error())
+		} else {
+			f.Close()
 		}
 		return nil
 	})
@@ -353,24 +365,16 @@ func (r *Runner) checkSpaceTree(ctx context.Context, name, root string) Check {
 		}
 	}
 
-	if err := writable(root); err != nil {
-		return Check{
-			Name: "Space: " + name, Status: StatusError,
-			Detail: fmt.Sprintf("%s is not writable by uid %d", root, os.Getuid()),
-			Fix:    fmt.Sprintf("chown -R %d:%d %s", os.Getuid(), os.Getgid(), root),
-		}
-	}
-
-	if len(unreadable) > 0 {
-		detail := fmt.Sprintf("%d files, %d folders; cannot read: %v", files, dirs, unreadable)
+	if len(problems) > 0 {
+		detail := fmt.Sprintf("%d files, %d folders; access problems: %v", files, dirs, problems)
 		if truncated {
 			detail += " and more"
 		}
 		return Check{
 			Name: "Space: " + name, Status: StatusError, Detail: detail,
-			Fix: fmt.Sprintf("Those entries are not readable by uid %d. Fix ownership on the host, "+
-				"or run Dormer as the uid that owns them (PUID/PGID). They are invisible in "+
-				"listings and skipped by scans until then.", os.Getuid()),
+			Fix: fmt.Sprintf("Those entries are not readable and writable by uid %d. Fix ownership on the host, "+
+				"or run Dormer as the uid that owns them (PUID/PGID). Unreadable entries are invisible "+
+				"to scans; unwritable directories reject uploads, moves, and deletes.", os.Getuid()),
 		}
 	}
 
@@ -378,6 +382,21 @@ func (r *Runner) checkSpaceTree(ctx context.Context, name, root string) Check {
 		Name: "Space: " + name, Status: StatusOK,
 		Detail: fmt.Sprintf("%d files and %d folders, all readable and writable", files, dirs),
 	}
+}
+
+// insideSidecar distinguishes internal bookkeeping from user-visible content
+// for the counts in the report. Internal directories are still read and write
+// tested: uploads, trash, thumbnails, and versions all depend on them.
+func insideSidecar(root, p string) bool {
+	rel, err := filepath.Rel(root, p)
+	if err != nil || rel == "." {
+		return false
+	}
+	first := rel
+	if i := strings.IndexRune(rel, filepath.Separator); i >= 0 {
+		first = rel[:i]
+	}
+	return first == vfs.SidecarDir
 }
 
 // writable confirms the process can actually create a file, rather than
