@@ -205,7 +205,7 @@
           "account"
         ],
         "summary": "List app tokens",
-        "description": "Requires an interactive sign-in. App tokens are refused with 403 until scopes exist, so that a leaked device credential cannot manage the account it belongs to.",
+        "description": "Requires an interactive session. App tokens have no account-management scope and are refused with 403.",
         "security": [
           {
             "sessionCookie": []
@@ -242,9 +242,14 @@
                     "type": "string",
                     "description": "Device name, for your own reference."
                   },
-                  "ttlDays": {
+                  "days": {
                     "type": "integer",
                     "description": "Days until expiry. Omit or 0 for no expiry."
+                  },
+                  "scopes": {
+                    "type": "array",
+                    "items": { "type": "string", "enum": ["files:read", "files:write", "shares:write"] },
+                    "description": "Least-privilege capabilities for this device. Unknown scopes are ignored and at least one valid scope is required."
                   }
                 }
               }
@@ -252,7 +257,7 @@
           }
         },
         "responses": {
-          "200": {
+          "201": {
             "description": "The new token.",
             "content": {
               "application/json": {
@@ -274,7 +279,7 @@
           "account"
         ],
         "summary": "Two-factor status",
-        "description": "Requires an interactive sign-in. App tokens are refused with 403 until scopes exist, so that a leaked device credential cannot manage the account it belongs to.",
+        "description": "Requires an interactive session. App tokens have no account-management scope and are refused with 403.",
         "security": [
           {
             "sessionCookie": []
@@ -2406,7 +2411,7 @@
         "type": "http",
         "scheme": "bearer",
         "bearerFormat": "dmr_...",
-        "description": "An app token, created under Settings in the web UI. Exempt from CSRF. Refused on the account-management endpoints under `/api/me` until scopes exist."
+        "description": "A scoped app token created under Settings. Exempt from CSRF. File reads, file writes, and public-link management are separate capabilities; account and admin operations are never available to newly issued app tokens."
       },
       "sessionCookie": {
         "type": "apiKey",
@@ -2494,6 +2499,10 @@
               "expiresAt": {
                 "type": "string",
                 "format": "date-time"
+              },
+              "scopes": {
+                "type": "array",
+                "items": { "type": "string" }
               }
             }
           },

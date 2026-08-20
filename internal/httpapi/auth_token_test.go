@@ -40,6 +40,7 @@ type apiFixture struct {
 // having to care.
 type fixtureConfig struct {
 	apiDocs string
+	scopes  []string
 }
 
 func newAPIFixture(t *testing.T) *apiFixture {
@@ -49,7 +50,7 @@ func newAPIFixture(t *testing.T) *apiFixture {
 
 func newAPIFixtureWith(t *testing.T, opts ...func(*fixtureConfig)) *apiFixture {
 	t.Helper()
-	fc := fixtureConfig{apiDocs: "auth"}
+	fc := fixtureConfig{apiDocs: "auth", scopes: auth.ClientTokenScopes}
 	for _, o := range opts {
 		o(&fc)
 	}
@@ -69,7 +70,7 @@ func newAPIFixtureWith(t *testing.T, opts ...func(*fixtureConfig)) *apiFixture {
 	}
 	idx := index.NewScanner(d, spaces, log)
 
-	tok, err := as.CreateAppToken(ctx, u.ID, "laptop", 0)
+	tok, err := as.CreateAppTokenScoped(ctx, u.ID, "laptop", 0, fc.scopes)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -128,6 +129,19 @@ func TestAppTokenCanWriteWithoutACSRFToken(t *testing.T) {
 		f.token, strings.NewReader("hello"))
 	if w.Code != http.StatusCreated {
 		t.Fatalf("PUT with a token and no CSRF header = %d, body %s", w.Code, w.Body.String())
+	}
+}
+
+func TestReadOnlyTokenCannotWriteOrManageTheAccount(t *testing.T) {
+	f := newAPIFixtureWith(t, func(c *fixtureConfig) { c.scopes = []string{auth.ScopeFilesRead} })
+	if w := f.do(t, http.MethodGet, "/api/spaces", f.token, nil); w.Code != http.StatusOK {
+		t.Fatalf("read-only token could not list: %d", w.Code)
+	}
+	if w := f.do(t, http.MethodPut, "/api/spaces/"+f.spaceID+"/file?path=x", f.token, strings.NewReader("x")); w.Code != http.StatusForbidden {
+		t.Fatalf("read-only token write = %d, want 403", w.Code)
+	}
+	if w := f.do(t, http.MethodPost, "/api/me/tokens", f.token, strings.NewReader(`{"name":"escape"}`)); w.Code != http.StatusForbidden {
+		t.Fatalf("scoped token minted a token: %d", w.Code)
 	}
 }
 

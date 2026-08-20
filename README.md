@@ -111,7 +111,7 @@ Stated plainly so nothing here is a surprise:
 | **A virtual "online only" drive** | Implemented for Windows (Cloud Filter API, `clients/vfs/cfapi`) but not yet proven on real hardware beyond the sync-root registration and placeholder-creation round trip — local-edit detection, dehydration, and pinning are written but unverified. macOS File Provider and Linux FUSE mounts are still design notes, not code. `ModeSync` (a real folder kept in sync both directions) works on all three platforms today. |
 | **WebDAV for a folder grant, or for an S3 space** | WebDAV exposes whole spaces you're a member of; a folder shared with you shows up in the web UI, not `/dav/`. S3 spaces don't mount over WebDAV at all — see [Storing a space on S3](#storing-a-space-on-s3). |
 | **Converting a space between local and S3** | A space is created as one or the other and stays that way; no in-place migration. |
-| **Token scopes** | An app token (used by WebDAV, the sync clients, and the JSON API) currently carries your full account authority except account management itself, which is hand-fenced. A leaked device token is a bigger problem than it will be once scopes land. |
+| **Token scopes** | Built. New tokens independently grant file read, file write/delete, and public-link management; account, membership, and admin operations are unavailable. Existing tokens retain their prior non-account behavior as an explicit `legacy:full` compatibility scope and can be replaced from Settings. |
 
 Two more worth knowing, both narrower than they sound:
 

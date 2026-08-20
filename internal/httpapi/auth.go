@@ -355,8 +355,9 @@ func (s *Server) handleListAppTokens(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleCreateAppToken(w http.ResponseWriter, r *http.Request) {
 	u := userFrom(r.Context())
 	var req struct {
-		Name string `json:"name"`
-		Days int    `json:"days"` // 0 means it does not expire
+		Name   string   `json:"name"`
+		Days   int      `json:"days"` // 0 means it does not expire
+		Scopes []string `json:"scopes"`
 	}
 	if err := decodeJSON(r, &req); err != nil {
 		writeErr(w, http.StatusBadRequest, "invalid request body")
@@ -368,7 +369,11 @@ func (s *Server) handleCreateAppToken(w http.ResponseWriter, r *http.Request) {
 		ttl = time.Duration(req.Days) * 24 * time.Hour
 	}
 
-	t, err := s.auth.CreateAppToken(r.Context(), u.ID, req.Name, ttl)
+	scopes := req.Scopes
+	if len(scopes) == 0 {
+		scopes = auth.ClientTokenScopes
+	}
+	t, err := s.auth.CreateAppTokenScoped(r.Context(), u.ID, req.Name, ttl, scopes)
 	if err != nil {
 		s.writeServiceErr(w, r, err)
 		return

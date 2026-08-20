@@ -14,6 +14,7 @@ export function SettingsView({ user, onSignOut }: { user: User; onSignOut: () =>
   const [tokens, setTokens] = useState<AppToken[]>([]);
   const [tokenName, setTokenName] = useState("");
   const [tokenDays, setTokenDays] = useState("");
+  const [tokenScopes, setTokenScopes] = useState(["files:read", "files:write"]);
   const [fresh, setFresh] = useState<{ token: string; username: string; davURL: string } | null>(null);
 
   const [current, setCurrent] = useState("");
@@ -136,10 +137,16 @@ export function SettingsView({ user, onSignOut }: { user: User; onSignOut: () =>
           the others.
         </p>
         <p className="hint" style={{ marginBottom: 10 }}>
-          A token carries your full access to files, but cannot change your
-          password, your two-factor settings, or your tokens — those need an
-          interactive sign-in.
+          Choose only what this device needs. No app token can change your
+          password, two-factor settings, tokens, members, or server settings.
         </p>
+
+        <div style={{ display: "flex", gap: 14, marginBottom: 10, flexWrap: "wrap" }}>
+          {[['files:read', 'Read files'], ['files:write', 'Write and delete files'], ['shares:write', 'Create and revoke links']].map(([scope, label]) => (
+            <label key={scope}><input type="checkbox" checked={tokenScopes.includes(scope)} onChange={(e) =>
+              setTokenScopes((old) => e.target.checked ? [...old, scope] : old.filter((x) => x !== scope))} /> {label}</label>
+          ))}
+        </div>
 
         <div style={{ display: "flex", gap: 6, marginBottom: 10, flexWrap: "wrap" }}>
           <input className="input" style={{ flex: 1, minWidth: 180 }}
@@ -148,9 +155,9 @@ export function SettingsView({ user, onSignOut }: { user: User; onSignOut: () =>
           <input className="input" style={{ width: 130 }} type="number" min={1}
             placeholder="Never expires"
             value={tokenDays} onChange={(e) => setTokenDays(e.target.value)} />
-          <button className="btn primary" onClick={async () => {
+          <button className="btn primary" disabled={tokenScopes.length === 0} onClick={async () => {
             try {
-              const res = await api.createAppToken(tokenName.trim(), Number(tokenDays) || 0);
+              const res = await api.createAppToken(tokenName.trim(), Number(tokenDays) || 0, tokenScopes);
               setFresh({ token: res.token.token!, username: res.username, davURL: res.davURL });
               setTokenName("");
               setTokenDays("");
@@ -200,12 +207,13 @@ export function SettingsView({ user, onSignOut }: { user: User; onSignOut: () =>
         {tokens.length > 0 && (
           <table className="table">
             <thead>
-              <tr><th>Device</th><th>Created</th><th>Last used</th><th>Expires</th><th></th></tr>
+              <tr><th>Device</th><th>Access</th><th>Created</th><th>Last used</th><th>Expires</th><th></th></tr>
             </thead>
             <tbody>
               {tokens.map((t) => (
                 <tr key={t.id}>
                   <td>{t.name}</td>
+                  <td>{t.scopes.join(", ")}</td>
                   <td>{formatDate(t.createdAt)}</td>
                   <td>{t.lastUsedAt ? formatDate(t.lastUsedAt) : <span className="hint">never</span>}</td>
                   <td>{t.expiresAt ? formatDate(t.expiresAt) : <span className="hint">never</span>}</td>

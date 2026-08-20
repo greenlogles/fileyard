@@ -117,8 +117,15 @@ func (h *Handler) authenticate(r *http.Request) (string, bool) {
 	}
 
 	if auth.LooksLikeAppToken(password) {
-		user, err := h.auth.VerifyAppToken(r.Context(), password)
+		user, scopes, err := h.auth.VerifyAppTokenScoped(r.Context(), password)
 		if err != nil {
+			return "", false
+		}
+		required := auth.ScopeFilesRead
+		if r.Method != http.MethodGet && r.Method != http.MethodHead && r.Method != "PROPFIND" {
+			required = auth.ScopeFilesWrite
+		}
+		if !scopes[required] {
 			return "", false
 		}
 		return user.ID, true

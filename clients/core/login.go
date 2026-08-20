@@ -100,7 +100,9 @@ func (l *LoginSession) CreateToken(ctx context.Context, name string) (string, er
 			Token string `json:"token"`
 		} `json:"token"`
 	}
-	if err := l.postJSON(ctx, "/api/me/tokens", map[string]string{"name": name}, &resp); err != nil {
+	if err := l.postJSON(ctx, "/api/me/tokens", map[string]any{
+		"name": name, "scopes": []string{"files:read", "files:write", "shares:write"},
+	}, &resp); err != nil {
 		return "", err
 	}
 	if resp.Token.Token == "" {

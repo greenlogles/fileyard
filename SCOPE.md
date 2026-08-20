@@ -639,13 +639,13 @@ added afterwards has to honour them:
    mid-read must count as no progress; treating it as success while the row
    stays pending is the same infinite loop by another route.
 
-**Token scopes** are deliberately deferred, but their absence has a cost that
-had to be paid now: a token carries the user's entire authority, so a leaked
-sync credential could mint replacements, revoke the real ones, and turn off 2FA
-— the loss of one device becoming the loss of the account. `denyTokenAuth`
-fences the whole of `/api/me` except `GET /api/me` (a client must be able to
-resolve its own identity) by hand. That fence is a placeholder: replace it with
-a scope check, do not extend it endpoint by endpoint.
+**Token scopes are built.** `files:read`, `files:write`, and `shares:write` are
+enforced in one bearer-authorization map before handlers run, and WebDAV applies
+the same read/write distinction. Account, membership, and administration routes
+have no issuable app-token scope. Android and desktop password exchange request
+only their client scopes; Settings exposes the choices and lists each token's
+authority. Tokens predating the migration receive `legacy:full`, preserving
+their previous non-account behavior without silently granting new authority.
 
 **Conflict resolution**, researched before deciding: Syncthing renames the
 loser to `.sync-conflict-<date>-<device>` automatically and propagates it,
@@ -692,7 +692,7 @@ the product.
 |---|---|
 | ~~**S3 storage backend**~~ | **Built.** Per-space choice, as predicted. `internal/s3` signs its own requests; `storage.S3` implements `Backend` and `SidecarStore`. No file history (bucket versioning instead) and no WebDAV; trash, thumbnails, search, shares and zip all work. |
 | **OpenAPI spec and a browsable API reference** | Now that a token authenticates the JSON API, third-party and self-written clients are the expected consumers, and the API is the product surface for them. Write the spec by hand under `api/openapi.yaml` rather than generating it from handler reflection — the generators for stdlib `net/http` are weak, and a hand-written spec doubles as the place the conflict protocol and the journal's cursor semantics are actually documented. Serve a Swagger-UI-style page from the binary with the assets vendored, not from a CDN: the static-binary and works-offline properties are not worth losing to a docs page. **The page must be protected.** A homelab install ends up on the internet, and an unauthenticated reference enumerates every endpoint plus the shape of every request — free reconnaissance. Serve it behind `requireSession` and gate it on a setting (default off, or default admin-only); the spec file itself gets the same treatment, since it is the more useful half. |
-| **Token scopes** | Deferred deliberately, tracked because `denyTokenAuth` is standing in for it. A sync client wants files-read/files-write and nothing else; the account endpoints are hand-fenced until a scope column exists on `app_tokens` and the fence becomes a check. |
+| ~~**Token scopes**~~ | **Built.** Central bearer scope enforcement, scoped WebDAV, least-privilege client issuance, visible/revocable authorities, and a compatibility scope for existing tokens. |
 | **User quotas** | Needs a running total per user, which the index can supply, plus enforcement at the upload and WebDAV write paths. Versions and trash have to count against it or the number lies. |
 | **`.deb` package** | `make release` already cross-compiles the binaries; this is packaging, a systemd unit, and a postinst that creates the service user. |
 | ~~**`examples/` deployment recipes**~~ | **Built.** `examples/sqlite`, `examples/postgres`, `examples/s3-garage` -- each a take-and-run compose file with a bind-mounted `./data` (not a named volume) and `DORMER_UID`/`DORMER_GID` defaulting to the invoking user. The Garage one ships a `setup.sh`, since Garage needs a one-time cluster layout, bucket and key before it serves anything and `docker compose up` alone can't do that part. |

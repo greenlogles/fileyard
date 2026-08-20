@@ -93,7 +93,9 @@ class DormerClient(
      * and then forgetting the password.
      */
     fun createToken(name: String): String {
-        val body = JSONObject().put("name", name)
+        val body = JSONObject().put("name", name).put(
+            "scopes", org.json.JSONArray(listOf("files:read", "files:write", "shares:write"))
+        )
         val o = postJson(base.newBuilder().addPathSegments("api/me/tokens").build(), body)
         val t = o.optJSONObject("token")?.optString("token").orEmpty()
         if (t.isEmpty()) throw IOException("the server returned no token")

@@ -63,6 +63,27 @@ func TestAppTokenLifecycle(t *testing.T) {
 	}
 }
 
+func TestScopedTokenRoundTrip(t *testing.T) {
+	ctx := context.Background()
+	s := newTestService(t)
+	u, _ := s.CreateUser(ctx, "scoped@example.com", "password123", "", false)
+	tok, err := s.CreateAppTokenScoped(ctx, u.ID, "reader", 0, []string{ScopeFilesRead})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, scopes, err := s.VerifyAppTokenScoped(ctx, tok.Token)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !scopes[ScopeFilesRead] || scopes[ScopeFilesWrite] {
+		t.Fatalf("scopes = %v", scopes)
+	}
+	listed, err := s.ListAppTokens(ctx, u.ID)
+	if err != nil || len(listed) != 1 || len(listed[0].Scopes) != 1 || listed[0].Scopes[0] != ScopeFilesRead {
+		t.Fatalf("listed scopes = %+v, error %v", listed, err)
+	}
+}
+
 func TestAppTokenRejectsBadInput(t *testing.T) {
 	ctx := context.Background()
 	s := newTestService(t)

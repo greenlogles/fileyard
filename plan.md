@@ -96,7 +96,7 @@ Acceptance criteria:
 
 ## 5. App-token scopes
 
-Status: pending
+Status: complete
 
 Replace the hand-maintained token-auth fence with explicit least-privilege
 scopes suitable for browser-independent clients.

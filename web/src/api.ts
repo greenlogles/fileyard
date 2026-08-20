@@ -109,6 +109,7 @@ export interface AppToken {
   lastUsedAt?: string;
   expiresAt?: string;
   token?: string;
+  scopes: string[];
 }
 
 export interface Notification {
@@ -258,9 +259,9 @@ export const api = {
 
   // --- app tokens for WebDAV and other non-browser clients
   listAppTokens: () => request<{ tokens: AppToken[] | null }>("GET", "/api/me/tokens"),
-  createAppToken: (name: string, days: number) =>
+  createAppToken: (name: string, days: number, scopes: string[]) =>
     request<{ token: AppToken; username: string; davURL: string; note: string }>(
-      "POST", "/api/me/tokens", { name, days }),
+      "POST", "/api/me/tokens", { name, days, scopes }),
   revokeAppToken: (id: string) => request<void>(`DELETE`, `/api/me/tokens/${id}`),
   lookupInvite: (token: string) =>
     request<{ email: string; isAdmin: boolean; expiresAt: string }>("GET", `/api/auth/invite/${token}`),

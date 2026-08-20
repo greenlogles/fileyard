@@ -128,24 +128,23 @@ func (s *Server) Handler() http.Handler {
 
 	// --- authenticated ----------------------------------------------------
 	authed := http.NewServeMux()
-	// GET /api/me stays open to tokens: a client needs to resolve who it is
-	// authenticated as. Everything else under /api/me manages the credentials
-	// themselves and is closed until scopes exist -- see denyTokenAuth.
+	// GET /api/me stays open to file-read tokens so a client can resolve its
+	// account. Account-management routes have no issuable token scope.
 	authed.HandleFunc("GET /api/me", s.handleMe)
 	// Read-only and no more sensitive than the account's own storage numbers,
 	// so a sync client authenticated by token can ask too -- unlike everything
-	// else under /api/me, this is not fenced by denyTokenAuth.
+	// else under /api/me, this requires only file-read authority.
 	authed.HandleFunc("GET /api/me/quota", s.handleMeQuota)
-	authed.HandleFunc("POST /api/me/password", denyTokenAuth(s.handleChangePassword))
-	authed.HandleFunc("GET /api/me/2fa", denyTokenAuth(s.handleTwoFAStatus))
-	authed.HandleFunc("POST /api/me/2fa/begin", denyTokenAuth(s.handleTwoFABegin))
-	authed.HandleFunc("POST /api/me/2fa/confirm", denyTokenAuth(s.handleTwoFAConfirm))
-	authed.HandleFunc("POST /api/me/2fa/disable", denyTokenAuth(s.handleTwoFADisable))
-	authed.HandleFunc("POST /api/me/2fa/recovery", denyTokenAuth(s.handleTwoFARegenerateRecovery))
+	authed.HandleFunc("POST /api/me/password", s.handleChangePassword)
+	authed.HandleFunc("GET /api/me/2fa", s.handleTwoFAStatus)
+	authed.HandleFunc("POST /api/me/2fa/begin", s.handleTwoFABegin)
+	authed.HandleFunc("POST /api/me/2fa/confirm", s.handleTwoFAConfirm)
+	authed.HandleFunc("POST /api/me/2fa/disable", s.handleTwoFADisable)
+	authed.HandleFunc("POST /api/me/2fa/recovery", s.handleTwoFARegenerateRecovery)
 
-	authed.HandleFunc("GET /api/me/tokens", denyTokenAuth(s.handleListAppTokens))
-	authed.HandleFunc("POST /api/me/tokens", denyTokenAuth(s.handleCreateAppToken))
-	authed.HandleFunc("DELETE /api/me/tokens/{tokenId}", denyTokenAuth(s.handleRevokeAppToken))
+	authed.HandleFunc("GET /api/me/tokens", s.handleListAppTokens)
+	authed.HandleFunc("POST /api/me/tokens", s.handleCreateAppToken)
+	authed.HandleFunc("DELETE /api/me/tokens/{tokenId}", s.handleRevokeAppToken)
 
 	authed.HandleFunc("GET /api/spaces", s.handleListSpaces)
 	authed.HandleFunc("POST /api/spaces", s.handleCreateSpace)
@@ -254,7 +253,6 @@ type ctxKey int
 const (
 	ctxUser ctxKey = iota
 	ctxSession
-	ctxViaToken
 )
 
 func userFrom(ctx context.Context) *auth.User {
@@ -269,13 +267,6 @@ func sessionFrom(ctx context.Context) *auth.Session {
 	return s
 }
 
-// viaToken reports that the caller authenticated with an app token rather than
-// a browser session.
-func viaToken(ctx context.Context) bool {
-	v, _ := ctx.Value(ctxViaToken).(bool)
-	return v
-}
-
 // requireSession authenticates a request and enforces CSRF where it applies.
 //
 // Two credentials are accepted. A session cookie is what the web UI uses. An
@@ -285,7 +276,7 @@ func viaToken(ctx context.Context) bool {
 func (s *Server) requireSession(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if tok, ok := bearerToken(r); ok {
-			user, err := s.auth.VerifyAppToken(r.Context(), tok)
+			user, scopes, err := s.auth.VerifyAppTokenScoped(r.Context(), tok)
 			if err != nil {
 				writeErr(w, http.StatusUnauthorized, "invalid or expired token")
 				return
@@ -297,7 +288,13 @@ func (s *Server) requireSession(next http.Handler) http.Handler {
 			// The exemption is tied to the header, not to the user -- a request
 			// bearing only a cookie still takes the branch below.
 			ctx := context.WithValue(r.Context(), ctxUser, user)
-			ctx = context.WithValue(ctx, ctxViaToken, true)
+			required, ok := tokenScopeFor(r)
+			legacyAccountSafe := r.URL.Path == "/api/me" || r.URL.Path == "/api/me/quota"
+			legacyAllowed := scopes[auth.ScopeLegacyFull] && (legacyAccountSafe || !strings.HasPrefix(r.URL.Path, "/api/me/"))
+			if !legacyAllowed && (!ok || !scopes[required]) {
+				writeErr(w, http.StatusForbidden, "this app token does not have the required scope")
+				return
+			}
 			ctx = version.WithActor(ctx, user.ID)
 			next.ServeHTTP(w, r.WithContext(ctx))
 			return
@@ -354,25 +351,30 @@ func bearerToken(r *http.Request) (string, bool) {
 	return tok, true
 }
 
-// denyTokenAuth blocks an endpoint to app tokens.
-//
-// Until scopes exist a token carries the user's full authority, so the account
-// endpoints are fenced off by hand: without this a leaked sync token could mint
-// further tokens, revoke the real ones, or disable 2FA, turning the loss of one
-// device credential into permanent account takeover. Password change is fenced
-// too even though it demands the current password, so that the fence is the
-// whole of /api/me rather than a judgement call per handler.
-//
-// Replace this with a scope check, do not extend it.
-func denyTokenAuth(next http.HandlerFunc) http.HandlerFunc {
-	return func(w http.ResponseWriter, r *http.Request) {
-		if viaToken(r.Context()) {
-			writeErr(w, http.StatusForbidden,
-				"account settings require an interactive sign-in, not an app token")
-			return
-		}
-		next(w, r)
+// tokenScopeFor is the single authorization map for bearer credentials.
+// Browser sessions bypass it and continue through the ordinary role checks.
+func tokenScopeFor(r *http.Request) (string, bool) {
+	p := r.URL.Path
+	if p == "/api/me" || p == "/api/me/quota" {
+		return auth.ScopeFilesRead, r.Method == http.MethodGet
 	}
+	if strings.HasPrefix(p, "/api/me/") || strings.HasPrefix(p, "/api/admin/") {
+		return "", false
+	}
+	if strings.Contains(p, "/links") || strings.HasPrefix(p, "/api/links/") {
+		if r.Method == http.MethodGet {
+			return auth.ScopeFilesRead, true
+		}
+		return auth.ScopeSharesWrite, true
+	}
+	if strings.Contains(p, "/members") || strings.Contains(p, "/grants") ||
+		strings.Contains(p, "/versioning") || strings.HasSuffix(p, "/scan") {
+		return "", false
+	}
+	if r.Method == http.MethodGet || r.Method == http.MethodHead {
+		return auth.ScopeFilesRead, strings.HasPrefix(p, "/api/spaces") || p == "/api/search" || p == "/api/shared" || p == "/api/openapi.json"
+	}
+	return auth.ScopeFilesWrite, strings.HasPrefix(p, "/api/spaces") || strings.HasPrefix(p, "/api/uploads/")
 }
 
 // requireAPIDocs gates the API reference on the configured mode.

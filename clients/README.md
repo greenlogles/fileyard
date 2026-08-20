@@ -6,6 +6,11 @@
 created in the server's account settings is the only long-lived credential it
 accepts.
 
+Password sign-in creates a client token scoped to file reads, file writes, and
+public-link management. It has no account, membership, or administration
+authority. A manually created read-only token can browse but cannot run a
+bidirectional mount.
+
 List the spaces available to that token to find their IDs:
 
 ```sh

@@ -102,6 +102,11 @@ every `/api/me` endpoint, so a lost phone cannot revoke the other tokens or
 disable 2FA. `ProtocolTest` asserts that refusal; if it ever starts passing, the
 app is shipping a credential that can lock its owner out.
 
+The Android token explicitly requests `files:read`, `files:write`, and
+`shares:write`. It cannot manage the account, users, memberships, storage, or
+server settings. These scopes appear in the web token list so a lost device's
+authority is visible before it is revoked.
+
 **Cleartext HTTP and user CAs are allowed** (`res/xml/network_security_config.xml`).
 A homelab server is at `http://192.168.1.x` or behind a certificate signed by the
 user's own CA, and refusing either would make the app unusable on the only
