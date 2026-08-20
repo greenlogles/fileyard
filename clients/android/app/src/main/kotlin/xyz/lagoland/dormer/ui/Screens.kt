@@ -56,6 +56,9 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
@@ -215,14 +218,15 @@ fun HomeScreen(vm: AppViewModel) {
         if (vm.busy) CircularProgressIndicator()
         vm.error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
 
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+        Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(4.dp)) {
             OutlinedButton(onClick = { vm.refresh() }) {
                 Icon(Icons.Outlined.Refresh, contentDescription = null)
                 Text(" Refresh")
             }
-            Spacer(Modifier.weight(1f))
-            Text(prefs.username, style = MaterialTheme.typography.bodySmall)
-            TextButton(onClick = { vm.signOut() }) { Text("Sign out") }
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                Text(prefs.username, style = MaterialTheme.typography.bodySmall, modifier = Modifier.weight(1f), maxLines = 2)
+                TextButton(onClick = { vm.signOut() }) { Text("Sign out") }
+            }
         }
     }
 }
@@ -434,8 +438,8 @@ fun SyncScreen(vm: AppViewModel, onChooseVault: () -> Unit) {
         OutlinedButton(onClick = vm::syncNow, enabled = vm.syncMounts.any { it.enabled }) { Text("Sync now") }
         Text("Android schedules background sync opportunistically. Sync now requests an immediate run.", style = MaterialTheme.typography.bodySmall)
         if (vm.busy) CircularProgressIndicator()
-        vm.notice?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
-        vm.error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+        vm.notice?.let { Text(it, style = MaterialTheme.typography.bodySmall, modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite }) }
+        vm.error?.let { Text(it, color = MaterialTheme.colorScheme.error, modifier = Modifier.semantics { liveRegion = LiveRegionMode.Assertive }) }
     }
 
     selectedConflict?.let { conflict ->

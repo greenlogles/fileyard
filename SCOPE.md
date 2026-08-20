@@ -546,6 +546,13 @@ states while folder navigation continues. A responsive Details panel is
 available from every row and centralizes supported metadata plus the existing
 sharing and version-history workflows.
 
+The responsive/accessibility pass added modal focus containment and restoration,
+announced errors and transfer progress, reduced-motion behavior, logical RTL
+positioning, compact transfer/Details layouts, Android live status semantics, and
+large-text-safe account controls. Web and Android production compilation pass;
+manual screen-reader, rotation, and physical-provider checks remain explicit
+release gates rather than being inferred from compilation.
+
 ### Second pass: P0–P2 delivered
 
 Everything in §10 below has since been built:

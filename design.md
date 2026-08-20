@@ -721,6 +721,7 @@ This section separates design direction from claims about the current build.
 - Android folder-sync cards persist last success, running/failed state, current path, progress count, and last error, with mount-scoped retry. Conflict review compares capped Markdown text previews and uses metadata-only presentation for binary files.
 - Token management names each granted capability, defaults new device credentials to the least authority their workflow needs, and keeps account and administration operations session-only.
 - Web file/folder uploads share a navigationally persistent transfer tray with explicit lifecycle and recovery actions. Every row exposes a responsive Details panel for metadata and entry into sharing/version history while preserving selection.
+- Accessibility implementation includes dialog focus containment/restoration, live error and transfer status, reduced motion, logical RTL positioning, compact Details/transfers, and large-text-safe Android account controls. Manual assistive-technology/device verification remains a release check.
 - Both: system dark mode foundations and responsive/native building blocks.
 
 ### Needs redesign or consolidation

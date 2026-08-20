@@ -1,4 +1,4 @@
-import { useEffect, type ReactNode } from "react";
+import { useEffect, useRef, type ReactNode } from "react";
 
 export function Modal({
   title, subtitle, children, onClose, onConfirm, confirmLabel = "OK", danger,
@@ -11,18 +11,32 @@ export function Modal({
   confirmLabel?: string;
   danger?: boolean;
 }) {
+  const dialog = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    const before = document.activeElement as HTMLElement | null;
+    dialog.current?.querySelector<HTMLElement>("input, button, select, textarea, [href], [tabindex]:not([tabindex='-1'])")?.focus();
+    return () => { before?.focus(); };
+  }, []);
+
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (e.key === "Escape") onClose();
       if (e.key === "Enter" && onConfirm && !(e.target instanceof HTMLTextAreaElement)) onConfirm();
+      if (e.key === "Tab" && dialog.current) {
+        const items = Array.from(dialog.current.querySelectorAll<HTMLElement>("input, button, select, textarea, [href], [tabindex]:not([tabindex='-1'])")).filter((x) => !x.hasAttribute("disabled"));
+        if (!items.length) return;
+        const first = items[0], last = items[items.length - 1];
+        if (e.shiftKey && document.activeElement === first) { e.preventDefault(); last.focus(); }
+        else if (!e.shiftKey && document.activeElement === last) { e.preventDefault(); first.focus(); }
+      }
     };
     window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
+    return () => { window.removeEventListener("keydown", onKey); };
   }, [onClose, onConfirm]);
 
   return (
     <div className="modal-backdrop" onClick={(e) => { if (e.target === e.currentTarget) onClose(); }}>
-      <div className="modal" role="dialog" aria-modal="true" aria-label={title}>
+      <div ref={dialog} className="modal" role="dialog" aria-modal="true" aria-label={title}>
         <h2>{title}</h2>
         {subtitle && <p className="sub">{subtitle}</p>}
         {children}

@@ -95,6 +95,7 @@ export function Browser({
   const uploadSeq = useRef(0);
   const uploadControllers = useRef(new Map<number, AbortController>());
   const detailsReturnFocus = useRef<HTMLElement | null>(null);
+  const detailsClose = useRef<HTMLButtonElement>(null);
   // The key handler is bound once; these refs let it read current state without
   // tearing down and rebinding the listener on every render.
   const sortedRef = useRef<Entry[]>([]);
@@ -153,6 +154,14 @@ export function Browser({
     setDetails(null);
     requestAnimationFrame(() => detailsReturnFocus.current?.focus());
   }
+
+  useEffect(() => {
+    if (!details) return;
+    detailsClose.current?.focus();
+    const escape = (e: KeyboardEvent) => { if (e.key === "Escape") closeDetails(); };
+    window.addEventListener("keydown", escape);
+    return () => window.removeEventListener("keydown", escape);
+  }, [details]);
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -656,8 +665,8 @@ export function Browser({
         onChange={(e) => { onPickFolder(e.target.files); e.target.value = ""; }} />
 
       <div className="content">
-        {error && <div className="banner error">{error}</div>}
-        {notice && <div className="banner info">{notice}</div>}
+        {error && <div className="banner error" role="alert">{error}</div>}
+        {notice && <div className="banner info" role="status">{notice}</div>}
 
         {loading ? (
           <div className="empty"><span className="spin" /></div>
@@ -802,7 +811,7 @@ export function Browser({
                       </button>
                       {actionMenu?.entry.path === e.path && (
                         <div id="file-action-menu" ref={actionMenuRef} className="file-action-menu" role="menu"
-                          style={{ top: actionMenu.top, right: actionMenu.right }}>
+                          style={{ top: actionMenu.top, insetInlineEnd: actionMenu.right }}>
                           <button role="menuitem" onClick={() => {
                             openDetails(e); setActionMenu(null);
                           }}><Icon name="file" size={17} /> Details</button>
@@ -890,7 +899,7 @@ export function Browser({
       {dragging && <div className="dropzone">Drop to upload into {path || space?.name || "this space"}</div>}
 
       {uploads.length > 0 && (
-        <div className="uploads">
+        <div className="uploads" aria-label="Transfers" aria-live="polite">
           <div className="uploads-head">
             <span style={{ flex: 1 }}>
               Transfers
@@ -909,7 +918,8 @@ export function Browser({
                 {t.state === "active" && <button className="btn sm ghost" onClick={() => uploadControllers.current.get(t.id)?.abort()}>Cancel</button>}
                 {(t.state === "failed" || t.state === "cancelled") && <button className="btn sm" onClick={() => void runUpload(t.file, t.targetPath, t.id)}>Retry</button>}
               </div>
-              <div className="bar">
+              <div className="bar" role="progressbar" aria-label={`Upload ${t.name}`}
+                aria-valuemin={0} aria-valuemax={t.total} aria-valuenow={t.sent}>
                 <div style={{ width: `${t.error ? 100 : (t.sent / Math.max(t.total, 1)) * 100}%` }} />
               </div>
             </div>
@@ -962,8 +972,8 @@ export function Browser({
       )}
 
       {details && (
-        <aside className="details-panel" aria-label={`Details for ${details.name}`}>
-          <div className="details-head"><h2>{details.name}</h2><button className="btn ghost" onClick={closeDetails} aria-label="Close details">×</button></div>
+        <aside className="details-panel" role="dialog" aria-modal="false" aria-label={`Details for ${details.name}`}>
+          <div className="details-head"><h2>{details.name}</h2><button ref={detailsClose} className="btn ghost" onClick={closeDetails} aria-label="Close details">×</button></div>
           <dl>
             <dt>Type</dt><dd>{details.isDir ? "Folder" : details.mimeType || details.ext || "File"}</dd>
             <dt>Location</dt><dd>{details.path}</dd>

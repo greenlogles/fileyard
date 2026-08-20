@@ -106,6 +106,14 @@ and cancel states. It remains visible while navigating folders. Every row's
 overflow menu opens a responsive Details panel for metadata, sharing, and
 version-history entry points.
 
+**Accessibility and compact layouts** — the web workspace has keyboard-trapped
+dialogs with focus restoration, announced errors/transfer progress, reduced
+motion support, logical RTL positioning, and 320px/mobile adaptations. Android
+uses labelled actions, live status announcements, scrollable screens, and
+large-text-safe account controls. Automated production builds cover both clients;
+manual TalkBack/browser-screen-reader and physical-device checks remain listed
+in their test matrices.
+
 ## What does not work yet
 
 Stated plainly so nothing here is a surprise:

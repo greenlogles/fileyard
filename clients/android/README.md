@@ -184,6 +184,11 @@ remove and restore the SAF grant, disconnect the network, fill destination
 storage, reboot, and force-stop during a staged replacement. Existing local and
 remote files must remain intact, and another configured mount must still run.
 
+Also run each physical row with the system's largest font setting, TalkBack,
+portrait and landscape rotation, and RTL developer mode. Verify every icon-only
+action has a useful announcement, status/errors are announced once, controls do
+not overlap, and the selected mount/conflict survives rotation.
+
 ## Known gaps
 
 - **Tested on an emulator (API 35), not on a physical device.** Vendor

@@ -130,7 +130,8 @@ Acceptance criteria:
 
 ## 7. Accessibility and responsive-state audit
 
-Status: pending
+Status: implementation complete; manual screen-reader and physical-device matrix
+pending
 
 Apply the acceptance checklist in `design.md` to the web and Android product,
 fixing findings rather than producing a report alone.
