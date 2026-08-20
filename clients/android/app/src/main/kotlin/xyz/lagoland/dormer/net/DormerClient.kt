@@ -122,6 +122,11 @@ class DormerClient(
         return Space.from(postJson(url, JSONObject().put("name", name)))
     }
 
+    fun storage(): StorageSummary {
+        val url = base.newBuilder().addPathSegments("api/me/quota").build()
+        return StorageSummary.from(getJson(url))
+    }
+
     fun list(spaceId: String, path: String, cursor: String = "", limit: Int = 0): Page {
         val url = base.newBuilder()
             .addPathSegments("api/spaces/$spaceId/files")

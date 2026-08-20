@@ -139,6 +139,11 @@ a:hover { text-decoration: underline; }
   min-width: 0;
 }
 .account-summary .grow { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.storage-summary { padding: 10px 16px 12px; color: var(--text-muted); }
+.storage-summary-row { display: flex; justify-content: space-between; gap: 8px; font-size: 12px; font-weight: 600; }
+.storage-meter { height: 6px; margin: 7px 0 6px; overflow: hidden; border-radius: 999px; background: var(--bg-active); }
+.storage-meter > span { display: block; height: 100%; border-radius: inherit; background: var(--accent); }
+.storage-summary-detail { font-size: 11px; color: var(--text-faint); line-height: 1.4; }
 .avatar {
   display: inline-flex;
   width: 30px;

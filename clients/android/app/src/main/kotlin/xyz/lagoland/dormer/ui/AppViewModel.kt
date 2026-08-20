@@ -23,6 +23,7 @@ import xyz.lagoland.dormer.net.DormerClient
 import xyz.lagoland.dormer.net.Entry
 import xyz.lagoland.dormer.net.SignIn
 import xyz.lagoland.dormer.net.Space
+import xyz.lagoland.dormer.net.StorageSummary
 import xyz.lagoland.dormer.net.Uploader
 import xyz.lagoland.dormer.sync.Resolution
 import xyz.lagoland.dormer.sync.SyncConflict
@@ -62,6 +63,8 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     var entries by mutableStateOf<List<Entry>>(emptyList())
         private set
     var uploadedCount by mutableStateOf(0)
+        private set
+    var storageSummary by mutableStateOf<StorageSummary?>(null)
         private set
     var backupEnabled by mutableStateOf(prefs.backupEnabled)
         private set
@@ -123,6 +126,11 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     fun refresh() = work {
         val c = client()
         spaces = c.spaces()
+        storageSummary = try {
+            c.storage()
+        } catch (e: ApiException) {
+            if (e.isNotFound) null else throw e
+        }
         uploadedCount = BackupQueue(getApplication()).let { q ->
             val n = q.uploadedCount()
             q.close()
@@ -366,6 +374,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         BackupWorker.schedule(getApplication(), prefs)
         SyncWorker.schedule(getApplication())
         spaces = emptyList()
+        storageSummary = null
         entries = emptyList()
         screen = Screen.SignIn
     }

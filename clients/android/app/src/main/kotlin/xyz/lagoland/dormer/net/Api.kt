@@ -75,6 +75,22 @@ data class Page(
     val nextCursor: String,
 )
 
+data class StorageSummary(
+    val quotaBytes: Long,
+    val usageBytes: Long,
+    val freeBytes: Long,
+    val totalBytes: Long,
+) {
+    companion object {
+        fun from(o: JSONObject) = StorageSummary(
+            quotaBytes = o.optLong("quotaBytes"),
+            usageBytes = o.optLong("usageBytes"),
+            freeBytes = o.optLong("freeBytes"),
+            totalBytes = o.optLong("totalBytes"),
+        )
+    }
+}
+
 /** An upload session in progress. */
 data class Upload(
     val id: String,

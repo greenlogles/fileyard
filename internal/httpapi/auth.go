@@ -137,9 +137,17 @@ func (s *Server) handleMeQuota(w http.ResponseWriter, r *http.Request) {
 		s.writeServiceErr(w, r, err)
 		return
 	}
+	var free, total int64
+	if s.selfcheck != nil {
+		// Capacity is supplementary. Quota information remains useful on a
+		// platform or backend where filesystem capacity cannot be measured.
+		free, total, _ = s.selfcheck.Capacity()
+	}
 	writeJSON(w, http.StatusOK, map[string]int64{
 		"quotaBytes": u.QuotaBytes,
 		"usageBytes": used,
+		"freeBytes":  free,
+		"totalBytes": total,
 	})
 }
 

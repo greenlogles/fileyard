@@ -73,6 +73,13 @@ func New(dataDir string, spaces *space.Service) *Runner {
 	return &Runner{dataDir: dataDir, spaces: spaces}
 }
 
+// Capacity reports the filesystem containing the data directory. It is kept
+// on Runner so API consumers use the same Bavail-based definition as the
+// health check: reserved blocks that this process cannot write are not free.
+func (r *Runner) Capacity() (free, total int64, err error) {
+	return diskFree(r.dataDir)
+}
+
 // Run executes every check. It never returns an error: a check that cannot be
 // performed is itself a finding worth reporting.
 func (r *Runner) Run(ctx context.Context) *Report {

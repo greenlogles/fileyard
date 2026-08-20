@@ -252,7 +252,7 @@ export const api = {
     request<{ recoveryCodes: string[]; note: string }>("POST", "/api/me/2fa/recovery", { password }),
   logout: () => request<void>("POST", "/api/auth/logout"),
   me: () => request<{ user: User; csrfToken: string }>("GET", "/api/me"),
-  meQuota: () => request<{ quotaBytes: number; usageBytes: number }>("GET", "/api/me/quota"),
+  meQuota: () => request<{ quotaBytes: number; usageBytes: number; freeBytes: number; totalBytes: number }>("GET", "/api/me/quota"),
   changePassword: (current: string, next: string) =>
     request<void>("POST", "/api/me/password", { current, new: next }),
 

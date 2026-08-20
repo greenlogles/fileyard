@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from "react";
-import { api, type Grant, type Space, type StorageConfig, type User } from "../api";
+import { api, formatBytes, type Grant, type Space, type StorageConfig, type User } from "../api";
 import { Browser } from "./Browser";
 import { StoragePicker } from "./StoragePicker";
 import { TrashView } from "./TrashView";
@@ -29,6 +29,11 @@ export function Workspace({ user, onSignOut }: { user: User; onSignOut: () => vo
   const [sidebarOpen, setSidebarOpen] = useState(false);
   const [search, setSearch] = useState("");
   const [spaceSettingsFor, setSpaceSettingsFor] = useState<Space | null>(null);
+  const [storage, setStorage] = useState<{ quotaBytes: number; usageBytes: number; freeBytes: number; totalBytes: number } | null>(null);
+
+  const loadStorage = useCallback(() => {
+    api.meQuota().then(setStorage).catch(() => setStorage(null));
+  }, []);
 
   const loadSpaces = useCallback(async () => {
     try {
@@ -47,7 +52,10 @@ export function Workspace({ user, onSignOut }: { user: User; onSignOut: () => vo
 
   useEffect(() => {
     void loadSpaces();
-  }, [loadSpaces]);
+    loadStorage();
+    const timer = window.setInterval(loadStorage, 60_000);
+    return () => window.clearInterval(timer);
+  }, [loadSpaces, loadStorage]);
 
   useEffect(() => {
     if (!sidebarOpen) return;
@@ -171,6 +179,9 @@ export function Workspace({ user, onSignOut }: { user: User; onSignOut: () => vo
         </div>
 
         <div className="spacer" />
+        {storage && (storage.quotaBytes > 0 || storage.totalBytes > 0) && (
+          <StorageUsage storage={storage} />
+        )}
         <div className="sidebar-section">
           <div className="account-summary">
             <span className="avatar" aria-hidden="true">{(user.displayName || user.email).slice(0, 1).toUpperCase()}</span>
@@ -287,6 +298,29 @@ export function Workspace({ user, onSignOut }: { user: User; onSignOut: () => vo
           )}
         </Modal>
       )}
+    </div>
+  );
+}
+
+function StorageUsage({ storage }: { storage: { quotaBytes: number; usageBytes: number; freeBytes: number; totalBytes: number } }) {
+  const quota = storage.quotaBytes > 0;
+  const used = quota ? storage.usageBytes : Math.max(0, storage.totalBytes - storage.freeBytes);
+  const total = quota ? storage.quotaBytes : storage.totalBytes;
+  const percent = total > 0 ? Math.min(100, Math.max(0, used / total * 100)) : 0;
+  return (
+    <div className="storage-summary" title={quota ? "Your account quota" : "Server data filesystem"}>
+      <div className="storage-summary-row">
+        <span>{quota ? "Storage" : "Server storage"}</span>
+        <span>{Math.round(percent)}%</span>
+      </div>
+      <div className="storage-meter" role="progressbar" aria-label="Storage used"
+        aria-valuemin={0} aria-valuemax={100} aria-valuenow={Math.round(percent)}>
+        <span style={{ width: `${percent}%` }} />
+      </div>
+      <div className="storage-summary-detail">
+        {formatBytes(used)} of {formatBytes(total)} used
+      </div>
+      {!quota && <div className="storage-summary-detail">{formatBytes(storage.freeBytes)} available</div>}
     </div>
   );
 }

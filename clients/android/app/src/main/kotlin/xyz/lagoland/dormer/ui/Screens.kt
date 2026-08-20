@@ -34,6 +34,7 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Card
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.FloatingActionButton
@@ -162,7 +163,7 @@ fun HomeScreen(vm: AppViewModel) {
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Column {
+            Column(Modifier.weight(1f)) {
                 Text("Files", style = MaterialTheme.typography.headlineMedium)
                 Text(
                     prefs.serverUrl,
@@ -175,6 +176,7 @@ fun HomeScreen(vm: AppViewModel) {
                     "Version ${xyz.lagoland.dormer.BuildConfig.VERSION_NAME}",
                     style = MaterialTheme.typography.bodySmall,
                 )
+                vm.storageSummary?.let { StorageUsage(it) }
             }
             IconButton(onClick = { vm.openSettings() }) {
                 Icon(Icons.Outlined.Settings, contentDescription = "Backup settings")
@@ -222,6 +224,24 @@ fun HomeScreen(vm: AppViewModel) {
             Text(prefs.username, style = MaterialTheme.typography.bodySmall)
             TextButton(onClick = { vm.signOut() }) { Text("Sign out") }
         }
+    }
+}
+
+@Composable
+private fun StorageUsage(storage: xyz.lagoland.dormer.net.StorageSummary) {
+    val quota = storage.quotaBytes > 0
+    val total = if (quota) storage.quotaBytes else storage.totalBytes
+    val used = if (quota) storage.usageBytes else (storage.totalBytes - storage.freeBytes).coerceAtLeast(0)
+    if (total <= 0) return
+    val progress = (used.toFloat() / total.toFloat()).coerceIn(0f, 1f)
+    Column(Modifier.padding(top = 8.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+            Text(if (quota) "Storage" else "Server storage", style = MaterialTheme.typography.labelSmall)
+            Text("${(progress * 100).toInt()}%", style = MaterialTheme.typography.labelSmall)
+        }
+        LinearProgressIndicator(progress = { progress }, modifier = Modifier.fillMaxWidth())
+        Text("${humanSize(used)} of ${humanSize(total)} used", style = MaterialTheme.typography.bodySmall)
+        if (!quota) Text("${humanSize(storage.freeBytes)} available", style = MaterialTheme.typography.bodySmall)
     }
 }
 

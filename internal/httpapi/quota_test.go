@@ -17,6 +17,7 @@ import (
 	"github.com/greenlogles/dormer/internal/files"
 	"github.com/greenlogles/dormer/internal/index"
 	"github.com/greenlogles/dormer/internal/quota"
+	"github.com/greenlogles/dormer/internal/selfcheck"
 	"github.com/greenlogles/dormer/internal/space"
 )
 
@@ -44,7 +45,8 @@ func newQuotaFixture(t *testing.T) *quotaFixture {
 	if err != nil {
 		t.Fatal(err)
 	}
-	spaces := space.NewService(d, filepath.Join(t.TempDir(), "spaces"))
+	dataDir := t.TempDir()
+	spaces := space.NewService(d, filepath.Join(dataDir, "spaces"))
 	sp, err := spaces.Create(ctx, "S", u.ID, true)
 	if err != nil {
 		t.Fatal(err)
@@ -63,14 +65,15 @@ func newQuotaFixture(t *testing.T) *quotaFixture {
 	}
 
 	srv := New(Deps{
-		Config: config.Config{},
-		Log:    log,
-		Auth:   as,
-		Spaces: spaces,
-		Files:  fileSvc,
-		Index:  idx,
-		Quota:  q,
-		UI:     http.NotFoundHandler(),
+		Config:    config.Config{},
+		Log:       log,
+		Auth:      as,
+		Spaces:    spaces,
+		Files:     fileSvc,
+		Index:     idx,
+		Quota:     q,
+		SelfCheck: selfcheck.New(dataDir, spaces),
+		UI:        http.NotFoundHandler(),
 	})
 	return &quotaFixture{
 		h: srv.Handler(), authSvc: as, adminToken: adminTok.Token, userToken: userTok.Token,
@@ -152,12 +155,17 @@ func TestMeQuotaReportsOwnUsage(t *testing.T) {
 	var got struct {
 		QuotaBytes int64 `json:"quotaBytes"`
 		UsageBytes int64 `json:"usageBytes"`
+		FreeBytes  int64 `json:"freeBytes"`
+		TotalBytes int64 `json:"totalBytes"`
 	}
 	if err := json.Unmarshal(w.Body.Bytes(), &got); err != nil {
 		t.Fatal(err)
 	}
 	if got.UsageBytes != 10 {
 		t.Errorf("usageBytes = %d, want 10", got.UsageBytes)
+	}
+	if got.FreeBytes <= 0 || got.TotalBytes <= 0 || got.FreeBytes > got.TotalBytes {
+		t.Errorf("invalid filesystem capacity: free=%d total=%d", got.FreeBytes, got.TotalBytes)
 	}
 }
 
