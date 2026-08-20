@@ -31,6 +31,7 @@ import xyz.lagoland.dormer.sync.SyncMount
 import xyz.lagoland.dormer.sync.SyncRunner
 import xyz.lagoland.dormer.sync.SyncStore
 import xyz.lagoland.dormer.sync.SyncWorker
+import xyz.lagoland.dormer.sync.DocumentTree
 import java.io.IOException
 
 sealed interface Screen {
@@ -42,6 +43,7 @@ sealed interface Screen {
 }
 
 data class OpenRequest(val uri: Uri, val mimeType: String)
+data class ConflictComparison(val local: String?, val remote: String?, val note: String)
 
 class AppViewModel(app: Application) : AndroidViewModel(app) {
     val prefs = Prefs(app)
@@ -75,6 +77,8 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     var syncMounts by mutableStateOf<List<SyncMount>>(emptyList())
         private set
     var syncConflicts by mutableStateOf<List<SyncConflict>>(emptyList())
+        private set
+    var conflictComparison by mutableStateOf<ConflictComparison?>(null)
         private set
     var selectedVaultUri by mutableStateOf<Uri?>(null)
         private set
@@ -341,6 +345,23 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun syncNow() { SyncWorker.runNow(getApplication()); notice = "Sync requested" }
+    fun retrySync(mount: SyncMount) { SyncWorker.runNow(getApplication(), mount.id); notice = "Retry requested for ${mount.name}" }
+
+    fun loadConflictComparison(conflict: SyncConflict) = work {
+        conflictComparison = null
+        val mount = syncMounts.firstOrNull { it.id == conflict.mountId } ?: return@work
+        if (!conflict.path.endsWith(".md", ignoreCase = true)) {
+            conflictComparison = ConflictComparison(null, null, "Binary comparison is not available. Phone tag: ${conflict.localTag.ifEmpty { "missing" }} · Server etag: ${conflict.remoteETag.ifEmpty { "missing" }}")
+            return@work
+        }
+        val tree = DocumentTree(getApplication<Application>().contentResolver, Uri.parse(mount.treeUri))
+        val local = tree.scan()[conflict.path]?.let { doc -> tree.open(doc).use { String(it.readNBytes(256 * 1024), Charsets.UTF_8) } }
+        val remotePath = listOf(mount.remoteRoot, conflict.path).filter { it.isNotEmpty() }.joinToString("/")
+        val remote = runCatching { client().open(mount.spaceId, remotePath).use { String(it.byteStream().readNBytes(256 * 1024), Charsets.UTF_8) } }.getOrNull()
+        conflictComparison = ConflictComparison(local, remote, "Markdown preview is limited to 256 KiB per copy.")
+    }
+
+    fun clearConflictComparison() { conflictComparison = null }
 
     fun resolveConflict(conflict: SyncConflict, resolution: Resolution, rename: String = "") = work {
         SyncStore(getApplication()).use { store -> SyncRunner(getApplication(), client(), store).resolve(conflict.id, resolution, rename) }

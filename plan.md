@@ -80,7 +80,7 @@ Acceptance criteria:
 
 ## 4. Android sync status, progress, and Markdown conflict comparison
 
-Status: pending
+Status: complete
 
 Give the user enough durable information to trust and resolve synchronization.
 

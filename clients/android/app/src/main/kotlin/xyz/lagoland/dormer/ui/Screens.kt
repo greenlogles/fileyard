@@ -397,7 +397,7 @@ fun SyncScreen(vm: AppViewModel, onChooseVault: () -> Unit) {
             Text("Needs your decision", style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.error)
             vm.syncConflicts.forEach { conflict ->
                 val mount = vm.syncMounts.firstOrNull { it.id == conflict.mountId }
-                Card(Modifier.fillMaxWidth().clickable { selectedConflict = conflict }) {
+                Card(Modifier.fillMaxWidth().clickable { selectedConflict = conflict; vm.loadConflictComparison(conflict) }) {
                     Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                         Text(conflict.path, style = MaterialTheme.typography.titleSmall)
                         Text("${mount?.name.orEmpty()} · Both copies are preserved", style = MaterialTheme.typography.bodySmall)
@@ -419,6 +419,14 @@ fun SyncScreen(vm: AppViewModel, onChooseVault: () -> Unit) {
                         Switch(mount.enabled, onCheckedChange = { vm.setSyncEnabled(mount, it) })
                     }
                     Text(mount.lastRun.ifEmpty { "Not synchronized yet" }, style = MaterialTheme.typography.bodySmall)
+                    if (mount.state == "running") {
+                        LinearProgressIndicator(Modifier.fillMaxWidth())
+                        Text("${mount.progressDone} checked${mount.currentPath.takeIf(String::isNotEmpty)?.let { " · $it" }.orEmpty()}", style = MaterialTheme.typography.bodySmall)
+                    }
+                    if (mount.lastError.isNotEmpty()) {
+                        Text(mount.lastError, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
+                        TextButton(onClick = { vm.retrySync(mount) }) { Text("Retry this folder") }
+                    }
                     TextButton(onClick = { removeMount = mount }) { Text("Remove sync") }
                 }
             }
@@ -431,7 +439,7 @@ fun SyncScreen(vm: AppViewModel, onChooseVault: () -> Unit) {
     }
 
     selectedConflict?.let { conflict ->
-        ConflictDialog(conflict, onDismiss = { selectedConflict = null }) { resolution, name ->
+        ConflictDialog(conflict, vm.conflictComparison, onDismiss = { selectedConflict = null; vm.clearConflictComparison() }) { resolution, name ->
             vm.resolveConflict(conflict, resolution, name)
             selectedConflict = null
         }
@@ -489,7 +497,7 @@ private fun AddSyncMountCard(vm: AppViewModel) {
 }
 
 @Composable
-private fun ConflictDialog(conflict: SyncConflict, onDismiss: () -> Unit, resolve: (Resolution, String) -> Unit) {
+private fun ConflictDialog(conflict: SyncConflict, comparison: ConflictComparison?, onDismiss: () -> Unit, resolve: (Resolution, String) -> Unit) {
     var renameMode by remember { mutableStateOf<Resolution?>(null) }
     var rename by remember(conflict.path) { mutableStateOf(conflict.path.substringBeforeLast('/', "").let { p -> if (p.isEmpty()) "copy-${conflict.path}" else "$p/copy-${conflict.path.substringAfterLast('/')}" }) }
     AlertDialog(
@@ -499,6 +507,11 @@ private fun ConflictDialog(conflict: SyncConflict, onDismiss: () -> Unit, resolv
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text(conflict.path)
                 Text("Dormer stopped syncing this file before replacing either copy. Choose which version should become canonical.", style = MaterialTheme.typography.bodySmall)
+                comparison?.let {
+                    Text(it.note, style = MaterialTheme.typography.bodySmall)
+                    it.local?.let { body -> Text("Phone copy", style = MaterialTheme.typography.labelLarge); Text(body, style = MaterialTheme.typography.bodySmall, maxLines = 10) }
+                    it.remote?.let { body -> Text("Server copy", style = MaterialTheme.typography.labelLarge); Text(body, style = MaterialTheme.typography.bodySmall, maxLines = 10) }
+                }
                 if (conflict.kind == ConflictKind.BOTH_CHANGED || conflict.kind == ConflictKind.BOTH_EXIST) {
                     Button(onClick = { resolve(Resolution.KEEP_BOTH, "") }, modifier = Modifier.fillMaxWidth()) { Text("Keep both") }
                 }

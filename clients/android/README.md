@@ -153,6 +153,13 @@ a revoked folder grant or removed server grant pauses that mount without
 preventing later mounts from running. Network/server failures request a retry,
 while the mount records a readable last error for the app.
 
+The Folder sync screen reads durable status from the private database. Each
+mount shows its last successful run, running/failed state, current path and
+checked count, plus a retry action scoped to that mount. Conflict notifications
+deep-link to the exact durable conflict. Markdown conflicts show phone and
+server previews capped at 256 KiB per copy; other files show their local tag and
+server etag because a text diff would be misleading.
+
 ## Physical-device verification matrix
 
 The automated suite proves batch isolation, retry/stop decisions, cancellation

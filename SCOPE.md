@@ -361,6 +361,13 @@ recorded as recoverable mount states rather than allowing one bad mount to stop
 the rest. Emulator and automated behavior is verified; the Pixel plus non-AOSP
 physical-provider matrix remains an explicit release gate in the Android README.
 
+The private sync database also owns the user-visible mount state: last success,
+running/failed state, current path, checked count, and last error. A retry can
+target one mount. Conflict review reads at most 256 KiB from each Markdown copy
+for comparison; binary conflicts show validators and resolution choices without
+claiming to provide a meaningful diff. Notification intents identify the exact
+durable conflict row, so review survives process death.
+
 ---
 
 ## 6. Storage backend interface

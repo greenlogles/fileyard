@@ -29,16 +29,22 @@ class SyncWorker(context: Context, params: WorkerParameters) : CoroutineWorker(c
         val store = SyncStore(applicationContext)
         try {
             setForeground(notification("Preparing folder sync", 0, 0))
-            val runner = SyncRunner(applicationContext, DormerClient(prefs.serverUrl, prefs.token), store) { isStopped }
-            val mounts = store.mounts().filter { it.enabled }
+            val requestedMount = inputData.getLong("mount_id", 0)
+            val mounts = store.mounts().filter { it.enabled && (requestedMount == 0L || it.id == requestedMount) }
             val outcome = runMountBatch(
                 mounts = mounts,
-                run = { runner.run(it) },
+                run = { mount ->
+                    store.start(mount.id)
+                    var done = 0
+                    SyncRunner(applicationContext, DormerClient(prefs.serverUrl, prefs.token), store, { isStopped }) { path ->
+                        store.progress(mount.id, path, ++done)
+                    }.run(mount)
+                },
                 onStart = { mount, index, total ->
                     setForegroundAsync(notification("Syncing ${mount.name}", index, total))
                 },
                 onFailure = { mount, error ->
-                    store.setLastRun(mount.id, failureText(error))
+                    store.fail(mount.id, failureText(error))
                     when {
                         error is ApiException && error.isUnauthorized -> MountFailureAction.STOP
                         error is ApiException && error.isForbidden -> MountFailureAction.CONTINUE
@@ -109,9 +115,15 @@ class SyncWorker(context: Context, params: WorkerParameters) : CoroutineWorker(c
             )
         }
         fun runNow(context: Context) {
+            runNow(context, null)
+        }
+
+        fun runNow(context: Context, mountId: Long?) {
             WorkManager.getInstance(context).enqueueUniqueWork(
-                NOW, ExistingWorkPolicy.KEEP,
-                OneTimeWorkRequestBuilder<SyncWorker>().setConstraints(constraints).build(),
+                if (mountId == null) NOW else "$NOW-$mountId", ExistingWorkPolicy.KEEP,
+                OneTimeWorkRequestBuilder<SyncWorker>().setConstraints(constraints).apply {
+                    if (mountId != null) setInputData(androidx.work.workDataOf("mount_id" to mountId))
+                }.build(),
             )
         }
     }

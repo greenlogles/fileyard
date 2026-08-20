@@ -718,6 +718,7 @@ This section separates design direction from claims about the current build.
 - Web: spaces sidebar, Shared with me grants, breadcrumbs, search, list/grid, sorting, selection, keyboard navigation, drag/drop, upload progress, trash, preview, shares, versions, settings, notifications, and admin surfaces.
 - Android: token-based sign-in, 2FA, space browsing, thumbnails, upload, download/open, rename, move, share link, trash action, photo-backup settings/status, and full SAF folder sync to a space or subfolder. Folder sync follows the server journal and presents durable conflicts; physical vendor document providers remain unverified.
 - Android folder sync uses foreground data-sync work for long runs, exposes cancellation, and isolates mount failures. Pixel and non-AOSP physical-provider verification remains a documented release gate.
+- Android folder-sync cards persist last success, running/failed state, current path, progress count, and last error, with mount-scoped retry. Conflict review compares capped Markdown text previews and uses metadata-only presentation for binary files.
 - Both: system dark mode foundations and responsive/native building blocks.
 
 ### Needs redesign or consolidation

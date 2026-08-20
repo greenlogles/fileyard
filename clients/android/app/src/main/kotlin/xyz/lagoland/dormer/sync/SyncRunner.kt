@@ -18,6 +18,7 @@ class SyncRunner(
     private val client: DormerClient,
     private val store: SyncStore,
     private val stopped: () -> Boolean = { false },
+    private val onPath: (String) -> Unit = {},
 ) {
     fun run(mount: SyncMount): SyncOutcome {
         ensureRunning()
@@ -59,7 +60,7 @@ class SyncRunner(
     )
 
     private fun finish(mount: SyncMount) {
-        store.setLastRun(mount.id, "Last sync: ${java.text.DateFormat.getDateTimeInstance().format(java.util.Date())}")
+        store.succeed(mount.id, "Last sync: ${java.text.DateFormat.getDateTimeInstance().format(java.util.Date())}")
     }
 
     private fun fullReconcile(mount: SyncMount): SyncOutcome {
@@ -76,6 +77,7 @@ class SyncRunner(
             .sortedWith(compareBy<String>({ it.count { ch -> ch == '/' } }, { it }))
         for (path in paths) {
             ensureRunning()
+            onPath(path)
             if (path in blocked || blocked.any { path.startsWith("$it/") }) continue
             val l = local[path]
             val r = remote[path]
@@ -164,6 +166,7 @@ class SyncRunner(
             return applyRemoteRename(mount, tree, change, oldPath, newPath, tracked, blocked)
         }
         val path = newPath ?: return SyncOutcome(0, 0)
+        onPath(path)
         if (path in blocked || blocked.any { path.startsWith("$it/") }) return SyncOutcome(0, 0)
         val local = tree.scan()[path]
         val old = tracked[path]
@@ -282,6 +285,7 @@ class SyncRunner(
             .sortedWith(compareBy<String>({ it.count { ch -> ch == '/' } }, { it }))
         for (path in paths) {
             ensureRunning()
+            onPath(path)
             if (path in blocked || blocked.any { path.startsWith("$it/") }) continue
             val doc = local[path]
             val old = tracked[path]
