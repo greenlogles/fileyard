@@ -67,6 +67,13 @@ release-clients: ## cross-compile the desktop sync client into dist/
 			-ldflags="$$flags" -o ../dist/dormer-sync-$$os-$$arch$$ext ./cmd/dormer-sync ) || exit 1; \
 	done
 	@echo "done:" && ls -lh dist/dormer-sync-*
+	@for p in $(PLATFORMS); do \
+		os=$${p%/*}; arch=$${p#*/}; ext=""; \
+		[ "$$os" = "windows" ] && ext=".exe"; \
+		echo "  building dist/dormer-cli-$$os-$$arch$$ext"; \
+		( cd clients && CGO_ENABLED=0 GOOS=$$os GOARCH=$$arch go build -trimpath \
+			-ldflags="$(LDFLAGS)" -o ../dist/dormer-cli-$$os-$$arch$$ext ./cmd/dormer-cli ) || exit 1; \
+	done
 
 docker: ## build the runtime image
 	docker build --build-arg VERSION=$(VERSION) --build-arg COMMIT=$(COMMIT) -t dormer:$(VERSION) .
