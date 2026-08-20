@@ -46,6 +46,13 @@ func NewTrashService(files *Service, database *db.DB, retention time.Duration) *
 // inside the space rather than in one global location that might be a different
 // mount.
 func (t *TrashService) Delete(ctx context.Context, spaceID, filePath, userID string) (*TrashItem, error) {
+	return t.DeleteIfMatch(ctx, spaceID, filePath, userID, "")
+}
+
+// DeleteIfMatch moves a path to trash only when it is still the version the
+// caller observed. An empty expectedETag keeps interactive/browser deletion
+// unconditional for backwards compatibility.
+func (t *TrashService) DeleteIfMatch(ctx context.Context, spaceID, filePath, userID, expectedETag string) (*TrashItem, error) {
 	clean, err := vfs.CleanPath(filePath)
 	if err != nil {
 		return nil, err
@@ -53,6 +60,7 @@ func (t *TrashService) Delete(ctx context.Context, spaceID, filePath, userID str
 	if clean == "" {
 		return nil, fmt.Errorf("%w: cannot delete the space root", ErrIsDir)
 	}
+	defer t.files.lock(spaceID, clean)()
 
 	backend, err := t.files.spaces.Backend(ctx, spaceID)
 	if err != nil {
@@ -60,7 +68,13 @@ func (t *TrashService) Delete(ctx context.Context, spaceID, filePath, userID str
 	}
 	fi, err := backend.Stat(ctx, clean)
 	if err != nil {
+		if expectedETag != "" && errors.Is(err, storage.ErrNotFound) {
+			return nil, t.files.newConflict(ctx, spaceID, clean, storage.FileInfo{}, false)
+		}
 		return nil, mapStorageErr(err)
+	}
+	if expectedETag != "" && makeETag(fi) != expectedETag {
+		return nil, t.files.newConflict(ctx, spaceID, clean, fi, true)
 	}
 
 	size := fi.Size

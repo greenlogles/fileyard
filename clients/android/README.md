@@ -127,10 +127,23 @@ transferring; reporting that as "backed up 4,000 items" is a confident wrong
 number, and one of those teaches a user to distrust the whole screen.
 
 **Folder-sync state stays in the app's private SQLite database**, never in the
-selected vault. Each pass snapshots both sides before writing. A tracked path
-that changed on both sides becomes a durable conflict, and unrelated paths keep
-syncing. Replacement downloads are staged as sibling documents before the old
-document is removed, because SAF does not expose POSIX `rename(2)`.
+selected vault. A new mount takes a server journal cursor and performs one full
+reconciliation. Later passes pull and apply journal pages before scanning and
+pushing local edits, so the server tree is not listed in full every time. The
+cursor advances only after a complete page and its tracking/conflict state are
+durable. If the server has pruned the cursor, the app takes a new cursor, repeats
+the full reconciliation, catches up from that cursor, and only then pushes.
+
+Remote renames carry a stable file ID and are applied as local SAF moves where
+the document provider permits it. A tracked path that changed on both sides is
+instead frozen as a durable conflict, and unrelated paths keep syncing.
+Local deletions carry the remote etag last recorded for that path. If the server
+copy was edited or renamed first, Dormer refuses the delete and records a
+conflict instead of moving the newer copy to trash.
+Replacement downloads are staged as sibling documents before the old document
+is removed, because SAF does not expose POSIX `rename(2)`. The local document
+tree is still scanned in full on each pass: SAF has no portable filesystem
+change journal, and provider timestamps and move support vary.
 
 ## Known gaps
 
@@ -149,6 +162,9 @@ document is removed, because SAF does not expose POSIX `rename(2)`.
   SAF capabilities and timestamp precision vary between phone vendors and cloud
   document providers; physical-device testing is required before calling it
   production-ready.
+- **A provider that cannot perform a remote directory move is stopped as a
+  conflict.** Dormer does not emulate the move by deleting and rebuilding the
+  tree, because interruption could lose data.
 - **No item-level backup progress in the UI** beyond the notification, and no
   list of what failed -- the queue records it, nothing displays it yet.
 - **minSdk 29** (Android 10). Older devices are not supported at all, so that

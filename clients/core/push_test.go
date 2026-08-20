@@ -235,9 +235,18 @@ func (s *spaceServer) start(t *testing.T) *Client {
 			json.NewEncoder(w).Encode(s.entry(p))
 
 		case r.Method == http.MethodDelete && strings.HasSuffix(r.URL.Path, "/file"):
-			if _, ok := s.files[p]; !ok {
+			current, ok := s.files[p]
+			if !ok {
 				w.WriteHeader(http.StatusNotFound)
 				json.NewEncoder(w).Encode(map[string]string{"error": "not found"})
+				return
+			}
+			ifMatch := strings.Trim(r.Header.Get("If-Match"), `"`)
+			if ifMatch != "" && ifMatch != etagOf(current) {
+				w.WriteHeader(http.StatusPreconditionFailed)
+				json.NewEncoder(w).Encode(map[string]any{
+					"error": "the file changed", "path": p, "current": s.entry(p),
+				})
 				return
 			}
 			delete(s.files, p)
@@ -482,7 +491,7 @@ func TestADifferentUntrackedFileIsForked(t *testing.T) {
 func TestALocalDeleteIsCarriedToTheServer(t *testing.T) {
 	s := &spaceServer{files: map[string]string{"gone.txt": "x"}}
 	tree := newTree()
-	tree.changes = []vfs.LocalChange{{Kind: vfs.LocalDelete, Path: "gone.txt"}}
+	tree.changes = []vfs.LocalChange{{Kind: vfs.LocalDelete, Path: "gone.txt", ETag: etagOf("x")}}
 
 	e := pushEngine(t, s, tree, Mount{})
 	if err := e.pushOnce(context.Background()); err != nil {
@@ -496,13 +505,32 @@ func TestALocalDeleteIsCarriedToTheServer(t *testing.T) {
 	}
 }
 
+func TestALocalDeleteDoesNotEraseANewerServerEdit(t *testing.T) {
+	s := &spaceServer{files: map[string]string{"notes.txt": "new server contents"}}
+	tree := newTree()
+	tree.changes = []vfs.LocalChange{{
+		Kind: vfs.LocalDelete, Path: "notes.txt", ETag: etagOf("old contents"),
+	}}
+
+	e := pushEngine(t, s, tree, Mount{})
+	if err := e.pushOnce(context.Background()); err == nil {
+		t.Fatal("stale delete was reported as successful")
+	}
+	if got := s.files["notes.txt"]; got != "new server contents" {
+		t.Fatalf("new server edit was deleted: %q", got)
+	}
+	if len(tree.forgot) != 0 {
+		t.Fatalf("stale delete was forgotten locally: %v", tree.forgot)
+	}
+}
+
 func TestALocalDeleteInAPrefixedMountStaysWithinTheSelectedFolder(t *testing.T) {
 	s := &spaceServer{files: map[string]string{
 		"Work/Reports/gone.txt": "x",
 		"Work/Private/keep.txt": "y",
 	}}
 	tree := newTree()
-	tree.changes = []vfs.LocalChange{{Kind: vfs.LocalDelete, Path: "gone.txt"}}
+	tree.changes = []vfs.LocalChange{{Kind: vfs.LocalDelete, Path: "gone.txt", ETag: etagOf("x")}}
 
 	e := pushEngine(t, s, tree, Mount{Prefix: "Work/Reports"})
 	if err := e.pushOnce(context.Background()); err != nil {

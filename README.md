@@ -378,10 +378,17 @@ one call rather than iterating files.
 
 **Android** backs up a phone's camera roll in the background — optionally into
 a per-device subfolder, so two phones backing up to one space don't collide —
-and can browse, download, and upload to any space you belong to. A share-sheet
-target ("Send to Dormer") uploads from any other app. CI attaches a debug APK
-to every build as an artifact; there is no Play Store listing yet (see
-`clients/android/README.md`).
+and can browse, download, and upload to any space you belong to. It can also
+keep a user-selected document tree, including a complete Obsidian vault, in
+two-way sync with a space or subfolder. Remote changes arrive through the change
+journal before local edits are scanned and pushed; conflicts are held for an
+explicit choice rather than silently overwriting either copy. Tracked deletions
+are conditional too, so an offline device cannot delete a newer server edit when
+it reconnects. A share-sheet
+target ("Send to Dormer") uploads from any other app. Folder sync is currently
+verified only with the API 35 emulator document provider, not physical/vendor
+providers. CI attaches a debug APK to every build as an artifact; there is no
+Play Store listing yet (see `clients/android/README.md`).
 
 Neither client exists on iOS. See `SCOPE.md` §5 for the reasoning behind
 building these instead of, say, mimicking an existing sync protocol.

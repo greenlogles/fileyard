@@ -48,3 +48,14 @@ flags, then environment, then config. Sync runs continuously until interrupted;
 Cursor and file tracking data are stored outside the synced folder. By default
 the CLI uses the platform config directory; set `--state-dir` for containers or
 service accounts so restarts resume from the prior cursor.
+
+## Android folder sync
+
+The native Android app maps a Storage Access Framework document tree to a space
+or subfolder. Its first pass performs a full reconciliation; later passes apply
+the server change journal before scanning and pushing local edits. Cursors and
+stable file IDs live in the app-private database, not in the selected folder.
+Both Android and desktop sync send the last observed etag when deleting a
+tracked path; a newer server edit or rename is a 412 conflict and is preserved.
+See [`android/README.md`](android/README.md) for setup, conflict behavior, tests,
+and the current physical-device limitations.

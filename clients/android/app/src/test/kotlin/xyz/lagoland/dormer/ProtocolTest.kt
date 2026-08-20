@@ -148,6 +148,23 @@ class ProtocolTest : ServerTest() {
     }
 
     @Test
+    fun `a stale conditional delete cannot erase a newer edit`() {
+        val dir = scratch("conditional-delete")
+        val path = "$dir/note.md"
+        client.write(spaceId, path, 3, open = { ByteArrayInputStream("old".toByteArray()) })
+        val stale = client.listAll(spaceId, dir).single().etag
+        client.write(spaceId, path, 3, ifMatch = stale, open = { ByteArrayInputStream("new".toByteArray()) })
+
+        try {
+            client.delete(spaceId, path, stale)
+            fail("a stale conditional delete succeeded")
+        } catch (e: ApiException) {
+            assertEquals(412, e.status)
+            assertEquals("new", client.open(spaceId, path).use { it.string() })
+        }
+    }
+
+    @Test
     fun `paging returns every entry once`() {
         val dir = scratch("paging")
         repeat(5) { client.createFolder(spaceId, "$dir/f$it") }
@@ -166,6 +183,31 @@ class ProtocolTest : ServerTest() {
         assertTrue("expected more than one page, got $pages", pages > 1)
         assertEquals(listOf("f0", "f1", "f2", "f3", "f4"), seen.sorted())
         assertEquals(seen.size, seen.toSet().size)
+    }
+
+    @Test
+    fun `change journal pages preserve identity across a rename`() {
+        val dir = scratch("journal")
+        val cursor = client.changes(spaceId).cursor
+        val original = "$dir/old.md"
+        val renamed = "$dir/new.md"
+        val bytes = "journal".toByteArray()
+        client.write(spaceId, original, bytes.size.toLong()) { ByteArrayInputStream(bytes) }
+        client.move(spaceId, original, renamed)
+
+        val changes = mutableListOf<xyz.lagoland.dormer.net.Change>()
+        var since = cursor
+        do {
+            val page = client.changes(spaceId, since, limit = 1)
+            changes += page.changes
+            since = page.cursor
+        } while (page.more)
+
+        val create = changes.first { it.kind == "create" && it.path == original }
+        val move = changes.first { it.kind == "rename" && it.path == renamed }
+        assertEquals(original, move.oldPath)
+        assertTrue("create had no stable identity", create.fileId.isNotEmpty())
+        assertEquals(create.fileId, move.fileId)
     }
 
     @Test

@@ -127,6 +127,15 @@ class DormerClient(
         return StorageSummary.from(getJson(url))
     }
 
+    /** Omit [since] for the current journal position; zero is a real cursor. */
+    fun changes(spaceId: String, since: Long? = null, limit: Int = 1000): ChangeFeed {
+        val url = base.newBuilder().addPathSegments("api/spaces/$spaceId/changes").apply {
+            since?.let { addQueryParameter("since", it.toString()) }
+            addQueryParameter("limit", limit.toString())
+        }.build()
+        return ChangeFeed.from(getJson(url))
+    }
+
     fun list(spaceId: String, path: String, cursor: String = "", limit: Int = 0): Page {
         val url = base.newBuilder()
             .addPathSegments("api/spaces/$spaceId/files")
@@ -175,13 +184,16 @@ class DormerClient(
     }
 
     /** Moves a file or folder to the space's trash. */
-    fun delete(spaceId: String, path: String) {
+    fun delete(spaceId: String, path: String, ifMatch: String = "") {
         val url = base.newBuilder()
             .addPathSegments("api/spaces/$spaceId/file")
             .addQueryParameter("path", path)
             .build()
         try {
-            call(Request.Builder().url(url).delete()).close()
+            val request = Request.Builder().url(url).delete().apply {
+                if (ifMatch.isNotEmpty()) header("If-Match", ifMatch)
+            }
+            call(request).close()
         } catch (e: ApiException) {
             if (!e.isNotFound) throw e
         }

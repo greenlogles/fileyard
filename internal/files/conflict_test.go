@@ -182,6 +182,45 @@ func TestWritingToADeletedFileIsAConflict(t *testing.T) {
 	}
 }
 
+func TestDeletingAChangedFileIsAConflict(t *testing.T) {
+	svc, trash, spaceID, userID := newTrashFixture(t)
+	ctx := context.Background()
+	writeVia(t, svc, spaceID, "doc.txt", "original")
+	stale, err := svc.Stat(ctx, spaceID, "doc.txt")
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeVia(t, svc, spaceID, "doc.txt", "new server contents")
+
+	_, err = trash.DeleteIfMatch(ctx, spaceID, "doc.txt", userID, stale.ETag)
+	if err == nil {
+		t.Fatal("a delete based on a stale etag was accepted")
+	}
+	var conflict *Conflict
+	if !errors.As(err, &conflict) || conflict.Current == nil {
+		t.Fatalf("error = %v, want conflict with current state", err)
+	}
+	if got := readVia(t, svc, spaceID, "doc.txt"); got != "new server contents" {
+		t.Fatalf("refused delete changed the file: %q", got)
+	}
+}
+
+func TestDeletingAnAlreadyDeletedFileWithAValidatorIsAConflict(t *testing.T) {
+	svc, trash, spaceID, userID := newTrashFixture(t)
+	ctx := context.Background()
+	writeVia(t, svc, spaceID, "doc.txt", "original")
+	stale, _ := svc.Stat(ctx, spaceID, "doc.txt")
+	if _, err := trash.Delete(ctx, spaceID, "doc.txt", userID); err != nil {
+		t.Fatal(err)
+	}
+
+	_, err := trash.DeleteIfMatch(ctx, spaceID, "doc.txt", userID, stale.ETag)
+	var conflict *Conflict
+	if !errors.As(err, &conflict) || conflict.Current != nil {
+		t.Fatalf("error = %v, want deleted-state conflict", err)
+	}
+}
+
 // Fork is the resolution step: keep both, never overwrite.
 func TestForkKeepsBothCopies(t *testing.T) {
 	svc, _, spaceID, _ := newTrashFixture(t)

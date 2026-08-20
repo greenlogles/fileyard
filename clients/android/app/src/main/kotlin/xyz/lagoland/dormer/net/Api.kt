@@ -91,6 +91,46 @@ data class StorageSummary(
     }
 }
 
+data class Change(
+    val seq: Long,
+    val fileId: String,
+    val path: String,
+    val kind: String,
+    val oldPath: String,
+    val isDir: Boolean,
+    val size: Long,
+    val modTime: String,
+    val etag: String,
+) {
+    companion object {
+        fun from(o: JSONObject) = Change(
+            seq = o.optLong("seq"), fileId = o.optString("fileId"),
+            path = o.optString("path"), kind = o.optString("kind"),
+            oldPath = o.optString("oldPath"), isDir = o.optBoolean("isDir"),
+            size = o.optLong("size"), modTime = o.optString("modTime"),
+            etag = o.optString("etag"),
+        )
+    }
+}
+
+data class ChangeFeed(
+    val changes: List<Change>,
+    val cursor: Long,
+    val more: Boolean,
+    val resyncRequired: Boolean,
+) {
+    companion object {
+        fun from(o: JSONObject): ChangeFeed {
+            val a = o.optJSONArray("changes")
+            return ChangeFeed(
+                changes = if (a == null) emptyList() else (0 until a.length()).map { Change.from(a.getJSONObject(it)) },
+                cursor = o.optLong("cursor"), more = o.optBoolean("more"),
+                resyncRequired = o.optBoolean("resyncRequired"),
+            )
+        }
+    }
+}
+
 /** An upload session in progress. */
 data class Upload(
     val id: String,

@@ -238,7 +238,7 @@ func (p *push) fork(ctx context.Context, local, remote string, server *Entry) er
 }
 
 func (p *push) remove(ctx context.Context, ch vfs.LocalChange, remote string) error {
-	err := p.engine.client.Delete(ctx, p.engine.mount.SpaceID, remote)
+	err := p.engine.client.Delete(ctx, p.engine.mount.SpaceID, remote, ch.ETag)
 	if err != nil && !IsNotFound(err) {
 		return err
 	}

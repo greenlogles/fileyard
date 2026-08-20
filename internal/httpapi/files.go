@@ -319,7 +319,8 @@ func (s *Server) handleDelete(w http.ResponseWriter, r *http.Request) {
 	}
 	u := userFrom(r.Context())
 
-	item, err := s.trash.Delete(r.Context(), spaceID, filePath, u.ID)
+	expected := strings.Trim(r.Header.Get("If-Match"), `"`)
+	item, err := s.trash.DeleteIfMatch(r.Context(), spaceID, filePath, u.ID, expected)
 	if err != nil {
 		s.writeServiceErr(w, r, err)
 		return

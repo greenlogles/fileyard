@@ -833,6 +833,7 @@
           "files"
         ],
         "summary": "Move a file or folder to the trash",
+        "description": "Interactive deletion may omit `If-Match` and remains unconditional. A sync client must send the etag it last observed; the delete is refused with 412 if the path changed or was already deleted, so a local deletion cannot erase a newer remote edit or silently follow a rename.",
         "parameters": [
           {
             "name": "id",
@@ -851,6 +852,14 @@
               "type": "string"
             },
             "description": "Path within the space. Always relative; a leading slash means the space root. `..`, NUL and control characters are rejected, and Unicode is normalized to NFC."
+          },
+          {
+            "name": "If-Match",
+            "in": "header",
+            "schema": {
+              "type": "string"
+            },
+            "description": "The etag the deleting client last observed. When present, the delete is refused with 412 if the path changed or no longer exists. Sync clients should always send it; browser/manual deletion may omit it."
           }
         ],
         "responses": {
@@ -875,6 +884,9 @@
           },
           "404": {
             "$ref": "#/components/responses/NotFound"
+          },
+          "412": {
+            "$ref": "#/components/responses/Conflict"
           }
         }
       }

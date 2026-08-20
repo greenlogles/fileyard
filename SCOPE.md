@@ -336,6 +336,23 @@ user enables the mode.
 with a change journal (`/changes?since=<seq>`), a stable etag per file, and
 token-based auth for non-browser clients. Every client above becomes additive.
 
+#### Ordinary Android folder sync (implemented)
+
+This is separate from camera-roll backup and the still-planned destructive
+two-way *photo collection* mode above. The Android client can map any
+user-selected SAF document tree -- including an Obsidian vault with attachments
+and `.obsidian` metadata -- to a space root or subfolder.
+
+The first pass takes a server cursor and performs a full reconciliation. Later
+passes page the change journal and apply it before scanning and pushing local
+edits. The cursor is stored per mount only after a whole page and its tracking or
+conflict state are durable; a pruned cursor triggers a new full reconciliation.
+Stable file IDs let a remote rename become a local move rather than a download.
+The local side is still scanned in full because SAF exposes no portable change
+journal. The implementation and protocol tests cover journal parsing,
+pagination, interruption, stale cursors, path filtering, and rename identity;
+physical/vendor document-provider verification remains open.
+
 ---
 
 ## 6. Storage backend interface
@@ -624,9 +641,11 @@ approaches is silence — conflicts pile up unnoticed, and Syncthing can even
 produce conflicts on conflicts.
 
 The chosen model is server-authoritative and explicit, and it is now built. A
-client writes with `If-Match: <etag>`, and a write that would clobber someone
-else's change is refused with 412. Resolution is a deliberate second call, never
-something the server guesses.
+client writes or deletes a tracked path with `If-Match: <etag>`, and an operation
+that would clobber someone else's change is refused with 412. Interactive
+browser deletion may omit the header and remains unconditional for compatibility;
+sync clients always send their recorded validator. Resolution is a deliberate
+second call, never something the server guesses.
 
 Two details make that workable rather than merely strict:
 

@@ -520,12 +520,15 @@ func (c *Client) Move(ctx context.Context, spaceID, from, to string) (*Entry, er
 
 // Delete moves a path to the trash. Not a permanent delete: a sync client
 // acting on a mistaken local signal should be recoverable by the user.
-func (c *Client) Delete(ctx context.Context, spaceID, path string) error {
+func (c *Client) Delete(ctx context.Context, spaceID, path, ifMatch string) error {
 	q := url.Values{"path": {path}}
 	req, err := c.newRequest(ctx, http.MethodDelete,
 		"/api/spaces/"+url.PathEscape(spaceID)+"/file?"+q.Encode(), nil)
 	if err != nil {
 		return err
+	}
+	if ifMatch != "" {
+		req.Header.Set("If-Match", ifMatch)
 	}
 	resp, err := c.do(req)
 	if err != nil {
