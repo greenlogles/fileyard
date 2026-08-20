@@ -113,7 +113,7 @@ Acceptance criteria:
 
 ## 6. Web transfer center and Details panel
 
-Status: pending
+Status: complete
 
 Consolidate transient upload state and fragmented file metadata/actions into the
 two durable surfaces specified by `design.md`.

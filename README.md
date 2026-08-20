@@ -100,6 +100,12 @@ reports this machine's writes but not another client's; a periodic scan covers
 those, and its interval is yours to set. A scan also runs at startup, and
 "Rescan" is a button.
 
+**Transfer and details surfaces** — file, folder-picker, and drag/drop uploads
+share one transfer tray with queued, active, completed, failed, cancelled, retry,
+and cancel states. It remains visible while navigating folders. Every row's
+overflow menu opens a responsive Details panel for metadata, sharing, and
+version-history entry points.
+
 ## What does not work yet
 
 Stated plainly so nothing here is a surprise:

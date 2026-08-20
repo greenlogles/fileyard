@@ -21,6 +21,9 @@ interface UploadTask {
   name: string;
   sent: number;
   total: number;
+  file: File;
+  targetPath: string;
+  state: "queued" | "active" | "complete" | "failed" | "cancelled";
   error?: string;
 }
 
@@ -83,12 +86,15 @@ export function Browser({
   const [renameValue, setRenameValue] = useState("");
   const [sharing, setSharing] = useState<Entry | null>(null);
   const [history, setHistory] = useState<Entry | null>(null);
+  const [details, setDetails] = useState<Entry | null>(null);
   const [actionMenu, setActionMenu] = useState<{ entry: Entry; top: number; right: number } | null>(null);
   const [notice, setNotice] = useState("");
 
   const fileInput = useRef<HTMLInputElement>(null);
   const folderInput = useRef<HTMLInputElement>(null);
   const uploadSeq = useRef(0);
+  const uploadControllers = useRef(new Map<number, AbortController>());
+  const detailsReturnFocus = useRef<HTMLElement | null>(null);
   // The key handler is bound once; these refs let it read current state without
   // tearing down and rebinding the listener on every render.
   const sortedRef = useRef<Entry[]>([]);
@@ -136,6 +142,16 @@ export function Browser({
       ? rect.bottom + 4
       : Math.max(8, rect.top - estimatedHeight - 4);
     setActionMenu({ entry, top, right: Math.max(8, window.innerWidth - rect.right) });
+  }
+
+  function openDetails(entry: Entry) {
+    detailsReturnFocus.current = document.activeElement as HTMLElement | null;
+    setDetails(entry);
+  }
+
+  function closeDetails() {
+    setDetails(null);
+    requestAnimationFrame(() => detailsReturnFocus.current?.focus());
   }
 
   const load = useCallback(async () => {
@@ -327,16 +343,24 @@ export function Browser({
   // ---------------------------------------------------------------- uploads
 
   const runUpload = useCallback(
-    async (file: File, targetPath: string) => {
-      const id = ++uploadSeq.current;
-      setUploads((u) => [...u, { id, name: file.name, sent: 0, total: file.size }]);
+    async (file: File, targetPath: string, retryId?: number) => {
+      const id = retryId ?? ++uploadSeq.current;
+      const controller = new AbortController();
+      uploadControllers.current.set(id, controller);
+      setUploads((u) => retryId
+        ? u.map((t) => t.id === id ? { ...t, sent: 0, error: undefined, state: "active" } : t)
+        : [...u, { id, name: file.name, file, targetPath, sent: 0, total: file.size, state: "active" }]);
       try {
         await uploadFile(spaceId, targetPath, file, (sent, total) => {
           setUploads((u) => u.map((t) => (t.id === id ? { ...t, sent, total } : t)));
-        });
-        setUploads((u) => u.filter((t) => t.id !== id));
+        }, controller.signal);
+        setUploads((u) => u.map((t) => t.id === id ? { ...t, sent: t.total, state: "complete" } : t));
       } catch (err: any) {
-        setUploads((u) => u.map((t) => (t.id === id ? { ...t, error: err.message || "failed" } : t)));
+        const cancelled = controller.signal.aborted;
+        setUploads((u) => u.map((t) => (t.id === id ? { ...t,
+          state: cancelled ? "cancelled" : "failed", error: cancelled ? "Cancelled" : err.message || "Failed" } : t)));
+      } finally {
+        uploadControllers.current.delete(id);
       }
     },
     [spaceId],
@@ -345,8 +369,14 @@ export function Browser({
   async function uploadAll(files: { file: File; relPath: string }[]) {
     // Sequential rather than parallel: a home uplink saturates on one transfer,
     // and serial uploads keep the progress figures meaningful.
-    for (const f of files) {
-      await runUpload(f.file, joinPath(path, f.relPath));
+    const queued = files.map((f) => ({
+      id: ++uploadSeq.current, name: f.file.name, file: f.file,
+      targetPath: joinPath(path, f.relPath), sent: 0, total: f.file.size,
+      state: "queued" as const,
+    }));
+    setUploads((old) => [...old, ...queued]);
+    for (const task of queued) {
+      await runUpload(task.file, task.targetPath, task.id);
     }
     await load();
   }
@@ -761,7 +791,7 @@ export function Browser({
                         <Icon name="trash" size={17} />
                       </button>
                     )}
-                    {(canManage || canWrite || !e.isDir) && <span className="file-actions" data-file-actions>
+                    <span className="file-actions" data-file-actions>
                       <button className="btn sm ghost more-action" title="More actions"
                         aria-label={`More actions for ${e.name}`}
                         aria-haspopup="menu"
@@ -773,6 +803,9 @@ export function Browser({
                       {actionMenu?.entry.path === e.path && (
                         <div id="file-action-menu" ref={actionMenuRef} className="file-action-menu" role="menu"
                           style={{ top: actionMenu.top, right: actionMenu.right }}>
+                          <button role="menuitem" onClick={() => {
+                            openDetails(e); setActionMenu(null);
+                          }}><Icon name="file" size={17} /> Details</button>
                           {canManage && (
                             <button className="mobile-menu-action" role="menuitem" onClick={() => {
                               setActionMenu(null); setSharing(e);
@@ -797,7 +830,7 @@ export function Browser({
                           )}
                         </div>
                       )}
-                    </span>}
+                    </span>
                   </td>
                 </tr>
               ))}
@@ -860,18 +893,21 @@ export function Browser({
         <div className="uploads">
           <div className="uploads-head">
             <span style={{ flex: 1 }}>
-              Uploading {uploads.filter((u) => !u.error).length} file
-              {uploads.filter((u) => !u.error).length === 1 ? "" : "s"}
+              Transfers
             </span>
-            <button className="btn sm ghost" onClick={() => setUploads((u) => u.filter((t) => !t.error))}>
-              Clear
+            <button className="btn sm ghost" onClick={() => setUploads((u) => u.filter((t) => t.state === "active" || t.state === "queued"))}>
+              Clear finished
             </button>
           </div>
           {uploads.map((t) => (
-            <div key={t.id} className={`upload-row${t.error ? " failed" : ""}`}>
+            <div key={t.id} className={`upload-row ${t.state}`}>
               <div className="upload-name">
                 <span title={t.name}>{t.name}</span>
-                <span>{t.error ? t.error : `${Math.round((t.sent / Math.max(t.total, 1)) * 100)}%`}</span>
+                <span>{t.error || (t.state === "complete" ? "Complete" : `${Math.round((t.sent / Math.max(t.total, 1)) * 100)}%`)}</span>
+              </div>
+              <div className="upload-actions">
+                {t.state === "active" && <button className="btn sm ghost" onClick={() => uploadControllers.current.get(t.id)?.abort()}>Cancel</button>}
+                {(t.state === "failed" || t.state === "cancelled") && <button className="btn sm" onClick={() => void runUpload(t.file, t.targetPath, t.id)}>Retry</button>}
               </div>
               <div className="bar">
                 <div style={{ width: `${t.error ? 100 : (t.sent / Math.max(t.total, 1)) * 100}%` }} />
@@ -923,6 +959,23 @@ export function Browser({
           onClose={() => setHistory(null)}
           onRestored={() => void load()}
         />
+      )}
+
+      {details && (
+        <aside className="details-panel" aria-label={`Details for ${details.name}`}>
+          <div className="details-head"><h2>{details.name}</h2><button className="btn ghost" onClick={closeDetails} aria-label="Close details">×</button></div>
+          <dl>
+            <dt>Type</dt><dd>{details.isDir ? "Folder" : details.mimeType || details.ext || "File"}</dd>
+            <dt>Location</dt><dd>{details.path}</dd>
+            {!details.isDir && <><dt>Size</dt><dd>{formatBytes(details.size)}</dd></>}
+            <dt>Modified</dt><dd>{formatDate(details.modTime)}</dd>
+            <dt>ETag</dt><dd><code>{details.etag}</code></dd>
+          </dl>
+          <div className="details-actions">
+            {canManage && <button className="btn" onClick={() => { setSharing(details); setDetails(null); }}>Sharing</button>}
+            {!details.isDir && <button className="btn" onClick={() => { setHistory(details); setDetails(null); }}>Versions</button>}
+          </div>
+        </aside>
       )}
     </div>
   );

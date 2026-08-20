@@ -539,6 +539,13 @@ escape, grant boundaries, invite races, share-link limits under concurrency.
 spaces should stay ordinary spaces (they do today, and the single code path has
 held up well).
 
+The web file workspace now consolidates uploads in one transfer tray. File
+picker, folder picker, and drag/drop tasks use the same sequential concurrency
+policy and expose queued, active, complete, failed, cancelled, retry, and cancel
+states while folder navigation continues. A responsive Details panel is
+available from every row and centralizes supported metadata plus the existing
+sharing and version-history workflows.
+
 ### Second pass: P0–P2 delivered
 
 Everything in §10 below has since been built:

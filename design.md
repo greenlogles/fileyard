@@ -720,6 +720,7 @@ This section separates design direction from claims about the current build.
 - Android folder sync uses foreground data-sync work for long runs, exposes cancellation, and isolates mount failures. Pixel and non-AOSP physical-provider verification remains a documented release gate.
 - Android folder-sync cards persist last success, running/failed state, current path, progress count, and last error, with mount-scoped retry. Conflict review compares capped Markdown text previews and uses metadata-only presentation for binary files.
 - Token management names each granted capability, defaults new device credentials to the least authority their workflow needs, and keeps account and administration operations session-only.
+- Web file/folder uploads share a navigationally persistent transfer tray with explicit lifecycle and recovery actions. Every row exposes a responsive Details panel for metadata and entry into sharing/version history while preserving selection.
 - Both: system dark mode foundations and responsive/native building blocks.
 
 ### Needs redesign or consolidation

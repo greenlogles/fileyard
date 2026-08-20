@@ -552,7 +552,17 @@ a:hover { text-decoration: underline; }
 .upload-name span:first-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .bar { height: 4px; border-radius: 2px; background: var(--bg-active); overflow: hidden; }
 .bar > div { height: 100%; background: var(--accent); transition: width 0.2s; }
-.upload-row.failed .bar > div { background: var(--danger); }
+.upload-row.failed .bar > div, .upload-row.cancelled .bar > div { background: var(--danger); }
+.upload-row.complete .bar > div { background: var(--success, #2e8b57); }
+.upload-actions { display: flex; justify-content: flex-end; margin-top: 5px; }
+
+.details-panel { position: fixed; z-index: 85; top: 0; right: 0; bottom: 0; width: min(390px, 100%); padding: 18px; overflow: auto; background: var(--bg-raised); border-left: 1px solid var(--border); box-shadow: var(--shadow); }
+.details-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.details-head h2 { margin: 0; overflow-wrap: anywhere; }
+.details-panel dl { display: grid; grid-template-columns: 90px 1fr; gap: 10px; margin: 22px 0; }
+.details-panel dt { color: var(--text-muted); }
+.details-panel dd { margin: 0; min-width: 0; overflow-wrap: anywhere; }
+.details-actions { display: flex; gap: 8px; flex-wrap: wrap; }
 
 .dropzone {
   position: fixed;
