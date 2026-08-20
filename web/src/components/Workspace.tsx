@@ -49,6 +49,15 @@ export function Workspace({ user, onSignOut }: { user: User; onSignOut: () => vo
     void loadSpaces();
   }, [loadSpaces]);
 
+  useEffect(() => {
+    if (!sidebarOpen) return;
+    const closeOnEscape = (event: KeyboardEvent) => {
+      if (event.key === "Escape") setSidebarOpen(false);
+    };
+    window.addEventListener("keydown", closeOnEscape);
+    return () => window.removeEventListener("keydown", closeOnEscape);
+  }, [sidebarOpen]);
+
   async function createSpace() {
     const name = newSpaceName.trim();
     if (!name) return;
@@ -73,7 +82,7 @@ export function Workspace({ user, onSignOut }: { user: User; onSignOut: () => vo
 
   return (
     <div className="app">
-      <aside className={`sidebar${sidebarOpen ? " open" : ""}`}>
+      <aside id="primary-navigation" className={`sidebar${sidebarOpen ? " open" : ""}`}>
         <div className="sidebar-header">
           <span className="brand-mark"><Icon name="home" size={18} /></span>
           <span className="grow">Dormer</span>
@@ -173,11 +182,16 @@ export function Workspace({ user, onSignOut }: { user: User; onSignOut: () => vo
           </button>
         </div>
       </aside>
+      {sidebarOpen && (
+        <button className="sidebar-backdrop" aria-label="Close navigation"
+          onClick={() => setSidebarOpen(false)} />
+      )}
 
       <main className="main">
         <div className="toolbar">
           <button className="icon-btn menu-btn" onClick={() => setSidebarOpen((v) => !v)}
-            aria-label="Open navigation"><Icon name="menu" /></button>
+            aria-label={sidebarOpen ? "Close navigation" : "Open navigation"}
+            aria-controls="primary-navigation" aria-expanded={sidebarOpen}><Icon name="menu" /></button>
           <div className="search-shell">
             <Icon name="search" size={19} />
             <input

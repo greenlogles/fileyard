@@ -541,7 +541,7 @@ export function Browser({
       onDragLeave={(e) => { if (e.currentTarget === e.target) setDragging(false); }}
       onDrop={onDrop}
     >
-      <div className="toolbar">
+      <div className="toolbar browser-toolbar">
         <div className="crumbs">
           <button
             className={`crumb${!path ? " current" : ""}${dragOver === "\u0000root" ? " drop-target" : ""}`}
@@ -573,48 +573,49 @@ export function Browser({
           ))}
         </div>
 
-        <div className="spacer" />
-
-        {total > entries.length && (
-          <span className="hint">showing {entries.length} of {total.toLocaleString()}</span>
-        )}
-        {selected.size > 0 && (
-          <>
-            <span className="badge">{selected.size} selected</span>
-            {canWrite && (
-              <>
-                <button className="btn sm" onClick={copySelected}>Copy</button>
-                <button className="btn sm danger" onClick={deleteSelected}><Icon name="trash" size={16} /> Move to trash</button>
-              </>
-            )}
-          </>
-        )}
-        <button className="btn sm" onClick={downloadSelected}><Icon name="download" size={16} /> Download</button>
-        {canWrite && (
-          <>
-            <button className="btn sm primary" onClick={() => fileInput.current?.click()}><Icon name="upload" size={16} /> Upload files</button>
-            <button className="btn sm" onClick={() => folderInput.current?.click()}>Upload folder</button>
-            <button className="btn sm" onClick={() => setNewFolderOpen(true)}><Icon name="plus" size={16} /> New folder</button>
-          </>
-        )}
-        <button
-          className="btn sm ghost"
-          title={layout === "list" ? "Grid view" : "List view"}
-          onClick={() => setLayout((l) => (l === "list" ? "grid" : "list"))}
-        >
-          <Icon name={layout === "list" ? "grid" : "list"} size={18} />
-        </button>
-        <button className="btn sm ghost" title="Rescan this folder from disk" onClick={async () => {
-          try {
-            const r = await api.scanSpace(spaceId);
-            setNotice(`Rescanned: ${r.added} added, ${r.updated} updated, ${r.removed} removed.`);
-            await load();
-          } catch (err: any) {
-            setError(err.message || "Rescan failed");
-          }
-        }}>
-          <Icon name="refresh" size={18} />
-        </button>
+        <div className="browser-actions" aria-label="Folder actions">
+          {total > entries.length && (
+            <span className="hint">showing {entries.length} of {total.toLocaleString()}</span>
+          )}
+          {selected.size > 0 && (
+            <>
+              <span className="badge">{selected.size} selected</span>
+              {canWrite && (
+                <>
+                  <button className="btn sm" onClick={copySelected}>Copy</button>
+                  <button className="btn sm danger" onClick={deleteSelected}><Icon name="trash" size={16} /> Move to trash</button>
+                </>
+              )}
+            </>
+          )}
+          <button className="btn sm" onClick={downloadSelected}><Icon name="download" size={16} /> Download</button>
+          {canWrite && (
+            <>
+              <button className="btn sm primary" onClick={() => fileInput.current?.click()}><Icon name="upload" size={16} /> Upload files</button>
+              <button className="btn sm" onClick={() => folderInput.current?.click()}>Upload folder</button>
+              <button className="btn sm" onClick={() => setNewFolderOpen(true)}><Icon name="plus" size={16} /> New folder</button>
+            </>
+          )}
+          <button
+            className="btn sm ghost"
+            title={layout === "list" ? "Grid view" : "List view"}
+            aria-label={layout === "list" ? "Grid view" : "List view"}
+            onClick={() => setLayout((l) => (l === "list" ? "grid" : "list"))}
+          >
+            <Icon name={layout === "list" ? "grid" : "list"} size={18} />
+          </button>
+          <button className="btn sm ghost" title="Rescan this folder from disk" aria-label="Rescan this folder from disk" onClick={async () => {
+            try {
+              const r = await api.scanSpace(spaceId);
+              setNotice(`Rescanned: ${r.added} added, ${r.updated} updated, ${r.removed} removed.`);
+              await load();
+            } catch (err: any) {
+              setError(err.message || "Rescan failed");
+            }
+          }}>
+            <Icon name="refresh" size={18} />
+          </button>
+        </div>
       </div>
 
       <input ref={fileInput} type="file" multiple hidden
