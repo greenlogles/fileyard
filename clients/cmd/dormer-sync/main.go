@@ -64,7 +64,7 @@ func run(args []string) error {
 			return err
 		}
 	}
-	log := newLogger(dir, *logLevel)
+	log, dynamicLevel := newLogger(dir, *logLevel)
 
 	// A daemon already running owns the config and the control port. Starting a
 	// second one would have two processes writing one config file and syncing
@@ -86,7 +86,7 @@ func run(args []string) error {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
-	d, err := newDaemon(dir, log)
+	d, err := newDaemon(dir, log, dynamicLevel)
 	if err != nil {
 		return err
 	}
@@ -159,7 +159,7 @@ func logPath(dir string) string { return filepath.Join(dir, "dormer-sync.log") }
 // has nothing at all to send. It is opened in append mode and never rotated
 // here; the janitor equivalent for a desktop client is not worth its own
 // machinery until the file is a problem someone reports.
-func newLogger(dir, level string) *slog.Logger {
+func newLogger(dir, level string) (*slog.Logger, *slog.LevelVar) {
 	var lvl slog.Level
 	switch level {
 	case "debug":
@@ -187,7 +187,9 @@ func newLogger(dir, level string) *slog.Logger {
 			}
 		}
 	}
-	return slog.New(slog.NewTextHandler(w, &slog.HandlerOptions{Level: lvl}))
+	dynamic := &slog.LevelVar{}
+	dynamic.Set(lvl)
+	return slog.New(slog.NewTextHandler(w, &slog.HandlerOptions{Level: dynamic})), dynamic
 }
 
 func hostname() string {

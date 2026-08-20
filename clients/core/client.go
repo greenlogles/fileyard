@@ -17,6 +17,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -34,6 +35,7 @@ type Client struct {
 	baseURL string
 	token   string
 	http    *http.Client
+	log     *slog.Logger
 	// device names this machine, and reaches the server only in a conflict
 	// fork, where it becomes part of the filename a human later reads.
 	device string
@@ -48,6 +50,11 @@ func WithHTTPClient(h *http.Client) Option { return func(c *Client) { c.http = h
 
 // WithDevice sets the name that appears in conflicted-copy filenames.
 func WithDevice(name string) Option { return func(c *Client) { c.device = name } }
+
+// WithLogger records request outcomes at debug level. Authorization headers and
+// bodies are never logged; paths and query parameters are useful for diagnosing
+// sync decisions and contain no credentials in this API.
+func WithLogger(log *slog.Logger) Option { return func(c *Client) { c.log = log } }
 
 // New builds a client. The token is an app token (dmr_...), created under
 // Settings in the web UI; an account password is deliberately not accepted,
@@ -155,9 +162,19 @@ func (c *Client) newRequest(ctx context.Context, method, path string, body io.Re
 // do sends a request and returns the response for the caller to read. The
 // caller closes the body.
 func (c *Client) do(req *http.Request) (*http.Response, error) {
+	started := time.Now()
 	resp, err := c.http.Do(req)
 	if err != nil {
+		if c.log != nil {
+			c.log.Debug("server request failed", "method", req.Method,
+				"path", req.URL.RequestURI(), "duration", time.Since(started), "error", err)
+		}
 		return nil, fmt.Errorf("%s %s: %w", req.Method, req.URL.Path, err)
+	}
+	if c.log != nil {
+		c.log.Debug("server response", "method", req.Method,
+			"path", req.URL.RequestURI(), "status", resp.StatusCode,
+			"duration", time.Since(started))
 	}
 	if resp.StatusCode >= 300 {
 		// Bounded: an error body is a small JSON object, and a server that

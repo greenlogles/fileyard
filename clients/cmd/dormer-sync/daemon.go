@@ -26,11 +26,13 @@ import (
 // is also the right one -- and a finer-grained scheme here would be a source
 // of bugs in exchange for nothing measurable.
 type daemon struct {
-	mu   sync.Mutex
-	cfg  config
-	dir  string
-	log  *slog.Logger
-	last error
+	mu             sync.Mutex
+	cfg            config
+	dir            string
+	log            *slog.Logger
+	logLevel       *slog.LevelVar
+	normalLogLevel slog.Level
+	last           error
 
 	// spaceNames maps space id to a readable name, so the UI shows "Photos"
 	// rather than an identifier the user has never seen.
@@ -59,13 +61,14 @@ type daemon struct {
 
 // config is what persists across restarts.
 type config struct {
-	ServerURL string       `json:"serverUrl,omitempty"`
-	Token     string       `json:"token,omitempty"`
-	Account   string       `json:"account,omitempty"`
-	Mounts    []core.Mount `json:"mounts,omitempty"`
+	ServerURL    string       `json:"serverUrl,omitempty"`
+	Token        string       `json:"token,omitempty"`
+	Account      string       `json:"account,omitempty"`
+	Mounts       []core.Mount `json:"mounts,omitempty"`
+	DebugLogging bool         `json:"debugLogging,omitempty"`
 }
 
-func newDaemon(dir string, log *slog.Logger) (*daemon, error) {
+func newDaemon(dir string, log *slog.Logger, levels ...*slog.LevelVar) (*daemon, error) {
 	d := &daemon{
 		dir: dir, log: log,
 		spaceNames: map[string]string{},
@@ -74,6 +77,13 @@ func newDaemon(dir string, log *slog.Logger) (*daemon, error) {
 	}
 	if err := d.load(); err != nil {
 		return nil, err
+	}
+	if len(levels) > 0 {
+		d.logLevel = levels[0]
+		d.normalLogLevel = d.logLevel.Level()
+		if d.cfg.DebugLogging {
+			d.logLevel.Set(slog.LevelDebug)
+		}
 	}
 	return d, nil
 }
@@ -137,7 +147,7 @@ func (d *daemon) client() (*core.Client, error) {
 	if d.cfg.ServerURL == "" || d.cfg.Token == "" {
 		return nil, errors.New("not signed in")
 	}
-	return core.New(d.cfg.ServerURL, d.cfg.Token, core.WithDevice(hostname()))
+	return core.New(d.cfg.ServerURL, d.cfg.Token, core.WithDevice(hostname()), core.WithLogger(d.log))
 }
 
 // --- ui.State ---------------------------------------------------------------
@@ -147,15 +157,34 @@ func (d *daemon) Status(ctx context.Context) (ui.StatusReport, error) {
 	defer d.mu.Unlock()
 
 	st := ui.StatusReport{
-		SignedIn:  d.cfg.ServerURL != "" && d.cfg.Token != "",
-		ServerURL: d.cfg.ServerURL,
-		Account:   d.cfg.Account,
-		Mounts:    d.mountViewsLocked(),
+		SignedIn:     d.cfg.ServerURL != "" && d.cfg.Token != "",
+		ServerURL:    d.cfg.ServerURL,
+		Account:      d.cfg.Account,
+		Mounts:       d.mountViewsLocked(),
+		DebugLogging: d.cfg.DebugLogging,
 	}
 	if d.last != nil {
 		st.LastError = d.last.Error()
 	}
 	return st, nil
+}
+
+func (d *daemon) SetDebugLogging(ctx context.Context, enabled bool) error {
+	d.mu.Lock()
+	d.cfg.DebugLogging = enabled
+	err := d.save()
+	if err == nil && d.logLevel != nil {
+		if enabled {
+			d.logLevel.Set(slog.LevelDebug)
+		} else {
+			d.logLevel.Set(d.normalLogLevel)
+		}
+	}
+	d.mu.Unlock()
+	if err == nil {
+		d.log.Info("debug logging changed", "enabled", enabled)
+	}
+	return err
 }
 
 func (d *daemon) mountViewsLocked() []ui.MountView {
@@ -197,7 +226,7 @@ func (d *daemon) mountViewsLocked() []ui.MountView {
 // token. The round trip costs one request and removes that whole class of
 // confused bug report.
 func (d *daemon) SignIn(ctx context.Context, serverURL, token string) error {
-	c, err := core.New(serverURL, token, core.WithDevice(hostname()))
+	c, err := core.New(serverURL, token, core.WithDevice(hostname()), core.WithLogger(d.log))
 	if err != nil {
 		return err
 	}

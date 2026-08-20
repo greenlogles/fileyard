@@ -83,6 +83,11 @@ func (f *fakeState) Logs(_ context.Context, lines int) (LogView, error) {
 	return LogView{Path: "/tmp/dormer-sync.log", Lines: []string{"started"}}, nil
 }
 
+func (f *fakeState) SetDebugLogging(_ context.Context, enabled bool) error {
+	f.lastCall = "debug:" + strconv.FormatBool(enabled)
+	return nil
+}
+
 var errUnverified = &stateError{"could not reach that server with that token"}
 
 type stateError struct{ msg string }
@@ -132,11 +137,23 @@ func TestTheAPIRequiresTheLocalToken(t *testing.T) {
 		{"POST", "/api/signout"},
 		{"DELETE", "/api/mounts/m1"},
 		{"GET", "/api/logs"},
+		{"PUT", "/api/debug-logging"},
 	} {
 		w := req(t, h, c.method, c.path, "", "127.0.0.1:1234", "{}")
 		if w.Code != http.StatusUnauthorized {
 			t.Errorf("%s %s with no token = %d, want 401", c.method, c.path, w.Code)
 		}
+	}
+}
+
+func TestDebugLoggingCanBeChanged(t *testing.T) {
+	s, st, h := newTestServer(t)
+	w := req(t, h, "PUT", "/api/debug-logging", s.Token(), "127.0.0.1:1234", `{"enabled":true}`)
+	if w.Code != http.StatusOK {
+		t.Fatalf("debug logging = %d: %s", w.Code, w.Body.String())
+	}
+	if st.lastCall != "debug:true" {
+		t.Errorf("call = %q, want debug:true", st.lastCall)
 	}
 }
 

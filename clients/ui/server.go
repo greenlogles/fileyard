@@ -116,6 +116,8 @@ type State interface {
 	// something is not working -- and the only thing they can paste into a bug
 	// report.
 	Logs(ctx context.Context, lines int) (LogView, error)
+	// SetDebugLogging enables detailed server and transfer events persistently.
+	SetDebugLogging(ctx context.Context, enabled bool) error
 }
 
 // StatusReport is the client's overall state.
@@ -126,7 +128,8 @@ type StatusReport struct {
 	Mounts    []MountView `json:"mounts"`
 	// LastError is the most recent failure, shown so a user is never left with
 	// a client that is quietly doing nothing.
-	LastError string `json:"lastError,omitempty"`
+	LastError    string `json:"lastError,omitempty"`
+	DebugLogging bool   `json:"debugLogging"`
 }
 
 // MountView is one mount as the UI shows it.
@@ -276,8 +279,24 @@ func (s *Server) handler() http.Handler {
 	mux.HandleFunc("DELETE /api/mounts/{id}", s.guard(s.handleRemoveMount))
 	mux.HandleFunc("POST /api/mounts/{id}/free-up-space", s.guard(s.handleFreeUpSpace))
 	mux.HandleFunc("GET /api/logs", s.guard(s.handleLogs))
+	mux.HandleFunc("PUT /api/debug-logging", s.guard(s.handleDebugLogging))
 
 	return s.checkHost(mux)
+}
+
+func (s *Server) handleDebugLogging(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Enabled bool `json:"enabled"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeErr(w, http.StatusBadRequest, "invalid request")
+		return
+	}
+	if err := s.state.SetDebugLogging(r.Context(), req.Enabled); err != nil {
+		writeErr(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
 }
 
 // checkHost rejects a request whose Host is not a loopback address.

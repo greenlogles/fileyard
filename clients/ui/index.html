@@ -198,6 +198,14 @@
       </span>
     </h2>
     <div class="panel">
+      <label style="display:flex;align-items:center;gap:8px;margin-bottom:12px">
+        <input type="checkbox" id="debug-logging" style="width:auto">
+        Detailed debug logging
+      </label>
+      <p class="hint" style="margin:-8px 0 12px">
+        Records server requests, uploads, downloads, paths, sizes, timings, and errors.
+        Passwords, app tokens, and authorization headers are never recorded.
+      </p>
       <pre id="log" class="log">Loading&hellip;</pre>
       <p class="hint">Full log: <code id="log-path"></code></p>
     </div>
@@ -309,6 +317,7 @@ async function refresh() {
   $("subtitle").textContent = "Syncing with your server.";
   $("account").textContent = st.account || "Signed in";
   $("server-url").textContent = st.serverUrl || "";
+  $("debug-logging").checked = !!st.debugLogging;
   renderMounts(st.mounts || []);
   if (st.lastError) show("err", st.lastError);
   await loadSpaces();
@@ -335,6 +344,21 @@ async function loadLogs(force) {
 }
 
 $("log-refresh").onclick = () => loadLogs(true);
+
+$("debug-logging").onchange = async () => {
+  const input = $("debug-logging");
+  input.disabled = true;
+  try {
+    await api("PUT", "/api/debug-logging", {enabled: input.checked});
+    logsLoaded = false;
+    await loadLogs(true);
+  } catch (e) {
+    input.checked = !input.checked;
+    show("err", e.message);
+  } finally {
+    input.disabled = false;
+  }
+};
 
 // Populated from the server rather than left for the user to paste an id into.
 // Refreshed only when the list is empty or has changed, so the five-second

@@ -533,6 +533,7 @@ func (e *Engine) Fetcher() vfs.Fetcher { return NewFetcher(e.client, e.mount) }
 // asks for bytes.
 func NewFetcher(c *Client, m Mount) vfs.Fetcher {
 	return vfs.FetcherFunc(func(ctx context.Context, p string, offset, length int64, w io.Writer) error {
+		started := time.Now()
 		rc, err := c.Open(ctx, m.SpaceID, m.Remote(p), offset, length)
 		if err != nil {
 			if IsNotFound(err) {
@@ -541,8 +542,14 @@ func NewFetcher(c *Client, m Mount) vfs.Fetcher {
 			return err
 		}
 		defer rc.Close()
-		if _, err := io.Copy(w, rc); err != nil {
+		n, err := io.Copy(w, rc)
+		if err != nil {
 			return fmt.Errorf("hydrate %q: %w", p, err)
+		}
+		if c.log != nil {
+			c.log.Debug("downloaded file data", "mount", m.ID, "path", p,
+				"offset", offset, "requestedLength", length, "bytes", n,
+				"duration", time.Since(started))
 		}
 		return nil
 	})

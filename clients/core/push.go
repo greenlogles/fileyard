@@ -267,12 +267,22 @@ func (p *push) rename(ctx context.Context, ch vfs.LocalChange, remote string) er
 }
 
 func (p *push) upload(ctx context.Context, local, remote string, opts WriteOptions) (*Entry, error) {
+	p.engine.log.Debug("uploading file", "mount", p.engine.mount.ID,
+		"localPath", local, "remotePath", remote, "conflictFork", opts.Fork)
 	rc, err := p.tree.OpenLocal(ctx, local)
 	if err != nil {
 		return nil, fmt.Errorf("read the local file: %w", err)
 	}
 	defer rc.Close()
-	return p.engine.client.Write(ctx, p.engine.mount.SpaceID, remote, rc, opts)
+	entry, err := p.engine.client.Write(ctx, p.engine.mount.SpaceID, remote, rc, opts)
+	if err != nil {
+		p.engine.log.Debug("upload failed", "mount", p.engine.mount.ID,
+			"localPath", local, "remotePath", remote, "error", err)
+		return nil, err
+	}
+	p.engine.log.Debug("uploaded file", "mount", p.engine.mount.ID,
+		"localPath", local, "remotePath", entry.Path, "size", entry.Size)
+	return entry, nil
 }
 
 func (p *push) hashLocal(ctx context.Context, local string) (string, error) {
