@@ -75,6 +75,8 @@ export function AdminView() {
             <Stat label="Users" value={String(stats.userCount)} />
             <Stat label="Spaces" value={String(stats.spaceCount)} />
             <Stat label="Indexed data" value={formatBytes(stats.totalBytes)} />
+            {stats.diskTotalBytes > 0 && <Stat label="Server disk used" value={`${formatBytes(stats.diskTotalBytes - stats.diskFreeBytes)} of ${formatBytes(stats.diskTotalBytes)}`} />}
+            {stats.diskTotalBytes > 0 && <Stat label="Server disk available" value={formatBytes(stats.diskFreeBytes)} />}
           </div>
         )}
 
@@ -266,6 +268,19 @@ export function AdminView() {
         </table>
 
         <h2>Storage</h2>
+        {stats?.overhead && (
+          <div className="card" style={{ marginBottom: 14 }}>
+            <h3 style={{ marginTop: 0 }}>Dormer disk breakdown</h3>
+            <div style={{ display: "flex", gap: 24, flexWrap: "wrap" }}>
+              <Stat label="Live files on this server" value={formatBytes(stats.localLiveBytes)} />
+              <Stat label="Trash" value={formatBytes(stats.overhead.trashBytes)} />
+              <Stat label="Versions" value={formatBytes(stats.overhead.versionBytes)} />
+              <Stat label="Generated previews" value={formatBytes(stats.overhead.previewBytes)} />
+              <Stat label="Temporary uploads" value={formatBytes(stats.overhead.temporaryBytes)} />
+              <Stat label="Database and index" value={formatBytes(stats.overhead.databaseBytes)} />
+            </div>
+          </div>
+        )}
         <div style={{ marginBottom: 10 }}>
           <button className="btn" onClick={() => act(() => api.adminScanAll(), "Rescan complete.")}>
             Rescan all spaces

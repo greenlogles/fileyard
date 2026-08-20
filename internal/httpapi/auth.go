@@ -132,7 +132,7 @@ func (s *Server) handleMeQuota(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	u := userFrom(r.Context())
-	used, err := s.quota.Usage(r.Context(), u.ID)
+	usage, err := s.quota.Breakdown(r.Context(), u.ID)
 	if err != nil {
 		s.writeServiceErr(w, r, err)
 		return
@@ -144,10 +144,13 @@ func (s *Server) handleMeQuota(w http.ResponseWriter, r *http.Request) {
 		free, total, _ = s.selfcheck.Capacity()
 	}
 	writeJSON(w, http.StatusOK, map[string]int64{
-		"quotaBytes": u.QuotaBytes,
-		"usageBytes": used,
-		"freeBytes":  free,
-		"totalBytes": total,
+		"quotaBytes":   u.QuotaBytes,
+		"usageBytes":   usage.Total(),
+		"liveBytes":    usage.LiveBytes,
+		"trashBytes":   usage.TrashBytes,
+		"versionBytes": usage.VersionBytes,
+		"freeBytes":    free,
+		"totalBytes":   total,
 	})
 }
 

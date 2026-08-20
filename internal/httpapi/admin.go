@@ -12,6 +12,7 @@ import (
 	"github.com/greenlogles/dormer/internal/index"
 	"github.com/greenlogles/dormer/internal/notify"
 	"github.com/greenlogles/dormer/internal/settings"
+	"github.com/greenlogles/dormer/internal/storage"
 )
 
 // adminUserDTO adds quota and current usage to the ordinary user DTO. Kept
@@ -244,9 +245,15 @@ func (s *Server) handleAdminStats(w http.ResponseWriter, r *http.Request) {
 	}
 	stats := make([]spaceStat, 0, len(spaces))
 	var total int64
+	var localLive int64
 	for _, sp := range spaces {
 		b := usage[sp.ID]
 		total += b
+		if backend, backendErr := s.spaces.Backend(r.Context(), sp.ID); backendErr == nil {
+			if _, local := backend.(storage.LocalTree); local {
+				localLive += b
+			}
+		}
 		stats = append(stats, spaceStat{
 			ID: sp.ID, Name: sp.Name, Slug: sp.Slug,
 			OwnerID: sp.OwnerID, Bytes: b, ScannedAt: sp.ScannedAt,
@@ -262,11 +269,26 @@ func (s *Server) handleAdminStats(w http.ResponseWriter, r *http.Request) {
 		watcher = s.watcher.Status()
 	}
 
+	var freeBytes, diskBytes int64
+	var overhead any
+	if s.selfcheck != nil {
+		freeBytes, diskBytes, _ = s.selfcheck.Capacity()
+		measured, measureErr := s.selfcheck.StorageUsage(r.Context())
+		if measureErr != nil {
+			s.writeServiceErr(w, r, measureErr)
+			return
+		}
+		overhead = measured
+	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"appName":        config.AppName,
 		"userCount":      len(users),
 		"spaceCount":     len(spaces),
 		"totalBytes":     total,
+		"localLiveBytes": localLive,
+		"diskFreeBytes":  freeBytes,
+		"diskTotalBytes": diskBytes,
+		"overhead":       overhead,
 		"spaces":         stats,
 		"watcher":        watcher,
 		"watchMode":      s.cfg.Watch,

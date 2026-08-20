@@ -153,16 +153,23 @@ func TestMeQuotaReportsOwnUsage(t *testing.T) {
 		t.Fatalf("GET /api/me/quota = %d, body %s", w.Code, w.Body.String())
 	}
 	var got struct {
-		QuotaBytes int64 `json:"quotaBytes"`
-		UsageBytes int64 `json:"usageBytes"`
-		FreeBytes  int64 `json:"freeBytes"`
-		TotalBytes int64 `json:"totalBytes"`
+		QuotaBytes   int64 `json:"quotaBytes"`
+		UsageBytes   int64 `json:"usageBytes"`
+		LiveBytes    int64 `json:"liveBytes"`
+		TrashBytes   int64 `json:"trashBytes"`
+		VersionBytes int64 `json:"versionBytes"`
+		FreeBytes    int64 `json:"freeBytes"`
+		TotalBytes   int64 `json:"totalBytes"`
 	}
 	if err := json.Unmarshal(w.Body.Bytes(), &got); err != nil {
 		t.Fatal(err)
 	}
 	if got.UsageBytes != 10 {
 		t.Errorf("usageBytes = %d, want 10", got.UsageBytes)
+	}
+	if got.LiveBytes != 10 || got.TrashBytes != 0 || got.VersionBytes != 0 {
+		t.Errorf("breakdown = live %d, trash %d, versions %d; want 10, 0, 0",
+			got.LiveBytes, got.TrashBytes, got.VersionBytes)
 	}
 	if got.FreeBytes <= 0 || got.TotalBytes <= 0 || got.FreeBytes > got.TotalBytes {
 		t.Errorf("invalid filesystem capacity: free=%d total=%d", got.FreeBytes, got.TotalBytes)

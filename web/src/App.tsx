@@ -103,7 +103,10 @@ export function App() {
     setCSRF(csrf);
     setUser(u);
     setNeedsSetup(false);
-    if (window.location.pathname !== "/") {
+    // Preserve an internal workspace URL entered before authentication so a
+    // refresh or shared bookmark returns to the same space/folder. Invite
+    // completion is the exception: that one-time route should not linger.
+    if (window.location.pathname.startsWith("/invite/")) {
       window.history.replaceState(null, "", "/");
       setRoute({ kind: "app" });
     }

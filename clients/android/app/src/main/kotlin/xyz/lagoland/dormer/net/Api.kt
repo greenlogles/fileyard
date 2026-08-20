@@ -78,6 +78,9 @@ data class Page(
 data class StorageSummary(
     val quotaBytes: Long,
     val usageBytes: Long,
+    val liveBytes: Long,
+    val trashBytes: Long,
+    val versionBytes: Long,
     val freeBytes: Long,
     val totalBytes: Long,
 ) {
@@ -85,6 +88,9 @@ data class StorageSummary(
         fun from(o: JSONObject) = StorageSummary(
             quotaBytes = o.optLong("quotaBytes"),
             usageBytes = o.optLong("usageBytes"),
+            liveBytes = o.optLong("liveBytes"),
+            trashBytes = o.optLong("trashBytes"),
+            versionBytes = o.optLong("versionBytes"),
             freeBytes = o.optLong("freeBytes"),
             totalBytes = o.optLong("totalBytes"),
         )

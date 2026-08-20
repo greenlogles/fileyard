@@ -253,7 +253,10 @@ export const api = {
     request<{ recoveryCodes: string[]; note: string }>("POST", "/api/me/2fa/recovery", { password }),
   logout: () => request<void>("POST", "/api/auth/logout"),
   me: () => request<{ user: User; csrfToken: string }>("GET", "/api/me"),
-  meQuota: () => request<{ quotaBytes: number; usageBytes: number; freeBytes: number; totalBytes: number }>("GET", "/api/me/quota"),
+  meQuota: () => request<{
+    quotaBytes: number; usageBytes: number; liveBytes: number; trashBytes: number;
+    versionBytes: number; freeBytes: number; totalBytes: number;
+  }>("GET", "/api/me/quota"),
   changePassword: (current: string, next: string) =>
     request<void>("POST", "/api/me/password", { current, new: next }),
 
@@ -356,6 +359,13 @@ export const api = {
       userCount: number;
       spaceCount: number;
       totalBytes: number;
+      localLiveBytes: number;
+      diskFreeBytes: number;
+      diskTotalBytes: number;
+      overhead: {
+        trashBytes: number; versionBytes: number; previewBytes: number;
+        temporaryBytes: number; databaseBytes: number;
+      } | null;
       spaces: { id: string; name: string; slug: string; bytes: number; scannedAt?: string }[];
       watcher: { running: boolean; degraded: boolean; reason?: string; watchDirs: number };
       watchMode: string;

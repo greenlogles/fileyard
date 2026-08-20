@@ -554,6 +554,12 @@ large-text-safe account controls. Web and Android production compilation pass;
 manual screen-reader, rotation, and physical-provider checks remain explicit
 release gates rather than being inferred from compilation.
 
+Workspace navigation is URL-backed: folders and global views survive refresh
+and participate in browser Back/Forward history. User-facing storage meters show
+only Dormer-managed data against quota or writable remaining capacity. Physical
+host-disk totals and the breakdown for trash, versions, previews, temporary
+uploads, and database/index overhead are restricted to Administration.
+
 ### Second pass: P0–P2 delivered
 
 Everything in §10 below has since been built:

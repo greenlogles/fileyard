@@ -57,7 +57,16 @@ panel for users, invites, storage usage, runtime settings, and the audit log.
 **Storage quotas** — cap how much each user's spaces may hold; 0 is unlimited,
 the default. Charged to whoever owns a space, so a shared space's storage cost
 belongs to the person who created it. A user sees their own usage in Settings;
-an admin sets and sees everyone's from Administration.
+an admin sets and sees everyone's from Administration. The web sidebar and
+Android account area always show Dormer-managed usage against the user's quota,
+or against that usage plus the server's currently writable free space when no
+quota is set. Host-wide disk use is admin-only; Administration separates live
+files, trash, versions, generated previews, temporary uploads, and database/index
+overhead.
+
+**Restorable navigation** — web locations have durable URLs. Opening a space,
+folder, Trash, search, Settings, or Administration adds browser history, so
+Back/Forward work within Dormer and refreshing restores the same location.
 
 **File history** — turn on versioning and replacing a file keeps the old copy,
 restorable from the file's history. On most filesystems a version is a *second

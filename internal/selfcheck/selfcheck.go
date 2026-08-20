@@ -69,6 +69,18 @@ type Runner struct {
 	spaces  *space.Service
 }
 
+// StorageBreakdown reports Dormer's on-disk overhead that is not represented
+// by the live-file index. User data totals come from the database; walking only
+// sidecars keeps the admin stats request proportional to generated/history data
+// rather than every file in a large library.
+type StorageBreakdown struct {
+	TrashBytes     int64 `json:"trashBytes"`
+	VersionBytes   int64 `json:"versionBytes"`
+	PreviewBytes   int64 `json:"previewBytes"`
+	TemporaryBytes int64 `json:"temporaryBytes"`
+	DatabaseBytes  int64 `json:"databaseBytes"`
+}
+
 func New(dataDir string, spaces *space.Service) *Runner {
 	return &Runner{dataDir: dataDir, spaces: spaces}
 }
@@ -78,6 +90,73 @@ func New(dataDir string, spaces *space.Service) *Runner {
 // health check: reserved blocks that this process cannot write are not free.
 func (r *Runner) Capacity() (free, total int64, err error) {
 	return diskFree(r.dataDir)
+}
+
+// StorageUsage measures local sidecars and database files. Object-store data
+// is accounted by the index/quota services and has no meaningful size on this
+// server's filesystem.
+func (r *Runner) StorageUsage(ctx context.Context) (StorageBreakdown, error) {
+	var out StorageBreakdown
+	spaces, err := r.spaces.ListAll(ctx)
+	if err != nil {
+		return out, fmt.Errorf("list spaces for storage usage: %w", err)
+	}
+	for _, sp := range spaces {
+		backend, err := r.spaces.Backend(ctx, sp.ID)
+		if err != nil {
+			return out, fmt.Errorf("open storage for %s: %w", sp.Name, err)
+		}
+		tree, ok := backend.(storage.LocalTree)
+		if !ok {
+			continue
+		}
+		for name, target := range map[string]*int64{
+			"trash": &out.TrashBytes, "versions": &out.VersionBytes,
+			"thumbs": &out.PreviewBytes, "tmp": &out.TemporaryBytes,
+		} {
+			size, err := directoryBytes(filepath.Join(tree.Root(), vfs.SidecarDir, name))
+			if err != nil {
+				return out, fmt.Errorf("measure %s sidecar for %s: %w", name, sp.Name, err)
+			}
+			*target += size
+		}
+	}
+	entries, err := os.ReadDir(r.dataDir)
+	if err != nil {
+		return out, fmt.Errorf("list data directory: %w", err)
+	}
+	for _, entry := range entries {
+		if entry.IsDir() || !strings.HasPrefix(entry.Name(), "dormer.db") {
+			continue
+		}
+		info, err := entry.Info()
+		if err != nil {
+			return out, fmt.Errorf("stat database file %s: %w", entry.Name(), err)
+		}
+		out.DatabaseBytes += info.Size()
+	}
+	return out, nil
+}
+
+func directoryBytes(root string) (int64, error) {
+	var total int64
+	err := filepath.WalkDir(root, func(_ string, entry fs.DirEntry, err error) error {
+		if errors.Is(err, os.ErrNotExist) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		if entry.Type().IsRegular() {
+			info, err := entry.Info()
+			if err != nil {
+				return err
+			}
+			total += info.Size()
+		}
+		return nil
+	})
+	return total, err
 }
 
 // Run executes every check. It never returns an error: a check that cannot be

@@ -18,10 +18,35 @@ type View =
   | { kind: "settings" }
   | { kind: "admin" };
 
+type StorageSummary = Awaited<ReturnType<typeof api.meQuota>>;
+
+function viewFromLocation(): View | null {
+  const parts = window.location.pathname.split("/").filter(Boolean);
+  if (parts[0] === "spaces" && parts[1]) {
+    const spaceId = decodeURIComponent(parts[1]);
+    if (parts[2] === "trash") return { kind: "trash", spaceId };
+    return { kind: "files", spaceId, path: new URLSearchParams(window.location.search).get("path") || "" };
+  }
+  if (parts[0] === "search") return { kind: "search", query: new URLSearchParams(window.location.search).get("q") || "" };
+  if (parts[0] === "settings") return { kind: "settings" };
+  if (parts[0] === "admin") return { kind: "admin" };
+  return null;
+}
+
+function viewURL(view: View): string {
+  if (view.kind === "files") {
+    const query = view.path ? `?path=${encodeURIComponent(view.path)}` : "";
+    return `/spaces/${encodeURIComponent(view.spaceId)}/files${query}`;
+  }
+  if (view.kind === "trash") return `/spaces/${encodeURIComponent(view.spaceId)}/trash`;
+  if (view.kind === "search") return `/search?q=${encodeURIComponent(view.query)}`;
+  return view.kind === "settings" ? "/settings" : "/admin";
+}
+
 export function Workspace({ user, onSignOut }: { user: User; onSignOut: () => void }) {
   const [spaces, setSpaces] = useState<Space[]>([]);
   const [grants, setGrants] = useState<Grant[]>([]);
-  const [view, setView] = useState<View | null>(null);
+  const [view, setView] = useState<View | null>(viewFromLocation);
   const [error, setError] = useState("");
   const [newSpaceOpen, setNewSpaceOpen] = useState(false);
   const [newSpaceName, setNewSpaceName] = useState("");
@@ -29,7 +54,7 @@ export function Workspace({ user, onSignOut }: { user: User; onSignOut: () => vo
   const [sidebarOpen, setSidebarOpen] = useState(false);
   const [search, setSearch] = useState("");
   const [spaceSettingsFor, setSpaceSettingsFor] = useState<Space | null>(null);
-  const [storage, setStorage] = useState<{ quotaBytes: number; usageBytes: number; freeBytes: number; totalBytes: number } | null>(null);
+  const [storage, setStorage] = useState<StorageSummary | null>(null);
 
   const loadStorage = useCallback(() => {
     api.meQuota().then(setStorage).catch(() => setStorage(null));
@@ -43,7 +68,9 @@ export function Workspace({ user, onSignOut }: { user: User; onSignOut: () => vo
       setGrants(g.grants ?? []);
       setView((current) => {
         if (current) return current;
-        return list.length ? { kind: "files", spaceId: list[0].id, path: "" } : null;
+        const initial: View | null = list.length ? { kind: "files", spaceId: list[0].id, path: "" } : null;
+        if (initial) window.history.replaceState(null, "", viewURL(initial));
+        return initial;
       });
     } catch (err: any) {
       setError(err.message || "Could not load your spaces");
@@ -56,6 +83,12 @@ export function Workspace({ user, onSignOut }: { user: User; onSignOut: () => vo
     const timer = window.setInterval(loadStorage, 60_000);
     return () => window.clearInterval(timer);
   }, [loadSpaces, loadStorage]);
+
+  useEffect(() => {
+    const restore = () => setView(viewFromLocation());
+    window.addEventListener("popstate", restore);
+    return () => window.removeEventListener("popstate", restore);
+  }, []);
 
   useEffect(() => {
     if (!sidebarOpen) return;
@@ -75,13 +108,14 @@ export function Workspace({ user, onSignOut }: { user: User; onSignOut: () => vo
       setNewSpaceName("");
       setNewSpaceStorage(null);
       await loadSpaces();
-      setView({ kind: "files", spaceId: sp.id, path: "" });
+      go({ kind: "files", spaceId: sp.id, path: "" });
     } catch (err: any) {
       setError(err.message || "Could not create the space");
     }
   }
 
   function go(v: View) {
+    window.history.pushState(null, "", viewURL(v));
     setView(v);
     setSidebarOpen(false);
   }
@@ -179,7 +213,7 @@ export function Workspace({ user, onSignOut }: { user: User; onSignOut: () => vo
         </div>
 
         <div className="spacer" />
-        {storage && (storage.quotaBytes > 0 || storage.totalBytes > 0) && (
+        {storage && (storage.quotaBytes > 0 || storage.freeBytes > 0 || storage.usageBytes > 0) && (
           <StorageUsage storage={storage} />
         )}
         <div className="sidebar-section">
@@ -237,7 +271,7 @@ export function Workspace({ user, onSignOut }: { user: User; onSignOut: () => vo
             space={spaces.find((s) => s.id === view.spaceId) ?? null}
             spaceId={view.spaceId}
             path={view.path}
-            onNavigate={(p) => setView({ kind: "files", spaceId: view.spaceId, path: p })}
+            onNavigate={(p) => go({ kind: "files", spaceId: view.spaceId, path: p })}
           />
         )}
         {view?.kind === "trash" && (
@@ -246,7 +280,7 @@ export function Workspace({ user, onSignOut }: { user: User; onSignOut: () => vo
         {view?.kind === "search" && (
           <SearchView
             query={view.query}
-            onOpen={(spaceId, path) => setView({ kind: "files", spaceId, path })}
+            onOpen={(spaceId, path) => go({ kind: "files", spaceId, path })}
           />
         )}
         {view?.kind === "settings" && <SettingsView user={user} onSignOut={onSignOut} />}
@@ -302,15 +336,15 @@ export function Workspace({ user, onSignOut }: { user: User; onSignOut: () => vo
   );
 }
 
-function StorageUsage({ storage }: { storage: { quotaBytes: number; usageBytes: number; freeBytes: number; totalBytes: number } }) {
+function StorageUsage({ storage }: { storage: StorageSummary }) {
   const quota = storage.quotaBytes > 0;
-  const used = quota ? storage.usageBytes : Math.max(0, storage.totalBytes - storage.freeBytes);
-  const total = quota ? storage.quotaBytes : storage.totalBytes;
+  const used = storage.usageBytes;
+  const total = quota ? storage.quotaBytes : storage.usageBytes + storage.freeBytes;
   const percent = total > 0 ? Math.min(100, Math.max(0, used / total * 100)) : 0;
   return (
-    <div className="storage-summary" title={quota ? "Your account quota" : "Server data filesystem"}>
+    <div className="storage-summary" title={quota ? "Your account quota" : "Dormer usage and writable capacity"}>
       <div className="storage-summary-row">
-        <span>{quota ? "Storage" : "Server storage"}</span>
+        <span>Your storage</span>
         <span>{Math.round(percent)}%</span>
       </div>
       <div className="storage-meter" role="progressbar" aria-label="Storage used"
@@ -320,7 +354,10 @@ function StorageUsage({ storage }: { storage: { quotaBytes: number; usageBytes: 
       <div className="storage-summary-detail">
         {formatBytes(used)} of {formatBytes(total)} used
       </div>
-      {!quota && <div className="storage-summary-detail">{formatBytes(storage.freeBytes)} available</div>}
+      <div className="storage-summary-detail">
+        {formatBytes(storage.liveBytes)} files · {formatBytes(storage.trashBytes)} trash · {formatBytes(storage.versionBytes)} versions
+      </div>
+      {!quota && <div className="storage-summary-detail">{formatBytes(storage.freeBytes)} can still be stored here</div>}
     </div>
   );
 }

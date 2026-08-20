@@ -234,18 +234,19 @@ fun HomeScreen(vm: AppViewModel) {
 @Composable
 private fun StorageUsage(storage: xyz.lagoland.dormer.net.StorageSummary) {
     val quota = storage.quotaBytes > 0
-    val total = if (quota) storage.quotaBytes else storage.totalBytes
-    val used = if (quota) storage.usageBytes else (storage.totalBytes - storage.freeBytes).coerceAtLeast(0)
+    val used = storage.usageBytes
+    val total = if (quota) storage.quotaBytes else storage.usageBytes + storage.freeBytes
     if (total <= 0) return
     val progress = (used.toFloat() / total.toFloat()).coerceIn(0f, 1f)
     Column(Modifier.padding(top = 8.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-            Text(if (quota) "Storage" else "Server storage", style = MaterialTheme.typography.labelSmall)
+            Text("Your storage", style = MaterialTheme.typography.labelSmall)
             Text("${(progress * 100).toInt()}%", style = MaterialTheme.typography.labelSmall)
         }
         LinearProgressIndicator(progress = { progress }, modifier = Modifier.fillMaxWidth())
         Text("${humanSize(used)} of ${humanSize(total)} used", style = MaterialTheme.typography.bodySmall)
-        if (!quota) Text("${humanSize(storage.freeBytes)} available", style = MaterialTheme.typography.bodySmall)
+        Text("${humanSize(storage.liveBytes)} files · ${humanSize(storage.trashBytes)} trash · ${humanSize(storage.versionBytes)} versions", style = MaterialTheme.typography.bodySmall)
+        if (!quota) Text("${humanSize(storage.freeBytes)} can still be stored here", style = MaterialTheme.typography.bodySmall)
     }
 }
 

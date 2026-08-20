@@ -188,6 +188,11 @@ Folder grants appear in Shared with me with both the granted folder name and its
 
 ### 5.2 Web navigation
 
+Every workspace destination is URL-backed. Space and folder paths, Trash,
+search, Settings, and Administration participate in browser history; refresh,
+Back, Forward, and bookmarks restore the represented location rather than
+resetting component state or leaving the application.
+
 Wide layout, 1024 px and above:
 
 - **Navigation sidebar, 256 px:** product mark/name, Files section, spaces, Shared with me, current-space Trash, then Settings and Administration. Account control sits at the bottom.

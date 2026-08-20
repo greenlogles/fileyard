@@ -65,3 +65,23 @@ func TestCheckSpaceTreeChecksSidecarButDoesNotCountIt(t *testing.T) {
 		t.Fatalf("write probes left files behind: %v", leftovers)
 	}
 }
+
+func TestDirectoryBytesCountsNestedRegularFiles(t *testing.T) {
+	root := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(root, "nested"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "one"), []byte("123"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "nested", "two"), []byte("4567"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	got, err := directoryBytes(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got != 7 {
+		t.Fatalf("directoryBytes = %d, want 7", got)
+	}
+}

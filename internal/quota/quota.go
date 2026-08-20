@@ -25,6 +25,19 @@ type Service struct {
 	auth *auth.Service
 }
 
+// UsageBreakdown separates bytes that are currently visible from recoverable
+// history. Total is the amount charged to quota; rebuildable caches are not
+// included because they are server overhead rather than user data.
+type UsageBreakdown struct {
+	LiveBytes    int64 `json:"liveBytes"`
+	TrashBytes   int64 `json:"trashBytes"`
+	VersionBytes int64 `json:"versionBytes"`
+}
+
+func (u UsageBreakdown) Total() int64 {
+	return u.LiveBytes + u.TrashBytes + u.VersionBytes
+}
+
 func New(database *db.DB, authSvc *auth.Service) *Service {
 	return &Service{db: database, auth: authSvc}
 }
@@ -36,23 +49,29 @@ func New(database *db.DB, authSvc *auth.Service) *Service {
 // counting them would make deleting a photo look like it freed nothing until
 // its thumbnail happened to be evicted.
 func (s *Service) Usage(ctx context.Context, ownerID string) (int64, error) {
-	var total int64
+	usage, err := s.Breakdown(ctx, ownerID)
+	return usage.Total(), err
+}
+
+// Breakdown returns the components charged to an owner's quota.
+func (s *Service) Breakdown(ctx context.Context, ownerID string) (UsageBreakdown, error) {
+	var usage UsageBreakdown
 	err := s.db.QueryRowContext(ctx, `
 		SELECT
 			COALESCE((SELECT SUM(f.size) FROM files f
 				JOIN spaces sp ON sp.id = f.space_id
-				WHERE sp.owner_id = ? AND f.is_dir = 0), 0) +
+				WHERE sp.owner_id = ? AND f.is_dir = 0), 0),
 			COALESCE((SELECT SUM(t.size) FROM trash t
 				JOIN spaces sp ON sp.id = t.space_id
-				WHERE sp.owner_id = ? AND t.is_dir = 0), 0) +
+				WHERE sp.owner_id = ? AND t.is_dir = 0), 0),
 			COALESCE((SELECT SUM(v.size) FROM file_versions v
 				JOIN spaces sp ON sp.id = v.space_id
 				WHERE sp.owner_id = ?), 0)
-	`, ownerID, ownerID, ownerID).Scan(&total)
+	`, ownerID, ownerID, ownerID).Scan(&usage.LiveBytes, &usage.TrashBytes, &usage.VersionBytes)
 	if err != nil {
-		return 0, fmt.Errorf("compute usage for %s: %w", ownerID, err)
+		return UsageBreakdown{}, fmt.Errorf("compute usage for %s: %w", ownerID, err)
 	}
-	return total, nil
+	return usage, nil
 }
 
 // CheckAdd reports whether ownerID has room for addBytes more.
