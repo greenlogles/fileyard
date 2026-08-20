@@ -123,8 +123,6 @@ func UnregisterSyncRoot(path string) error {
 	return nil
 }
 
-const connectFlagNone = 0
-
 // Connection is an established CfConnectSyncRoot channel. The FetchData and
 // FetchPlaceholders funcs are invoked by the OS on arbitrary thread-pool
 // threads -- per doc.go, this is "the hard part": whether a Go func wrapped
@@ -153,7 +151,10 @@ type Connection struct {
 // -- also unconditional, and for the same reason: all three are documented
 // as "implementation ... is optional," and a Connection built with nil funcs
 // (as every probe before cmd/cfapi-volume-probe's LocalChanges work did)
-// still works, since the wrapper below no-ops when the field is nil.
+// still works, since the wrapper below no-ops when the field is nil. It also
+// requests CF_CONNECT_FLAG_REQUIRE_FULL_FILE_PATH: handleFetchData resolves
+// its request from the device-qualified NormalizedPath the platform returns
+// only under that flag.
 func ConnectSyncRoot(path string, c *Connection) error {
 	pathPtr, err := windows.UTF16PtrFromString(path)
 	if err != nil {
@@ -204,7 +205,7 @@ func ConnectSyncRoot(path string, c *Connection) error {
 		uintptr(unsafe.Pointer(pathPtr)),
 		uintptr(unsafe.Pointer(&table[0])),
 		0,
-		uintptr(connectFlagNone),
+		uintptr(connectFlagRequireFullFilePath),
 		uintptr(unsafe.Pointer(&c.key)),
 	)
 	if hr != 0 {

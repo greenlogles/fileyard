@@ -36,6 +36,15 @@ type populationPolicy struct {
 }
 
 const (
+	// connectFlagRequireFullFilePath is
+	// CF_CONNECT_FLAG_REQUIRE_FULL_FILE_PATH (0x4). Without it the platform
+	// does not promise to include the device-qualified full path in
+	// CF_CALLBACK_INFO.NormalizedPath. The volume resolves a callback back to
+	// its mount-relative server path from that field, so connecting without
+	// this flag makes ordinary opens (including Explorer copies) unable to
+	// find their remote source.
+	connectFlagRequireFullFilePath uint32 = 0x4
+
 	// hydrationFull is CF_HYDRATION_POLICY_FULL (2): a dehydrated
 	// placeholder is fully fetched before any read completes. Simpler
 	// than PROGRESSIVE (1) for a first cut -- no random-seek fetches to

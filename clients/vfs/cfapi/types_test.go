@@ -76,6 +76,12 @@ func TestConnectionKeyIsRegisterSized(t *testing.T) {
 	}
 }
 
+func TestConnectFlagsMatchCfApiH(t *testing.T) {
+	if got, want := connectFlagRequireFullFilePath, uint32(0x4); got != want {
+		t.Fatalf("CF_CONNECT_FLAG_REQUIRE_FULL_FILE_PATH = %#x, want %#x", got, want)
+	}
+}
+
 func TestBasicInfoLayoutMatchesWinbaseH(t *testing.T) {
 	var b basicInfo
 	if got, want := unsafe.Sizeof(b), uintptr(40); got != want {
