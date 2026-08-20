@@ -83,6 +83,7 @@ export function Browser({
   const [renameValue, setRenameValue] = useState("");
   const [sharing, setSharing] = useState<Entry | null>(null);
   const [history, setHistory] = useState<Entry | null>(null);
+  const [actionMenu, setActionMenu] = useState<{ entry: Entry; top: number; right: number } | null>(null);
   const [notice, setNotice] = useState("");
 
   const fileInput = useRef<HTMLInputElement>(null);
@@ -92,9 +93,50 @@ export function Browser({
   // tearing down and rebinding the listener on every render.
   const sortedRef = useRef<Entry[]>([]);
   const focusIdxRef = useRef(-1);
+  const actionMenuRef = useRef<HTMLDivElement>(null);
 
   const canWrite = !space || space.role !== "viewer";
   const canManage = !space || space.role === "manager";
+
+  useEffect(() => {
+    if (!actionMenu) return;
+
+    actionMenuRef.current?.querySelector<HTMLButtonElement>("button")?.focus();
+    const closeOutside = (ev: PointerEvent) => {
+      if (!(ev.target as Element).closest("[data-file-actions]")) setActionMenu(null);
+    };
+    const closeOnEscape = (ev: KeyboardEvent) => {
+      if (ev.key === "Escape") setActionMenu(null);
+    };
+    const closeOnViewportChange = () => setActionMenu(null);
+
+    document.addEventListener("pointerdown", closeOutside);
+    document.addEventListener("keydown", closeOnEscape);
+    window.addEventListener("resize", closeOnViewportChange);
+    document.addEventListener("scroll", closeOnViewportChange, true);
+    return () => {
+      document.removeEventListener("pointerdown", closeOutside);
+      document.removeEventListener("keydown", closeOnEscape);
+      window.removeEventListener("resize", closeOnViewportChange);
+      document.removeEventListener("scroll", closeOnViewportChange, true);
+    };
+  }, [actionMenu]);
+
+  function toggleActionMenu(entry: Entry, button: HTMLButtonElement) {
+    if (actionMenu?.entry.path === entry.path) {
+      setActionMenu(null);
+      return;
+    }
+    const rect = button.getBoundingClientRect();
+    const mobile = window.matchMedia("(max-width: 720px)").matches;
+    const itemCount = (mobile && canManage ? 1 : 0) + (!entry.isDir ? 1 : 0)
+      + (canWrite ? 1 : 0) + (mobile && canWrite ? 1 : 0);
+    const estimatedHeight = 10 + itemCount * 38 + (mobile && canWrite ? 5 : 0);
+    const top = window.innerHeight - rect.bottom >= estimatedHeight
+      ? rect.bottom + 4
+      : Math.max(8, rect.top - estimatedHeight - 4);
+    setActionMenu({ entry, top, right: Math.max(8, window.innerWidth - rect.right) });
+  }
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -705,31 +747,56 @@ export function Browser({
                   <td className="col-date">{formatDate(e.modTime)}</td>
                   <td className="col-actions">
                     {canManage && (
-                      <button className="btn sm ghost" aria-label={`Share ${e.name}`} title="Share" onClick={() => setSharing(e)}><Icon name="share" size={17} /></button>
-                    )}
-                    {!e.isDir && (
-                      // Viewer-level: reading history is reading the file, and
-                      // restoring from the dialog checks editor rights itself.
-                      <button className="btn sm ghost" title="Version history"
-                        onClick={() => setHistory(e)}><Icon name="versions" size={17} /></button>
-                    )}
-                    {canWrite && (
-                      <button className="btn sm ghost" title="Rename"
-                        aria-label={`Rename ${e.name}`}
-                        onClick={() => { setRenaming(e); setRenameValue(e.name); }}>
-                        <Icon name="edit" size={17} />
-                      </button>
+                      <button className="btn sm ghost row-action-direct" aria-label={`Share ${e.name}`} title="Share"
+                        onClick={() => setSharing(e)}><Icon name="share" size={17} /></button>
                     )}
                     {/* Delete lived only in the selection toolbar, which needed
                         a ctrl-click to reveal -- so on a fresh listing there was
                         no visible way to delete anything at all. */}
                     {canWrite && (
-                      <button className="btn sm ghost danger" title="Move to trash"
+                      <button className="btn sm ghost danger row-action-direct" title="Move to trash"
                         aria-label={`Move ${e.name} to trash`}
                         onClick={() => void deleteEntries([e.path])}>
                         <Icon name="trash" size={17} />
                       </button>
                     )}
+                    {(canManage || canWrite || !e.isDir) && <span className="file-actions" data-file-actions>
+                      <button className="btn sm ghost more-action" title="More actions"
+                        aria-label={`More actions for ${e.name}`}
+                        aria-haspopup="menu"
+                        aria-expanded={actionMenu?.entry.path === e.path}
+                        aria-controls={actionMenu?.entry.path === e.path ? "file-action-menu" : undefined}
+                        onClick={(ev) => toggleActionMenu(e, ev.currentTarget)}>
+                        <Icon name="more" size={18} />
+                      </button>
+                      {actionMenu?.entry.path === e.path && (
+                        <div id="file-action-menu" ref={actionMenuRef} className="file-action-menu" role="menu"
+                          style={{ top: actionMenu.top, right: actionMenu.right }}>
+                          {canManage && (
+                            <button className="mobile-menu-action" role="menuitem" onClick={() => {
+                              setActionMenu(null); setSharing(e);
+                            }}><Icon name="share" size={17} /> Share</button>
+                          )}
+                          {!e.isDir && (
+                            // Viewer-level: reading history is reading the file, and
+                            // restoring from the dialog checks editor rights itself.
+                            <button role="menuitem" onClick={() => {
+                              setActionMenu(null); setHistory(e);
+                            }}><Icon name="versions" size={17} /> Version history</button>
+                          )}
+                          {canWrite && (
+                            <button role="menuitem" onClick={() => {
+                              setActionMenu(null); setRenaming(e); setRenameValue(e.name);
+                            }}><Icon name="edit" size={17} /> Rename</button>
+                          )}
+                          {canWrite && (
+                            <button className="danger mobile-menu-action separated" role="menuitem" onClick={() => {
+                              setActionMenu(null); void deleteEntries([e.path]);
+                            }}><Icon name="trash" size={17} /> Move to trash</button>
+                          )}
+                        </div>
+                      )}
+                    </span>}
                   </td>
                 </tr>
               ))}

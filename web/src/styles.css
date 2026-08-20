@@ -306,7 +306,39 @@ a:hover { text-decoration: underline; }
 .files .col-icon { width: 40px; }
 .files .col-size { width: 100px; color: var(--text-muted); font-variant-numeric: tabular-nums; }
 .files .col-date { width: 170px; color: var(--text-muted); white-space: nowrap; }
-.files .col-actions { width: 118px; text-align: right; }
+.files .col-actions { width: 118px; text-align: right; white-space: nowrap; }
+
+.file-actions { display: inline-flex; }
+.file-action-menu {
+  position: fixed;
+  z-index: 90;
+  width: 190px;
+  padding: 5px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--bg-raised);
+  box-shadow: var(--shadow);
+  text-align: left;
+}
+.file-action-menu button {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  width: 100%;
+  padding: 8px 9px;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--text);
+  cursor: pointer;
+  font-size: 13px;
+  text-align: left;
+}
+.file-action-menu button:hover,
+.file-action-menu button:focus-visible { background: var(--bg-hover); outline: none; }
+.file-action-menu button.danger { color: var(--danger); }
+.file-action-menu button.separated { margin-top: 4px; border-top: 1px solid var(--border); border-radius: 0 0 var(--radius-sm) var(--radius-sm); }
+.file-action-menu .mobile-menu-action { display: none; }
 
 /* Selection used to require a ctrl-click with nothing on screen saying so. */
 .files .col-check { width: 34px; text-align: center; }
@@ -586,6 +618,10 @@ a:hover { text-decoration: underline; }
   .sidebar { position: absolute; z-index: 50; height: 100%; transform: translateX(-100%); transition: transform 0.2s; }
   .sidebar.open { transform: none; box-shadow: var(--shadow); }
   .files .col-date { display: none; }
+  .files .col-actions { width: 52px; padding-left: 4px; padding-right: 8px; }
+  .row-action-direct { display: none; }
+  .more-action { min-width: 40px; min-height: 40px; justify-content: center; padding: 8px; }
+  .file-action-menu .mobile-menu-action { display: flex; }
   .menu-btn { display: inline-flex; }
   .main > .toolbar { padding: 8px 12px; }
   .search-shell { max-width: none; }
