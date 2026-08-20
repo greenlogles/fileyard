@@ -1,12 +1,14 @@
 # Dormer for Android
 
-Background camera-roll backup, and a browser for the spaces you can see.
+Background camera-roll backup, full two-way folder sync, and a browser for the
+spaces you can see.
 
 The app talks to the documented HTTP API and shares no code with `clients/`
 (the Go desktop client). That is deliberate: what `clients/core` is good at --
-folder scanning, conflict forking, following the change journal -- is not what a
-camera-roll uploader does, and binding it through gomobile would add an NDK
-toolchain and a Go runtime to the APK to reuse the parts that do not apply.
+folder scanning, conflict forking, following the change journal -- cannot operate
+on Android's URI-based Storage Access Framework. The Android sync engine follows
+the same safety rules through `ContentResolver` without adding gomobile, an NDK
+toolchain, or a second runtime to the APK.
 
 ## What it does
 
@@ -16,6 +18,11 @@ toolchain and a Go runtime to the APK to reuse the parts that do not apply.
 - **Browsing.** Spaces, folders, server-rendered thumbnails, and tapping a file
   saves it to Downloads.
 - **Share sheet.** "Send to Dormer" from any app puts files in `Shared/`.
+- **Full folder sync.** A user-selected Android document tree maps to either a
+  folder in an existing space or the root of a new space. Every file is included,
+  so an Obsidian vault retains attachments, plugins, and `.obsidian` settings.
+  Divergent changes are frozen and shown in the app and as a notification; the
+  user can keep either copy, keep both, rename either side, or defer the choice.
 
 ## Getting a build to test with
 
@@ -119,6 +126,12 @@ reinstall the queue is empty and every file settles by name and size without
 transferring; reporting that as "backed up 4,000 items" is a confident wrong
 number, and one of those teaches a user to distrust the whole screen.
 
+**Folder-sync state stays in the app's private SQLite database**, never in the
+selected vault. Each pass snapshots both sides before writing. A tracked path
+that changed on both sides becomes a durable conflict, and unrelated paths keep
+syncing. Replacement downloads are staged as sibling documents before the old
+document is removed, because SAF does not expose POSIX `rename(2)`.
+
 ## Known gaps
 
 - **Tested on an emulator (API 35), not on a physical device.** Vendor
@@ -132,8 +145,10 @@ number, and one of those teaches a user to distrust the whole screen.
 - **Backup is one-way and additive.** Deleting a photo on the phone leaves the
   copy on the server, which is the point, but there is no way to see or manage
   that from the app.
-- **Browsing is read-only** apart from downloading: no rename, delete, move, or
-  upload into a chosen folder.
+- **Folder sync has only been tested against the emulator's document provider.**
+  SAF capabilities and timestamp precision vary between phone vendors and cloud
+  document providers; physical-device testing is required before calling it
+  production-ready.
 - **No item-level backup progress in the UI** beyond the notification, and no
   list of what failed -- the queue records it, nothing displays it yet.
 - **minSdk 29** (Android 10). Older devices are not supported at all, so that

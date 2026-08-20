@@ -115,7 +115,7 @@ sealed interface SignIn {
  * Carries the status because the text is explicitly not a contract -- the API
  * says so -- and every decision this client makes is on the code.
  */
-class ApiException(val status: Int, val detail: String) :
+class ApiException(val status: Int, val detail: String, val response: JSONObject? = null) :
     RuntimeException(if (detail.isEmpty()) "HTTP $status" else detail) {
 
     val isUnauthorized: Boolean get() = status == 401

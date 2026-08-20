@@ -11,9 +11,12 @@ import okhttp3.RequestBody
 import okhttp3.RequestBody.Companion.toRequestBody
 import okhttp3.Response
 import okhttp3.ResponseBody
+import okio.BufferedSink
+import okio.source
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.IOException
+import java.io.InputStream
 import java.util.concurrent.TimeUnit
 
 /**
@@ -114,6 +117,11 @@ class DormerClient(
         return (0 until arr.length()).map { Space.from(arr.getJSONObject(it)) }
     }
 
+    fun createSpace(name: String): Space {
+        val url = base.newBuilder().addPathSegments("api/spaces").build()
+        return Space.from(postJson(url, JSONObject().put("name", name)))
+    }
+
     fun list(spaceId: String, path: String, cursor: String = "", limit: Int = 0): Page {
         val url = base.newBuilder()
             .addPathSegments("api/spaces/$spaceId/files")
@@ -195,6 +203,44 @@ class DormerClient(
             .build()
         val res = call(Request.Builder().url(url).get())
         return res.body ?: throw IOException("empty response body")
+    }
+
+    fun hash(spaceId: String, path: String): String {
+        val url = base.newBuilder().addPathSegments("api/spaces/$spaceId/hash")
+            .addQueryParameter("path", path).build()
+        return getJson(url).optString("hash")
+    }
+
+    /**
+     * Streams a folder-sync write. Unlike resumable uploads, this endpoint can
+     * carry If-Match and is therefore the only safe way to replace a tracked file.
+     */
+    fun write(
+        spaceId: String,
+        path: String,
+        size: Long,
+        ifMatch: String = "",
+        fork: Boolean = false,
+        device: String = "Android",
+        open: () -> InputStream,
+    ): Entry {
+        val url = base.newBuilder().addPathSegments("api/spaces/$spaceId/file")
+            .addQueryParameter("path", path).apply {
+                if (fork) {
+                    addQueryParameter("onConflict", "fork")
+                    addQueryParameter("device", device.take(32))
+                }
+            }.build()
+        val body = object : RequestBody() {
+            override fun contentType() = OCTET_STREAM
+            override fun contentLength() = size
+            override fun writeTo(sink: BufferedSink) {
+                open().use { input -> sink.writeAll(input.source()) }
+            }
+        }
+        val request = Request.Builder().url(url).put(body)
+        if (ifMatch.isNotEmpty()) request.header("If-Match", ifMatch)
+        return Entry.from(json(call(request)))
     }
 
     /**
@@ -280,13 +326,14 @@ class DormerClient(
 
         val res = http.newCall(b.build()).execute()
         if (!res.isSuccessful) {
+            var response: JSONObject? = null
             val detail = try {
-                res.body?.string()?.let { JSONObject(it).optString("error") }.orEmpty()
+                res.body?.string()?.let { JSONObject(it) }?.also { response = it }?.optString("error").orEmpty()
             } catch (_: Exception) {
                 ""
             }
             res.close()
-            throw ApiException(res.code, detail)
+            throw ApiException(res.code, detail, response)
         }
         return res
     }

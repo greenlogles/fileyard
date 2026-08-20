@@ -1,0 +1,99 @@
+package xyz.lagoland.dormer.sync
+
+import android.content.ContentValues
+import android.content.Context
+import android.database.sqlite.SQLiteDatabase
+import android.database.sqlite.SQLiteOpenHelper
+
+data class SyncMount(
+    val id: Long,
+    val name: String,
+    val treeUri: String,
+    val spaceId: String,
+    val spaceName: String,
+    val remoteRoot: String,
+    val enabled: Boolean,
+    val lastRun: String,
+)
+
+data class TrackedFile(val path: String, val localTag: String, val remoteETag: String, val isDir: Boolean)
+
+enum class ConflictKind { BOTH_CHANGED, LOCAL_DELETED, REMOTE_DELETED, BOTH_EXIST }
+
+data class SyncConflict(
+    val id: Long,
+    val mountId: Long,
+    val path: String,
+    val kind: ConflictKind,
+    val localTag: String,
+    val remoteETag: String,
+    val createdAt: Long,
+)
+
+/** Durable sync truth. It deliberately lives outside the selected vault. */
+class SyncStore(context: Context) : AutoCloseable {
+    private val helper = object : SQLiteOpenHelper(context, "folder-sync.db", null, 1) {
+        override fun onCreate(db: SQLiteDatabase) {
+            db.execSQL("""CREATE TABLE mount (
+                id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL, tree_uri TEXT NOT NULL UNIQUE,
+                space_id TEXT NOT NULL, space_name TEXT NOT NULL, remote_root TEXT NOT NULL,
+                enabled INTEGER NOT NULL DEFAULT 1, last_run TEXT NOT NULL DEFAULT '')""")
+            db.execSQL("""CREATE TABLE tracked (
+                mount_id INTEGER NOT NULL, path TEXT NOT NULL, local_tag TEXT NOT NULL,
+                remote_etag TEXT NOT NULL, is_dir INTEGER NOT NULL,
+                PRIMARY KEY (mount_id, path), FOREIGN KEY (mount_id) REFERENCES mount(id) ON DELETE CASCADE)""")
+            db.execSQL("""CREATE TABLE conflict (
+                id INTEGER PRIMARY KEY AUTOINCREMENT, mount_id INTEGER NOT NULL, path TEXT NOT NULL,
+                kind TEXT NOT NULL, local_tag TEXT NOT NULL, remote_etag TEXT NOT NULL,
+                created_at INTEGER NOT NULL, UNIQUE(mount_id, path),
+                FOREIGN KEY (mount_id) REFERENCES mount(id) ON DELETE CASCADE)""")
+        }
+        override fun onConfigure(db: SQLiteDatabase) { db.setForeignKeyConstraintsEnabled(true) }
+        override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) = Unit
+    }
+    private val db get() = helper.writableDatabase
+
+    fun add(name: String, treeUri: String, spaceId: String, spaceName: String, remoteRoot: String): Long =
+        db.insertOrThrow("mount", null, ContentValues().apply {
+            put("name", name); put("tree_uri", treeUri); put("space_id", spaceId)
+            put("space_name", spaceName); put("remote_root", remoteRoot.trim('/'))
+        })
+
+    fun mounts(): List<SyncMount> = db.rawQuery(
+        "SELECT id,name,tree_uri,space_id,space_name,remote_root,enabled,last_run FROM mount ORDER BY name", null
+    ).use { c -> buildList { while (c.moveToNext()) add(SyncMount(c.getLong(0), c.getString(1), c.getString(2), c.getString(3), c.getString(4), c.getString(5), c.getInt(6) != 0, c.getString(7))) } }
+
+    fun mount(id: Long): SyncMount? = mounts().firstOrNull { it.id == id }
+    fun removeMount(id: Long) { db.delete("mount", "id=?", arrayOf(id.toString())) }
+    fun clear() { db.delete("mount", null, null) }
+    fun setEnabled(id: Long, enabled: Boolean) { db.update("mount", ContentValues().apply { put("enabled", enabled) }, "id=?", arrayOf(id.toString())) }
+    fun setLastRun(id: Long, value: String) { db.update("mount", ContentValues().apply { put("last_run", value) }, "id=?", arrayOf(id.toString())) }
+
+    fun tracked(mountId: Long): Map<String, TrackedFile> = db.rawQuery(
+        "SELECT path,local_tag,remote_etag,is_dir FROM tracked WHERE mount_id=?", arrayOf(mountId.toString())
+    ).use { c -> buildMap { while (c.moveToNext()) put(c.getString(0), TrackedFile(c.getString(0), c.getString(1), c.getString(2), c.getInt(3) != 0)) } }
+
+    fun track(mountId: Long, file: TrackedFile) { db.insertWithOnConflict("tracked", null, ContentValues().apply {
+        put("mount_id", mountId); put("path", file.path); put("local_tag", file.localTag)
+        put("remote_etag", file.remoteETag); put("is_dir", if (file.isDir) 1 else 0)
+    }, SQLiteDatabase.CONFLICT_REPLACE) }
+    fun untrack(mountId: Long, path: String) { db.delete("tracked", "mount_id=? AND path=?", arrayOf(mountId.toString(), path)) }
+
+    fun conflicts(mountId: Long? = null): List<SyncConflict> {
+        val where = if (mountId == null) "" else " WHERE mount_id=?"
+        val args = mountId?.let { arrayOf(it.toString()) }
+        return db.rawQuery("SELECT id,mount_id,path,kind,local_tag,remote_etag,created_at FROM conflict$where ORDER BY created_at", args).use { c ->
+            buildList { while (c.moveToNext()) add(SyncConflict(c.getLong(0), c.getLong(1), c.getString(2), ConflictKind.valueOf(c.getString(3)), c.getString(4), c.getString(5), c.getLong(6))) }
+        }
+    }
+    fun conflict(id: Long): SyncConflict? = conflicts().firstOrNull { it.id == id }
+    fun addConflict(mountId: Long, path: String, kind: ConflictKind, localTag: String, remoteETag: String): Long {
+        db.insertWithOnConflict("conflict", null, ContentValues().apply {
+            put("mount_id", mountId); put("path", path); put("kind", kind.name)
+            put("local_tag", localTag); put("remote_etag", remoteETag); put("created_at", System.currentTimeMillis())
+        }, SQLiteDatabase.CONFLICT_IGNORE)
+        return db.rawQuery("SELECT id FROM conflict WHERE mount_id=? AND path=?", arrayOf(mountId.toString(), path)).use { it.moveToFirst(); it.getLong(0) }
+    }
+    fun resolveConflict(id: Long) { db.delete("conflict", "id=?", arrayOf(id.toString())) }
+    override fun close() = helper.close()
+}

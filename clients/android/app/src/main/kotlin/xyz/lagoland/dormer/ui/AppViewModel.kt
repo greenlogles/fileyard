@@ -24,12 +24,19 @@ import xyz.lagoland.dormer.net.Entry
 import xyz.lagoland.dormer.net.SignIn
 import xyz.lagoland.dormer.net.Space
 import xyz.lagoland.dormer.net.Uploader
+import xyz.lagoland.dormer.sync.Resolution
+import xyz.lagoland.dormer.sync.SyncConflict
+import xyz.lagoland.dormer.sync.SyncMount
+import xyz.lagoland.dormer.sync.SyncRunner
+import xyz.lagoland.dormer.sync.SyncStore
+import xyz.lagoland.dormer.sync.SyncWorker
 import java.io.IOException
 
 sealed interface Screen {
     data object SignIn : Screen
     data object Home : Screen
     data object Settings : Screen
+    data object Sync : Screen
     data class Browse(val space: Space, val path: String) : Screen
 }
 
@@ -37,6 +44,10 @@ data class OpenRequest(val uri: Uri, val mimeType: String)
 
 class AppViewModel(app: Application) : AndroidViewModel(app) {
     val prefs = Prefs(app)
+    val obsidianInstalled: Boolean = try {
+        app.packageManager.getPackageInfo("md.obsidian", 0)
+        true
+    } catch (_: android.content.pm.PackageManager.NameNotFoundException) { false }
 
     var screen by mutableStateOf<Screen>(if (prefs.signedIn) Screen.Home else Screen.SignIn)
         private set
@@ -57,6 +68,12 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     var openRequest by mutableStateOf<OpenRequest?>(null)
         private set
     var shareUrl by mutableStateOf<String?>(null)
+        private set
+    var syncMounts by mutableStateOf<List<SyncMount>>(emptyList())
+        private set
+    var syncConflicts by mutableStateOf<List<SyncConflict>>(emptyList())
+        private set
+    var selectedVaultUri by mutableStateOf<Uri?>(null)
         private set
 
     /**
@@ -119,6 +136,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 prefs.backupSpaceName = it.name
             }
         }
+        refreshSyncState()
     }
 
     /**
@@ -275,6 +293,61 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
     fun openSettings() { screen = Screen.Settings }
 
+    fun openSync() { screen = Screen.Sync; work { refreshSyncState() } }
+
+    fun selectedVault(uri: Uri) {
+        try {
+            getApplication<Application>().contentResolver.takePersistableUriPermission(
+                uri, android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION or android.content.Intent.FLAG_GRANT_WRITE_URI_PERMISSION
+            )
+            selectedVaultUri = uri
+            screen = Screen.Sync
+        } catch (e: SecurityException) { error = "Dormer needs lasting read and write access to that folder" }
+    }
+
+    fun cancelSelectedVault() { selectedVaultUri = null }
+
+    fun addSyncMount(name: String, space: Space?, remoteRoot: String, newSpaceName: String = "") {
+        val uri = selectedVaultUri ?: return
+        work {
+            val target = if (newSpaceName.isNotBlank()) client().createSpace(newSpaceName.trim())
+                else requireNotNull(space) { "choose a space" }
+            SyncStore(getApplication()).use { it.add(name.trim(), uri.toString(), target.id, target.name, remoteRoot) }
+            selectedVaultUri = null
+            refreshSyncState()
+            SyncWorker.schedule(getApplication())
+            SyncWorker.runNow(getApplication())
+            notice = "Folder sync added"
+        }
+    }
+
+    fun setSyncEnabled(mount: SyncMount, enabled: Boolean) {
+        SyncStore(getApplication()).use { it.setEnabled(mount.id, enabled) }
+        refreshSyncState()
+    }
+
+    fun removeSyncMount(mount: SyncMount) = work {
+        SyncStore(getApplication()).use { it.removeMount(mount.id) }
+        releaseTreePermission(mount.treeUri)
+        refreshSyncState()
+    }
+
+    fun syncNow() { SyncWorker.runNow(getApplication()); notice = "Sync requested" }
+
+    fun resolveConflict(conflict: SyncConflict, resolution: Resolution, rename: String = "") = work {
+        SyncStore(getApplication()).use { store -> SyncRunner(getApplication(), client(), store).resolve(conflict.id, resolution, rename) }
+        Notifications.dismissSyncConflict(getApplication(), conflict.id)
+        refreshSyncState()
+        SyncWorker.runNow(getApplication())
+    }
+
+    private fun refreshSyncState() {
+        SyncStore(getApplication()).use {
+            syncMounts = it.mounts()
+            syncConflicts = it.conflicts()
+        }
+    }
+
     fun closeSettings() { screen = Screen.Home }
 
     fun openFiles() { screen = Screen.Home }
@@ -284,12 +357,26 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     private fun reschedule() = BackupWorker.schedule(getApplication(), prefs)
 
     fun signOut() {
+        SyncStore(getApplication()).use { store ->
+            store.mounts().forEach { releaseTreePermission(it.treeUri) }
+            store.clear()
+        }
         prefs.signOut()
         backupEnabled = false
         BackupWorker.schedule(getApplication(), prefs)
+        SyncWorker.schedule(getApplication())
         spaces = emptyList()
         entries = emptyList()
         screen = Screen.SignIn
+    }
+
+    private fun releaseTreePermission(value: String) {
+        runCatching {
+            getApplication<Application>().contentResolver.releasePersistableUriPermission(
+                Uri.parse(value),
+                android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION or android.content.Intent.FLAG_GRANT_WRITE_URI_PERMISSION,
+            )
+        }
     }
 
     private fun work(block: suspend () -> Unit) {

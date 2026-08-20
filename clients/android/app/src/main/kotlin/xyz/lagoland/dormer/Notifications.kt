@@ -17,6 +17,7 @@ import androidx.core.app.NotificationManagerCompat
  */
 object Notifications {
     private const val CHANNEL = "downloads"
+    private const val CONFLICT_CHANNEL = "sync-conflicts"
     private var nextId = DOWNLOAD_ID_BASE
 
     fun notifyDownloaded(context: Context, saved: SavedDownload, mimeType: String) {
@@ -55,5 +56,36 @@ object Notifications {
         manager.notify(nextId++, notification)
     }
 
+    fun notifySyncConflict(context: Context, conflictId: Long, mountName: String, path: String) {
+        val manager = NotificationManagerCompat.from(context)
+        if (!manager.areNotificationsEnabled()) return
+        context.getSystemService(NotificationManager::class.java).createNotificationChannel(
+            NotificationChannel(CONFLICT_CHANNEL, "Sync conflicts", NotificationManager.IMPORTANCE_HIGH)
+        )
+        val review = Intent(context, xyz.lagoland.dormer.ui.MainActivity::class.java)
+            .putExtra("sync_conflict", conflictId)
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
+        val pending = PendingIntent.getActivity(
+            context, conflictId.toInt(), review,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+        )
+        manager.notify(
+            (CONFLICT_ID_BASE + conflictId).toInt(),
+            NotificationCompat.Builder(context, CONFLICT_CHANNEL)
+                .setContentTitle("Sync conflict in $mountName")
+                .setContentText(path)
+                .setStyle(NotificationCompat.BigTextStyle().bigText("Both copies were preserved. Review $path in Dormer."))
+                .setSmallIcon(android.R.drawable.stat_notify_error)
+                .setContentIntent(pending)
+                .setAutoCancel(true)
+                .build(),
+        )
+    }
+
+    fun dismissSyncConflict(context: Context, conflictId: Long) {
+        NotificationManagerCompat.from(context).cancel((CONFLICT_ID_BASE + conflictId).toInt())
+    }
+
     private const val DOWNLOAD_ID_BASE = 1000
+    private const val CONFLICT_ID_BASE = 100_000L
 }

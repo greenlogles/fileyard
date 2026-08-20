@@ -3,6 +3,7 @@ package xyz.lagoland.dormer.ui
 import android.Manifest
 import android.os.Build
 import android.os.Bundle
+import android.content.Intent
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -12,6 +13,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Backup
 import androidx.compose.material.icons.outlined.Folder
+import androidx.compose.material.icons.outlined.Sync
 import androidx.compose.material3.Icon
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
@@ -20,12 +22,21 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.platform.LocalContext
 import androidx.lifecycle.viewmodel.compose.viewModel
 import xyz.lagoland.dormer.backup.BackupWorker
+import xyz.lagoland.dormer.sync.SyncWorker
 
 class MainActivity : ComponentActivity() {
+    var conflictIntent by mutableStateOf(-1L)
+        private set
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        conflictIntent = intent?.getLongExtra("sync_conflict", -1L) ?: -1L
         setContent {
             DormerTheme {
                 Surface {
@@ -34,11 +45,24 @@ class MainActivity : ComponentActivity() {
             }
         }
     }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        conflictIntent = intent.getLongExtra("sync_conflict", -1L)
+    }
 }
 
 @androidx.compose.runtime.Composable
 private fun App() {
     val vm: AppViewModel = viewModel()
+    val activity = LocalContext.current as MainActivity
+
+    LaunchedEffect(activity.conflictIntent) {
+        if (activity.conflictIntent != -1L) {
+            vm.openSync()
+        }
+    }
 
     val permissions = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestMultiplePermissions()
@@ -48,6 +72,13 @@ private fun App() {
         ActivityResultContracts.OpenDocument()
     ) { uri -> if (uri != null) vm.uploadFile(uri) }
 
+    val vaultPicker = rememberLauncherForActivityResult(
+        ActivityResultContracts.OpenDocumentTree()
+    ) { uri -> if (uri != null) {
+        vm.selectedVault(uri)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) permissions.launch(arrayOf(Manifest.permission.POST_NOTIFICATIONS))
+    } }
+
     LaunchedEffect(vm.prefs.signedIn) {
         if (vm.prefs.signedIn) {
             vm.refresh()
@@ -56,6 +87,7 @@ private fun App() {
             // work cancelled by the system and would otherwise show a switch
             // that says "on" above nothing at all.
             BackupWorker.schedule(vm.getApplication(), vm.prefs)
+            SyncWorker.schedule(vm.getApplication())
         }
     }
 
@@ -68,6 +100,12 @@ private fun App() {
     Scaffold(
         bottomBar = {
             NavigationBar {
+                NavigationBarItem(
+                    selected = current is Screen.Sync,
+                    onClick = { vm.openSync() },
+                    icon = { Icon(Icons.Outlined.Sync, contentDescription = null) },
+                    label = { Text("Sync") },
+                )
                 NavigationBarItem(
                     selected = current is Screen.Home || current is Screen.Browse,
                     onClick = { vm.openFiles() },
@@ -91,6 +129,7 @@ private fun App() {
                     BackHandler { vm.closeSettings() }
                     SettingsScreen(vm, onRequestPermissions = { permissions.launch(mediaPermissions()) }, onBack = { vm.closeSettings() })
                 }
+                is Screen.Sync -> SyncScreen(vm, onChooseVault = { vaultPicker.launch(null) })
                 is Screen.Browse -> {
                     // Built here rather than alongside the view model: a client cannot
                     // be constructed before there is a server address, and on first

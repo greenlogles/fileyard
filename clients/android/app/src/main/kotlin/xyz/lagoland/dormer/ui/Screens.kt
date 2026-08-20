@@ -61,6 +61,9 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import xyz.lagoland.dormer.net.Entry
 import xyz.lagoland.dormer.net.Space
+import xyz.lagoland.dormer.sync.Resolution
+import xyz.lagoland.dormer.sync.SyncConflict
+import xyz.lagoland.dormer.sync.ConflictKind
 
 @Composable
 fun SignInScreen(vm: AppViewModel) {
@@ -338,6 +341,161 @@ fun SettingsScreen(vm: AppViewModel, onRequestPermissions: () -> Unit, onBack: (
         if (vm.busy) CircularProgressIndicator()
         vm.error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
     }
+}
+
+@Composable
+fun SyncScreen(vm: AppViewModel, onChooseVault: () -> Unit) {
+    var selectedConflict by remember { mutableStateOf<SyncConflict?>(null) }
+    var removeMount by remember { mutableStateOf<xyz.lagoland.dormer.sync.SyncMount?>(null) }
+    val pending = vm.selectedVaultUri
+
+    Column(
+        Modifier.fillMaxSize().padding(20.dp).verticalScroll(rememberScrollState()),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        Text("Folder sync", style = MaterialTheme.typography.headlineSmall)
+        Text(
+            "Keep an entire local folder, including an Obsidian vault's settings and attachments, synchronized in both directions.",
+            style = MaterialTheme.typography.bodySmall,
+        )
+        if (vm.obsidianInstalled && pending == null) {
+            Card(Modifier.fillMaxWidth().clickable(onClick = onChooseVault)) {
+                Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Text("Obsidian detected", style = MaterialTheme.typography.titleMedium)
+                    Text("Select a vault to keep it synchronized with Dormer.", style = MaterialTheme.typography.bodySmall)
+                }
+            }
+        }
+
+        if (pending != null) {
+            AddSyncMountCard(vm)
+        } else {
+            Button(onClick = onChooseVault, modifier = Modifier.fillMaxWidth()) { Text("Add sync folder") }
+        }
+
+        if (vm.syncConflicts.isNotEmpty()) {
+            Text("Needs your decision", style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.error)
+            vm.syncConflicts.forEach { conflict ->
+                val mount = vm.syncMounts.firstOrNull { it.id == conflict.mountId }
+                Card(Modifier.fillMaxWidth().clickable { selectedConflict = conflict }) {
+                    Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Text(conflict.path, style = MaterialTheme.typography.titleSmall)
+                        Text("${mount?.name.orEmpty()} · Both copies are preserved", style = MaterialTheme.typography.bodySmall)
+                        Text("Review conflict", color = MaterialTheme.colorScheme.primary)
+                    }
+                }
+            }
+        }
+
+        Text("Synchronized folders", style = MaterialTheme.typography.titleMedium)
+        vm.syncMounts.forEach { mount ->
+            Card(Modifier.fillMaxWidth()) {
+                Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                        Column(Modifier.weight(1f)) {
+                            Text(mount.name, style = MaterialTheme.typography.titleSmall)
+                            Text("${mount.spaceName} / ${mount.remoteRoot}", style = MaterialTheme.typography.bodySmall)
+                        }
+                        Switch(mount.enabled, onCheckedChange = { vm.setSyncEnabled(mount, it) })
+                    }
+                    Text(mount.lastRun.ifEmpty { "Not synchronized yet" }, style = MaterialTheme.typography.bodySmall)
+                    TextButton(onClick = { removeMount = mount }) { Text("Remove sync") }
+                }
+            }
+        }
+        OutlinedButton(onClick = vm::syncNow, enabled = vm.syncMounts.any { it.enabled }) { Text("Sync now") }
+        Text("Android schedules background sync opportunistically. Sync now requests an immediate run.", style = MaterialTheme.typography.bodySmall)
+        if (vm.busy) CircularProgressIndicator()
+        vm.notice?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
+        vm.error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+    }
+
+    selectedConflict?.let { conflict ->
+        ConflictDialog(conflict, onDismiss = { selectedConflict = null }) { resolution, name ->
+            vm.resolveConflict(conflict, resolution, name)
+            selectedConflict = null
+        }
+    }
+    removeMount?.let { mount ->
+        AlertDialog(
+            onDismissRequest = { removeMount = null }, title = { Text("Remove folder sync?") },
+            text = { Text("Files on the phone and server will remain. Dormer will forget their sync history.") },
+            confirmButton = { TextButton(onClick = { vm.removeSyncMount(mount); removeMount = null }) { Text("Remove") } },
+            dismissButton = { TextButton(onClick = { removeMount = null }) { Text("Cancel") } },
+        )
+    }
+}
+
+@Composable
+private fun AddSyncMountCard(vm: AppViewModel) {
+    var name by remember { mutableStateOf("Obsidian vault") }
+    var folder by remember { mutableStateOf("Obsidian") }
+    var selectedSpace by remember(vm.spaces) { mutableStateOf(vm.spaces.firstOrNull { it.isPersonal } ?: vm.spaces.firstOrNull()) }
+    var spacesOpen by remember { mutableStateOf(false) }
+    var createSpace by remember { mutableStateOf(false) }
+    var newSpaceName by remember { mutableStateOf("Obsidian") }
+    Card(Modifier.fillMaxWidth()) {
+        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text("Configure folder", style = MaterialTheme.typography.titleMedium)
+            OutlinedTextField(name, { name = it }, label = { Text("Name") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                Text("Create a separate space")
+                Switch(createSpace, onCheckedChange = {
+                    createSpace = it
+                    folder = if (it) "" else folder.ifEmpty { "Obsidian" }
+                })
+            }
+            if (createSpace) {
+                OutlinedTextField(newSpaceName, { newSpaceName = it }, label = { Text("New space name") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+            } else {
+                Box {
+                    OutlinedButton(onClick = { spacesOpen = true }) { Text(selectedSpace?.name ?: "Choose a space") }
+                    DropdownMenu(spacesOpen, { spacesOpen = false }) {
+                        vm.spaces.forEach { space -> DropdownMenuItem(text = { Text(space.name) }, onClick = { selectedSpace = space; spacesOpen = false }) }
+                    }
+                }
+            }
+            OutlinedTextField(folder, { folder = it }, label = { Text("Folder in space") }, placeholder = { Text("Notes/My vault") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+            Text("All files and subfolders will sync. Select the vault root, not an individual notes folder.", style = MaterialTheme.typography.bodySmall)
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Button(
+                    onClick = { vm.addSyncMount(name, selectedSpace, folder, if (createSpace) newSpaceName else "") },
+                    enabled = name.isNotBlank() && ((createSpace && newSpaceName.isNotBlank()) || (!createSpace && selectedSpace != null)),
+                ) { Text("Start syncing") }
+                TextButton(onClick = vm::cancelSelectedVault) { Text("Cancel") }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ConflictDialog(conflict: SyncConflict, onDismiss: () -> Unit, resolve: (Resolution, String) -> Unit) {
+    var renameMode by remember { mutableStateOf<Resolution?>(null) }
+    var rename by remember(conflict.path) { mutableStateOf(conflict.path.substringBeforeLast('/', "").let { p -> if (p.isEmpty()) "copy-${conflict.path}" else "$p/copy-${conflict.path.substringAfterLast('/')}" }) }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Resolve sync conflict") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(conflict.path)
+                Text("Dormer stopped syncing this file before replacing either copy. Choose which version should become canonical.", style = MaterialTheme.typography.bodySmall)
+                if (conflict.kind == ConflictKind.BOTH_CHANGED || conflict.kind == ConflictKind.BOTH_EXIST) {
+                    Button(onClick = { resolve(Resolution.KEEP_BOTH, "") }, modifier = Modifier.fillMaxWidth()) { Text("Keep both") }
+                }
+                OutlinedButton(onClick = { resolve(Resolution.KEEP_LOCAL, "") }, modifier = Modifier.fillMaxWidth()) { Text("Keep phone copy") }
+                OutlinedButton(onClick = { resolve(Resolution.KEEP_REMOTE, "") }, modifier = Modifier.fillMaxWidth()) { Text("Keep server copy") }
+                if (conflict.kind == ConflictKind.BOTH_CHANGED || conflict.kind == ConflictKind.BOTH_EXIST) {
+                    TextButton(onClick = { renameMode = Resolution.RENAME_LOCAL }) { Text("Rename phone copy…") }
+                    TextButton(onClick = { renameMode = Resolution.RENAME_REMOTE }) { Text("Rename server copy…") }
+                }
+                renameMode?.let {
+                    OutlinedTextField(rename, { rename = it }, label = { Text("New relative path") }, modifier = Modifier.fillMaxWidth())
+                    Button(onClick = { resolve(it, rename) }, enabled = rename.isNotBlank()) { Text("Rename and resolve") }
+                }
+            }
+        },
+        confirmButton = { TextButton(onClick = onDismiss) { Text("Skip for now") } },
+    )
 }
 
 @Composable
