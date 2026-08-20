@@ -102,6 +102,14 @@ services:
       DORMER_ADMIN_EMAIL: ${DORMER_ADMIN_EMAIL:-}
       DORMER_ADMIN_PASSWORD: ${DORMER_ADMIN_PASSWORD:-}
 
+      # Optional outbound email. Compose reads .env for interpolation but does
+      # not pass variables into a container unless they are mapped here.
+      DORMER_SMTP_HOST: ${DORMER_SMTP_HOST:-}
+      DORMER_SMTP_PORT: ${DORMER_SMTP_PORT:-587}
+      DORMER_SMTP_USER: ${DORMER_SMTP_USER:-}
+      DORMER_SMTP_PASS: ${DORMER_SMTP_PASS:-}
+      DORMER_SMTP_FROM: ${DORMER_SMTP_FROM:-}
+
       # Only used when the container starts as root (see the note above).
       # PUID: 1000
       # PGID: 1000
