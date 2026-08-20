@@ -45,7 +45,8 @@ func main() {
 func run(args []string) error {
 	fs := flag.NewFlagSet("dormer-sync", flag.ContinueOnError)
 	noTray := fs.Bool("no-tray", false, "run without a notification-area icon")
-	openUI := fs.Bool("open", false, "open the settings page in a browser at startup")
+	openUI := fs.Bool("open", false, "open the settings window at startup")
+	desktopUI := fs.Bool("desktop-ui", false, "run the native settings window (internal)")
 	logLevel := fs.String("log-level", "info", "debug, info, warn, or error")
 	configDir := fs.String("config", "", "configuration directory (defaults to the platform's own)")
 	showVersion := fs.Bool("version", false, "print the version and exit")
@@ -64,6 +65,13 @@ func run(args []string) error {
 			return err
 		}
 	}
+	if *desktopUI {
+		err := runDesktopUI(dir)
+		if err != nil {
+			showDesktopUIError(err)
+		}
+		return err
+	}
 	log, dynamicLevel := newLogger(dir, *logLevel)
 
 	// A daemon already running owns the config and the control port. Starting a
@@ -76,7 +84,7 @@ func run(args []string) error {
 		cancel()
 		if alive {
 			log.Info("a sync client is already running; opening its settings")
-			return openBrowser(context.Background(), existing.URL(), existing.Token())
+			return openSettings(context.Background(), dir, existing.URL(), existing.Token())
 		}
 		// Not alive: a stale file from a crash. Clearing it keeps the next
 		// start from taking this branch forever.
@@ -112,8 +120,8 @@ func run(args []string) error {
 	// tray icon alone is not a discoverable enough starting point.
 	signedIn, _ := d.Status(ctx)
 	if *openUI || !signedIn.SignedIn {
-		if err := openBrowser(ctx, control.URL(), control.Token()); err != nil {
-			log.Warn("could not open a browser", "error", err)
+		if err := openSettings(ctx, dir, control.URL(), control.Token()); err != nil {
+			log.Warn("could not open settings", "error", err)
 		}
 	}
 
@@ -125,9 +133,9 @@ func run(args []string) error {
 	defer d.Stop()
 
 	// The address is logged with the token, because without it the page is
-	// unusable: every call is refused and there is nothing to click. Copying
-	// the bare address out of a log was exactly how that was discovered. This
-	// is a loopback-only credential, and anything that can read this log can
+	// unusable: every call is refused and there is nothing to click. The
+	// desktop WebView and the non-Windows browser fallback both use it. This is
+	// a loopback-only credential, and anything that can read this log can
 	// already read endpoint.json beside it.
 	log.Info("dormer-sync started", "config", dir,
 		"ui", control.URL()+"/#"+control.Token())
@@ -142,6 +150,9 @@ func run(args []string) error {
 		Client: ui.Dial(ui.Endpoint{URL: control.URL(), Token: control.Token()}),
 		Log:    log,
 		OnQuit: stop,
+		OpenSettings: func(openCtx context.Context) error {
+			return openSettings(openCtx, dir, control.URL(), control.Token())
+		},
 	})
 	return nil
 }

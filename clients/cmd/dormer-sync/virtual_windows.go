@@ -20,3 +20,11 @@ const clientVersion = "0.1.0"
 func newVirtualVolume(m core.Mount, fetch vfs.Fetcher, log *slog.Logger) (vfs.Volume, error) {
 	return cfapi.New(m.LocalPath, clientVersion, fetch, log)
 }
+
+// releaseDetachedVirtualMount cleans up a persisted Cloud Filter root for a
+// mount that is not currently running (for example, one left by an earlier
+// client version before the user signed out). CfUnregisterSyncRoot is
+// idempotent in this package, so an already-cleaned folder is harmless.
+func releaseDetachedVirtualMount(path string) error {
+	return cfapi.UnregisterSyncRoot(path)
+}

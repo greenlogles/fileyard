@@ -36,6 +36,11 @@ type populationPolicy struct {
 }
 
 const (
+	// statusCloudFileNotUnderSyncRoot is
+	// STATUS_CLOUD_FILE_NOT_UNDER_SYNC_ROOT (0xC000CF13), returned by
+	// CfUnregisterSyncRoot when the path has already been unregistered.
+	statusCloudFileNotUnderSyncRoot uint32 = 0xC000CF13
+
 	// connectFlagRequireFullFilePath is
 	// CF_CONNECT_FLAG_REQUIRE_FULL_FILE_PATH (0x4). Without it the platform
 	// does not promise to include the device-qualified full path in

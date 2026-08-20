@@ -116,6 +116,29 @@ func (d *daemon) stopAll() {
 	}
 }
 
+// releaseDisconnectedVirtualMounts cleans up registrations that predate the
+// current process. This happens only while signed out: a signed-in mount is
+// about to reconnect, while a signed-out virtual mount would otherwise remain
+// visible in Explorer with placeholders that no provider can hydrate.
+func (d *daemon) releaseDisconnectedVirtualMounts(ctx context.Context) {
+	d.mu.Lock()
+	signedIn := d.cfg.ServerURL != "" && d.cfg.Token != ""
+	mounts := append([]core.Mount(nil), d.cfg.Mounts...)
+	d.mu.Unlock()
+	if signedIn {
+		return
+	}
+	for _, m := range mounts {
+		if m.Mode != core.ModeVirtual {
+			continue
+		}
+		if err := releaseDetachedVirtualMount(m.LocalPath); err != nil {
+			d.log.Warn("could not release disconnected virtual drive registration",
+				"mount", m.ID, "path", m.LocalPath, "error", err)
+		}
+	}
+}
+
 func (d *daemon) stopRunner(r *runner) {
 	r.cancel()
 	select {

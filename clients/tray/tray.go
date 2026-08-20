@@ -1,8 +1,8 @@
 // Package tray is the notification-area icon and menu.
 //
-// It reads the daemon's state through the same local control API the browser
-// page uses. One interface to keep correct rather than two, and the tray cannot
-// quietly acquire powers the settings page does not have.
+// It reads the daemon's state through the same local control API the settings
+// UI uses. One interface to keep correct rather than two, and the tray cannot
+// quietly acquire powers the settings app does not have.
 //
 // # What belongs here and what does not
 //
@@ -52,7 +52,11 @@ type Options struct {
 	// OnQuit is called when the user chooses Quit, so the daemon can shut down
 	// cleanly rather than being killed with its state half-written.
 	OnQuit func()
-	Log    *slog.Logger
+	// OpenSettings launches the platform's settings UI. On Windows that is the
+	// native WebView2 companion window; the browser URL is only a fallback for
+	// callers that do not supply this hook.
+	OpenSettings func(context.Context) error
+	Log          *slog.Logger
 	// Refresh is how often the status line updates. A tray that lags behind
 	// reality is worse than no tray, because a user trusts it.
 	Refresh time.Duration
@@ -83,7 +87,7 @@ func Run(ctx context.Context, opts Options) {
 
 		systray.AddSeparator()
 		openFolder := systray.AddMenuItem("Open folder", "Open the synced folder")
-		settings := systray.AddMenuItem("Settings…", "Open the settings page in your browser")
+		settings := systray.AddMenuItem("Settings…", "Open Dormer Sync settings")
 		systray.AddSeparator()
 		quit := systray.AddMenuItem("Quit", "Stop syncing and exit")
 
@@ -181,11 +185,17 @@ func loop(ctx context.Context, opts Options, m menu) {
 			}
 
 		case <-m.settings.ClickedCh:
-			// The token goes in the fragment, which is never sent to a server
-			// and so cannot appear in a log or a Referer header.
-			url := opts.Client.URL() + "/#" + opts.Client.Token()
-			if err := openPath(ctx, url); err != nil {
-				opts.Log.Warn("could not open the settings page", "error", err)
+			var err error
+			if opts.OpenSettings != nil {
+				err = opts.OpenSettings(ctx)
+			} else {
+				// The token goes in the fragment, which is never sent to a server
+				// and so cannot appear in a log or a Referer header.
+				url := opts.Client.URL() + "/#" + opts.Client.Token()
+				err = openPath(ctx, url)
+			}
+			if err != nil {
+				opts.Log.Warn("could not open settings", "error", err)
 			}
 
 		case <-m.quit.ClickedCh:

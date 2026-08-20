@@ -19,3 +19,6 @@ import (
 func newVirtualVolume(m core.Mount, fetch vfs.Fetcher, log *slog.Logger) (vfs.Volume, error) {
 	return nil, fmt.Errorf("the virtual drive is built only for Windows so far: %w", vfs.ErrUnsupported)
 }
+
+// No other platform can have a Cloud Filter registration to release.
+func releaseDetachedVirtualMount(path string) error { return nil }

@@ -117,7 +117,11 @@ func UnregisterSyncRoot(path string) error {
 		return fmt.Errorf("encode sync root path: %w", err)
 	}
 	hr, _, _ := procCfUnregisterSyncRoot.Call(uintptr(unsafe.Pointer(pathPtr)))
-	if hr != 0 {
+	// STATUS_CLOUD_FILE_NOT_UNDER_SYNC_ROOT means a previous cleanup already
+	// released this directory. Treat it as success so removal can safely retry
+	// after a crash or after the client starts signed out with an old mount
+	// configuration.
+	if hr != 0 && uint32(hr) != statusCloudFileNotUnderSyncRoot {
 		return hresultError(hr)
 	}
 	return nil

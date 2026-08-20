@@ -95,6 +95,7 @@ func (d *daemon) Start(ctx context.Context) {
 	d.runCtx = ctx
 	d.mu.Unlock()
 	d.reconcile(ctx)
+	d.releaseDisconnectedVirtualMounts(ctx)
 }
 
 // lifetime returns the daemon's context. Read under the lock because Start
@@ -334,9 +335,35 @@ func (d *daemon) finishPasswordSignIn(ctx context.Context, l *core.LoginSession,
 //
 // The mounts are the user's arrangement of their own machine, and a sign-out is
 // usually about rotating a token rather than abandoning the setup. Throwing
-// them away would make that a chore.
+// them away would make that a chore. A virtual mount is the one exception at
+// the filesystem-provider layer: its unhydrated placeholders cannot be opened
+// after the provider stops, so release its Cloud Filter registration after the
+// runner has stopped. The mount remains configured and reconnecting creates
+// the placeholders again; hydrated files stay as ordinary local files.
 func (d *daemon) SignOut(ctx context.Context) error {
+	// Capture the registered volumes before reconcile removes their runners.
+	// Releasing one while it is still connected is invalid, hence the two-step
+	// order: remember, stop, then uninstall.
+	d.runMu.Lock()
+	volumes := make([]struct {
+		id   string
+		path string
+		v    vfs.Volume
+	}, 0, len(d.runners))
+	for id, r := range d.runners {
+		volumes = append(volumes, struct {
+			id   string
+			path string
+			v    vfs.Volume
+		}{id: id, path: r.mountID, v: r.volume})
+	}
+	d.runMu.Unlock()
+
 	d.mu.Lock()
+	paths := make(map[string]string, len(d.cfg.Mounts))
+	for _, m := range d.cfg.Mounts {
+		paths[m.ID] = m.LocalPath
+	}
 	d.cfg.ServerURL, d.cfg.Token, d.cfg.Account = "", "", ""
 	d.last = nil
 	err := d.save()
@@ -344,6 +371,10 @@ func (d *daemon) SignOut(ctx context.Context) error {
 
 	// Stops every engine. Files already downloaded are left where they are.
 	d.reconcile(d.lifetime())
+	for i := range volumes {
+		volumes[i].path = paths[volumes[i].id]
+		err = errors.Join(err, d.releaseVirtualMount(ctx, volumes[i].id, volumes[i].path, volumes[i].v))
+	}
 	return err
 }
 
@@ -580,7 +611,10 @@ func tailLines(path string, n int) ([]string, error) {
 	return lines, nil
 }
 
-// RemoveMount stops syncing a folder and never touches its files.
+// RemoveMount stops syncing a folder. Real files stay untouched; for an
+// online-only mount, releasing the Cloud Filter registration keeps hydrated
+// files and removes the unhydrated placeholders that cannot work without its
+// provider.
 //
 // A user removing a mount is saying "stop managing this", not "delete it". The
 // UI says so too, because the difference is the one thing they need to be sure
@@ -614,12 +648,9 @@ func (d *daemon) RemoveMount(ctx context.Context, id string) error {
 			// runner's Stop to finish, so it is safe to call now. A mode with
 			// nothing to release (diskfs) simply does not implement this.
 			if r != nil {
-				if u, ok := r.volume.(vfs.Uninstaller); ok {
-					if err := u.Uninstall(context.Background()); err != nil {
-						d.log.Warn("could not release the virtual drive registration",
-							"mount", id, "path", m.LocalPath, "error", err)
-					}
-				}
+				err = errors.Join(err, d.releaseVirtualMount(ctx, id, m.LocalPath, r.volume))
+			} else if m.Mode == core.ModeVirtual {
+				err = errors.Join(err, releaseDetachedVirtualMount(m.LocalPath))
 			}
 
 			d.mu.Lock()
@@ -627,6 +658,23 @@ func (d *daemon) RemoveMount(ctx context.Context, id string) error {
 		}
 	}
 	return fmt.Errorf("no such folder")
+}
+
+// releaseVirtualMount releases the OS registration a virtual mount owns. It
+// reports failure to the caller rather than merely logging it: otherwise the
+// settings page says removal or sign-out succeeded while Explorer keeps an
+// inaccessible folder full of disconnected placeholders.
+func (d *daemon) releaseVirtualMount(ctx context.Context, id, localPath string, volume vfs.Volume) error {
+	u, ok := volume.(vfs.Uninstaller)
+	if !ok {
+		return nil
+	}
+	if err := u.Uninstall(ctx); err != nil {
+		d.log.Warn("could not release the virtual drive registration",
+			"mount", id, "path", localPath, "error", err)
+		return fmt.Errorf("release virtual drive %s: %w", localPath, err)
+	}
+	return nil
 }
 
 // FreeUpSpace dehydrates a virtual mount's whole tree in one call. Not an

@@ -273,7 +273,7 @@ function renderMounts(mounts) {
         </div>
         <div class="row">
           ${m.canFreeUpSpace ? `<button data-free-up-space="${escapeHTML(m.id)}">Free up space</button>` : ""}
-          <button class="danger" data-remove="${escapeHTML(m.id)}">Remove</button>
+          <button class="danger" data-remove="${escapeHTML(m.id)}" data-mode="${escapeHTML(m.mode)}">Remove</button>
         </div>
       </div>
     </div>`).join("");
@@ -283,7 +283,11 @@ function renderMounts(mounts) {
       // Worth confirming: the wording matters, because a user who thinks this
       // deletes their files will not click it, and one who thinks it does not
       // when it does would be furious.
-      if (!confirm("Stop syncing this folder?\n\nFiles already on this computer are left alone.")) return;
+      const virtual = b.dataset.mode === "virtual";
+      const message = virtual
+        ? "Remove this online-only folder?\n\nDownloaded files stay on this computer. Online-only placeholders are removed."
+        : "Stop syncing this folder?\n\nFiles already on this computer are left alone.";
+      if (!confirm(message)) return;
       try { await api("DELETE", "/api/mounts/" + encodeURIComponent(b.dataset.remove)); await refresh(); }
       catch (e) { show("err", e.message); }
     };
@@ -468,7 +472,7 @@ $("signin-btn").onclick = async () => {
 };
 
 $("signout-btn").onclick = async () => {
-  if (!confirm("Sign out?\n\nSyncing stops. Files already on this computer are left alone.")) return;
+  if (!confirm("Sign out?\n\nSyncing stops. Downloaded files stay on this computer; online-only placeholders are removed until you reconnect.")) return;
   try {
     await api("POST", "/api/signout");
     showSigninPanel("password");

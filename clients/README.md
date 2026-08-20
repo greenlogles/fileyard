@@ -1,5 +1,18 @@
 # Dormer clients
 
+## Windows desktop app
+
+On Windows, `dormer-sync` is a desktop app: launch it to open the native
+settings and troubleshooting window, while the sync engine keeps running from
+the notification area after that window closes. The window uses the Windows
+WebView2 runtime (normally already present on Windows 10/11) only to render the
+same locally authenticated settings UI. It uses the existing loopback-only
+control listener and does not send settings through an external browser.
+
+The tray's **Settings** action opens the same window. Its Recent activity panel
+is the first place to look for virtual-drive hydration or stale-registration
+errors. The `--desktop-ui` switch is internal; use the ordinary executable.
+
 ## Console sync
 
 `dormer-cli` runs bidirectional sync without a tray or browser UI. An app token

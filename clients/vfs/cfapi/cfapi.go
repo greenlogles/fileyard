@@ -995,7 +995,23 @@ func (v *Volume) handleFetchData(conn *Connection, info, params uintptr) {
 // conversion logic itself lives in path.go, free of any Windows-only
 // import, so it is exercised by this package's ordinary test suite.
 func (v *Volume) relFromNormalized(normalized string) (string, error) {
-	return relFromNormalizedPath(normalized, v.rootNormalized)
+	rel, err := relFromNormalizedPath(normalized, v.rootNormalized)
+	if err == nil {
+		return rel, nil
+	}
+
+	// REQUIRE_FULL_FILE_PATH asks the platform for the device-qualified path
+	// above. Some older Cloud Files platform builds have nevertheless returned
+	// a volume-relative path here. It is equally unambiguous once it is checked
+	// against rootVol, and accepting it keeps a read from becoming an
+	// inaccessible placeholder solely because that optional callback detail was
+	// omitted. Both conversions enforce the mount boundary.
+	if fallback, fallbackErr := relFromVolumePath(normalized, v.rootVol); fallbackErr == nil {
+		v.log.Debug("Cloud Filter callback omitted its device-qualified path; using volume-relative fallback",
+			"normalizedPath", normalized)
+		return fallback, nil
+	}
+	return "", err
 }
 
 // clean turns a mount-relative path from the engine into a safe relative

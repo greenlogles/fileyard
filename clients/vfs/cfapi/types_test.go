@@ -82,6 +82,12 @@ func TestConnectFlagsMatchCfApiH(t *testing.T) {
 	}
 }
 
+func TestCloudFileStatusCodesMatchNtStatusH(t *testing.T) {
+	if got, want := statusCloudFileNotUnderSyncRoot, uint32(0xC000CF13); got != want {
+		t.Fatalf("STATUS_CLOUD_FILE_NOT_UNDER_SYNC_ROOT = %#x, want %#x", got, want)
+	}
+}
+
 func TestBasicInfoLayoutMatchesWinbaseH(t *testing.T) {
 	var b basicInfo
 	if got, want := unsafe.Sizeof(b), uintptr(40); got != want {

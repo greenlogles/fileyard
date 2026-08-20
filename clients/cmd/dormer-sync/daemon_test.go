@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -11,8 +12,41 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/greenlogles/dormer/clients/core"
 	"github.com/greenlogles/dormer/clients/ui"
+	"github.com/greenlogles/dormer/clients/vfs"
 )
+
+// testVirtualVolume is enough of a virtual backend to verify the daemon's
+// lifecycle policy without a Windows Cloud Filter installation.
+type testVirtualVolume struct {
+	uninstallCalls int
+	uninstallErr   error
+}
+
+func (v *testVirtualVolume) Start(context.Context) error                       { return nil }
+func (v *testVirtualVolume) Stop(context.Context) error                        { return nil }
+func (v *testVirtualVolume) CreatePlaceholder(context.Context, vfs.Item) error { return nil }
+func (v *testVirtualVolume) UpdatePlaceholder(context.Context, vfs.Item) error { return nil }
+func (v *testVirtualVolume) RenamePlaceholder(context.Context, string, string, string) error {
+	return nil
+}
+func (v *testVirtualVolume) RemovePlaceholder(context.Context, string) error    { return nil }
+func (v *testVirtualVolume) SetPin(context.Context, string, vfs.PinState) error { return nil }
+func (v *testVirtualVolume) Dehydrate(context.Context, string) error            { return nil }
+func (v *testVirtualVolume) LocalChanges(context.Context) (<-chan vfs.LocalChange, error) {
+	return nil, nil
+}
+func (v *testVirtualVolume) Uninstall(context.Context) error {
+	v.uninstallCalls++
+	return v.uninstallErr
+}
+
+func stoppedRunner(id string, volume vfs.Volume) *runner {
+	done := make(chan struct{})
+	close(done)
+	return &runner{mountID: id, cancel: func() {}, done: done, volume: volume}
+}
 
 func testDaemon(t *testing.T) *daemon {
 	t.Helper()
@@ -47,6 +81,55 @@ func TestAddMountCreatesTheFolder(t *testing.T) {
 	}
 	if len(d.cfg.Mounts) != 1 || d.cfg.Mounts[0].LocalPath != dir {
 		t.Errorf("stored mounts = %+v", d.cfg.Mounts)
+	}
+}
+
+func TestRemovingAVirtualMountReleasesItsRegistration(t *testing.T) {
+	d := testDaemon(t)
+	const id = "virtual-mount"
+	d.cfg.Mounts = []core.Mount{{ID: id, LocalPath: `C:\\Users\\alex\\Library`, Mode: core.ModeVirtual}}
+	volume := &testVirtualVolume{}
+	d.runners[id] = stoppedRunner(id, volume)
+
+	if err := d.RemoveMount(context.Background(), id); err != nil {
+		t.Fatal(err)
+	}
+	if volume.uninstallCalls != 1 {
+		t.Fatalf("Uninstall calls = %d, want 1", volume.uninstallCalls)
+	}
+}
+
+func TestSignOutReleasesVirtualMountRegistrations(t *testing.T) {
+	d := testDaemon(t)
+	const id = "virtual-mount"
+	d.cfg = config{
+		ServerURL: "https://files.example.test", Token: "dmr_test",
+		Mounts: []core.Mount{{ID: id, LocalPath: `C:\\Users\\alex\\Library`, Mode: core.ModeVirtual}},
+	}
+	volume := &testVirtualVolume{}
+	d.runners[id] = stoppedRunner(id, volume)
+
+	if err := d.SignOut(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if volume.uninstallCalls != 1 {
+		t.Fatalf("Uninstall calls = %d, want 1", volume.uninstallCalls)
+	}
+	if len(d.cfg.Mounts) != 1 {
+		t.Fatalf("SignOut removed mount configuration: %+v", d.cfg.Mounts)
+	}
+}
+
+func TestRemovingAVirtualMountReportsRegistrationCleanupFailure(t *testing.T) {
+	d := testDaemon(t)
+	const id = "virtual-mount"
+	want := errors.New("Cloud Filter refused unregistration")
+	d.cfg.Mounts = []core.Mount{{ID: id, LocalPath: `C:\\Users\\alex\\Library`, Mode: core.ModeVirtual}}
+	d.runners[id] = stoppedRunner(id, &testVirtualVolume{uninstallErr: want})
+
+	err := d.RemoveMount(context.Background(), id)
+	if !errors.Is(err, want) {
+		t.Fatalf("RemoveMount error = %v, want %v", err, want)
 	}
 }
 

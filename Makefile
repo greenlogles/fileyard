@@ -53,7 +53,7 @@ release: web ## cross-compile static binaries for all platforms into dist/
 
 # -H windowsgui on Windows, so launching it does not open a console window
 # behind the tray icon. That also removes stderr entirely, which is why the
-# client logs to a file and opens its settings page itself on a first run --
+# client logs to a file and opens its native settings window itself on a first run --
 # with no console, a printed address reaches nobody.
 release-clients: ## cross-compile the desktop sync client into dist/
 	@mkdir -p dist
