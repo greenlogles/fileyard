@@ -16,8 +16,8 @@ promised, without PHP, 40 services, and a 4-second page load.
 | Language | Go 1.25+ | Single static binary, UI embedded via `embed.FS` |
 | Database | SQLite default, Postgres optional | Homelab installs need zero external services |
 | Frontend | React + TypeScript + Vite | Built at compile time, embedded in the binary |
-| v1 client story | Web only | WebDAV/SFTP next, native mounts + mobile later |
-| v1 must-haves | Trash, search | Versioning and quotas explicitly deferred |
+| Current client story | Web, WebDAV, desktop sync, Android | iOS and non-Windows virtual drives remain future work |
+| Core data controls | Trash, search, versioning, quotas | Out-of-band replacements cannot preserve old bytes |
 
 Deploy target: `docker run -v /data:/data -p 8080:8080 yourfiles` or a bare binary
 with `--data /data`. No reverse-proxy requirement, no Redis, no separate worker.
@@ -124,9 +124,9 @@ These are cheap now and miserable to retrofit:
 
 ### Preview
 - **Images** — on-demand thumbnails cached in `.yf/thumbs/`, full-size lightbox.
-  In v1 and cheap. See §3a for measurements. **HEIC and camera RAW are deferred** —
-  they need libvips or an ffmpeg shell-out, which breaks the static-binary promise.
-  Likely an optional `-tags vips` build later. iPhone photos will not thumbnail in v1.
+  See §3a for measurements. HEIC now decodes through sandboxed WebAssembly, and
+  camera RAW thumbnails extract the embedded JPEG preview; neither adds a native
+  C dependency to the static binary. AVIF thumbnails remain unsupported.
 - **Video** — HTML5 `<video>` with byte-range serving. Direct play only: H.264/AAC in
   MP4, VP9/Opus in WebM. **No transcoding.** Your MKV with DTS audio will not play,
   and that is the correct v1 answer — server-side transcoding is a project of its own.
@@ -213,24 +213,25 @@ quality comparison. Numbers are single-machine, not averaged across hardware.*
 
 ---
 
-## 4. Explicitly out of v1
+## 4. Original v1 deferrals
 
-Each of these is a real feature someone will ask for. Saying no now is what keeps v1 shippable.
+This table records the original scope boundary. Several entries have since shipped;
+the status column is authoritative for the current build.
 
-| Deferred | Why |
+| Item | Current status |
 |---|---|
-| File versioning | Full copies under the mirrored layout; wants a design pass first |
-| Per-user quotas | Needs accounting on every write path plus reconciliation with out-of-band writes |
-| S3 backend | Interface designed in v1, implemented later (see §6) |
-| Native desktop clients | See §5 |
-| Mobile apps | See §5 |
+| File versioning | Built for local spaces; out-of-band replacements and S3 spaces do not preserve history |
+| Per-user quotas | Built, including versions, trash, and in-progress uploads |
+| S3 backend | Built as a per-space choice (see §6) |
+| Native desktop clients | Two-way sync is built; the Windows virtual drive remains hardware-unverified |
+| Mobile apps | Android browsing, backup, and two-way folder sync are built; iOS remains future work |
 | Video transcoding | ffmpeg dependency, job queue, storage for renditions |
-| HEIC/RAW thumbnails | Breaks static-binary build |
+| HEIC/RAW thumbnails | Built without native C: HEIC uses sandboxed WASM and RAW extracts embedded previews |
 | Full-text document search | Needs extractors per format + an index |
 | Collaborative editing / OnlyOffice | Different product |
 | Comments, activity feeds, tags, favorites | Nextcloud-ward drift |
-| SSO / OIDC / LDAP | Real demand from homelabbers (Authelia, Authentik), but v2 |
-| 2FA | v1.1 — TOTP only, small and worth doing early |
+| SSO / OIDC / LDAP | OIDC is built; LDAP is not |
+| 2FA | TOTP, email codes, and recovery codes are built |
 
 ---
 
@@ -271,7 +272,8 @@ around it. Treat as unverified.
 This is the feature you singled out, and no generic protocol gives it to you —
 background upload on Android/iOS is app-level behavior, not a protocol.
 
-- **Honest v1 answer:** none. Web upload from the phone works; background does not.
+- **Original v1 answer:** none. This is retained as planning history; the Android
+  app now provides background photo backup and full folder sync.
 - **Cheap interim:** point an existing scheduled-sync Android app at your WebDAV
   endpoint. FolderSync is the usual recommendation for this. I have not verified its
   current background behavior under modern Android background-execution limits —
@@ -372,7 +374,7 @@ durable conflict row, so review survives process death.
 
 ## 6. Storage backend interface
 
-Local-only in v1, but the seam gets defined now:
+The backend seam now supports local mirrored trees and per-space S3 storage:
 
 ```go
 type Backend interface {
@@ -451,8 +453,8 @@ Async thumbnail pipeline + cache (§3a), image lightbox, range-served video play
 Rate limiting, audit log, config file + env, healthcheck, backup/restore docs,
 reverse-proxy examples (Caddy/Traefik/nginx), first release.
 
-**Post-v1, in order:** WebDAV → TOTP 2FA → SFTP → versioning → quotas → OIDC →
-S3 backend → mobile uploader.
+**Original post-v1 order:** WebDAV → TOTP 2FA → SFTP → versioning → quotas →
+OIDC → S3 backend → mobile uploader. Everything except SFTP has since shipped.
 
 ---
 
@@ -526,14 +528,13 @@ escape, grant boundaries, invite races, share-link limits under concurrency.
 - **Thumbnails cache as JPEG, not WebP** — see §3a. `x/image/webp` is
   decode-only.
 - **Go 1.25+, not 1.24** — `golang.org/x/image` v0.45.0 requires it.
-- **Postgres is refused at startup.** The interface and compose profile exist,
-  but only SQLite has migrations, so connecting would fail later on every query
-  instead of immediately and clearly.
-- **The fsnotify watcher is not built.** `--watch` is accepted and ignored.
-  The startup scan and the manual rescan are what reconcile today, which was
-  always the correctness guarantee; the watcher was only the optimization.
-- **SMTP is not wired.** Invite links are copy-paste, which §3 allowed as the
-  starting point.
+- **Postgres is supported.** Every migration is maintained for SQLite and
+  Postgres, and CI's shared database suite exercises both dialects.
+- **The fsnotify watcher is built for latency.** It disables itself on network
+  filesystems where remote changes are not observable; periodic scans remain
+  the correctness mechanism everywhere.
+- **SMTP is optional and wired for notifications and 2FA codes.** Invite email
+  delivery is still not implemented: admins copy the invite link themselves.
 
 **Still open from §8:** the name (Dormer is provisional), and whether personal
 spaces should stay ordinary spaces (they do today, and the single code path has
@@ -588,8 +589,8 @@ Also fixed along the way: session cookies were sent with `Secure`
 unconditionally, which a browser discards over plain HTTP -- every LAN install
 could sign in and then immediately could not.
 
-**Next, in order:** sync foundations → API documentation → quotas → sync
-clients → SFTP.
+**Delivery sequence used:** sync foundations → API documentation → quotas →
+sync clients. These are built; SFTP remains deferred.
 
 Reordered once S3 landed. SFTP overlaps heavily with the WebDAV already built,
 and sync clients supersede both, so it moved behind the work those clients
@@ -705,9 +706,9 @@ the product.
 | Item | Notes |
 |---|---|
 | ~~**S3 storage backend**~~ | **Built.** Per-space choice, as predicted. `internal/s3` signs its own requests; `storage.S3` implements `Backend` and `SidecarStore`. No file history (bucket versioning instead) and no WebDAV; trash, thumbnails, search, shares and zip all work. |
-| **OpenAPI spec and a browsable API reference** | Now that a token authenticates the JSON API, third-party and self-written clients are the expected consumers, and the API is the product surface for them. Write the spec by hand under `api/openapi.yaml` rather than generating it from handler reflection — the generators for stdlib `net/http` are weak, and a hand-written spec doubles as the place the conflict protocol and the journal's cursor semantics are actually documented. Serve a Swagger-UI-style page from the binary with the assets vendored, not from a CDN: the static-binary and works-offline properties are not worth losing to a docs page. **The page must be protected.** A homelab install ends up on the internet, and an unauthenticated reference enumerates every endpoint plus the shape of every request — free reconnaissance. Serve it behind `requireSession` and gate it on a setting (default off, or default admin-only); the spec file itself gets the same treatment, since it is the more useful half. |
+| ~~**OpenAPI spec and a browsable API reference**~~ | **Built.** The hand-written `internal/apidocs/openapi.json` is checked against the router and served from the binary under authenticated/admin/off policy. |
 | ~~**Token scopes**~~ | **Built.** Central bearer scope enforcement, scoped WebDAV, least-privilege client issuance, visible/revocable authorities, and a compatibility scope for existing tokens. |
-| **User quotas** | Needs a running total per user, which the index can supply, plus enforcement at the upload and WebDAV write paths. Versions and trash have to count against it or the number lies. |
+| ~~**User quotas**~~ | **Built.** Usage includes live files, versions, trash, and in-progress uploads; enforcement covers direct/resumable uploads and WebDAV. |
 | **`.deb` package** | `make release` already cross-compiles the binaries; this is packaging, a systemd unit, and a postinst that creates the service user. |
 | ~~**`examples/` deployment recipes**~~ | **Built.** `examples/sqlite`, `examples/postgres`, `examples/s3-garage` -- each a take-and-run compose file with a bind-mounted `./data` (not a named volume) and `DORMER_UID`/`DORMER_GID` defaulting to the invoking user. The Garage one ships a `setup.sh`, since Garage needs a one-time cluster layout, bucket and key before it serves anything and `docker compose up` alone can't do that part. |
 | **ARM builds** | Already done — CI publishes `linux/arm64`, and `make release` covers arm64 for Linux and macOS. Nothing outstanding unless 32-bit armv7 is wanted. |
@@ -739,7 +740,10 @@ spaces with membership roles, folder grants with subtree resolution, public
 links with password/expiry/download-limit, file-drop links, and a "Shared with
 me" section in the sidebar. All covered by tests.
 
-### P0 — the sharing story exists but is unreachable from the UI
+### P0 — historical sharing/UI delivery record
+
+All P0 and P1 items below are built. Their original problem statements remain to
+record why the work was prioritized; present-tense gap language is historical.
 
 These are not new features. They are backends with no front door, which makes
 the shipped multiuser support close to unusable in a browser.
@@ -782,39 +786,34 @@ the shipped multiuser support close to unusable in a browser.
    notification about the folder, never 50. Notify on the share action, not on
    the files underneath it.
 
-6. **Email notifications, and wiring SMTP at all.** The SMTP config fields exist
-   and are currently ignored — invites are copy-paste links. Implement with
-   stdlib `net/smtp`, and hold to three rules: sending is **asynchronous** and
-   never blocks the share or invite that triggered it; a failure is logged and
-   swallowed, never surfaced as "sharing failed"; and the UI never claims an
-   email was delivered when SMTP is unconfigured. Homelab outbound mail is
-   broken more often than it works, which is why copy-paste invites remain the
-   default and email is the enhancement.
+6. **Email notifications and SMTP — built for notifications and 2FA.** Delivery
+   is asynchronous, failures are logged without failing the triggering action,
+   and the UI does not claim delivery when SMTP is unconfigured. Invite emails
+   remain unimplemented, so invitations are still copy-paste links. Homelab
+   outbound mail is broken more often than it works, which is why copy-paste
+   invites remain the default and email is the enhancement.
 
    *Not recommended:* Web Push. It needs HTTPS, a service worker, and VAPID
    keys, and a large share of homelabs run on a LAN with a self-signed
    certificate where it simply will not work. Poor value for the complexity.
 
-### P2 — scale and the interaction gaps left from §3
+### P2 — delivered scale and interaction work
 
-7. **Directory pagination.** `GET /api/spaces/{id}/files` returns every entry in
-   one response and the UI renders every row. A photo folder with 50k files will
-   produce a very large JSON body and a janky page. Needs a limit/cursor on the
-   API and either windowing or incremental rendering in the browser. This is the
-   first thing that will hurt on a real media library.
-8. **Interaction items promised in §3 and not built:** drag-to-move between
-   folders (drag-and-drop is upload-only today), shift-click range selection,
-   keyboard navigation, and a copy button — `api.copy` exists with no UI.
-9. **WebDAV.** Still the best value per unit of work for clients (§5): Finder,
-   Windows drive mapping, iOS Files, rclone. Nothing else on this list unlocks
-   as many existing apps.
+7. **Directory pagination — built.** Directory listings use cursor pagination
+   and the web client incrementally loads results.
+8. **File-workspace interactions — built.** Drag-to-move, shift-range selection,
+   keyboard navigation, and copy are exposed in the web UI.
+9. **WebDAV — built.** It exposes local whole-space memberships with scoped app
+   tokens; folder grants and S3 spaces remain deliberately unsupported.
 
-### P3 — deferred, unchanged from §4
+### P3 — historical status
 
-fsnotify watcher, TOTP 2FA, SFTP, file versioning, per-user quotas, OIDC/OAuth
-for Authelia and Authentik, the S3 backend, and the mobile background uploader.
+Built since this plan was written: fsnotify, TOTP 2FA, file versioning, per-user
+quotas, OIDC, per-space S3, and the Android background uploader. SFTP remains
+deferred because WebDAV and the sync clients cover the main interoperability
+need with substantially less protocol surface.
 
-### Suggested order
+### Original suggested order
 
 P0 items 1–3 first: they are small, and until they exist the multiuser features
 that are already written cannot be used. Then 4 and 5, which complete the

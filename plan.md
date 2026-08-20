@@ -147,7 +147,7 @@ Acceptance criteria:
 
 ## 8. Documentation reconciliation
 
-Status: pending
+Status: complete
 
 Perform a final repository-wide truth audit after items 1–7. Earlier items must
 still update their own documentation; this pass catches cross-document drift.
