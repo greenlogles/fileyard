@@ -134,7 +134,7 @@
 //
 // It has never run -- unlike everything described above, none of cfapi.go
 // has been exercised on a real Windows machine yet. The path-handling logic
-// it depends on (cleanRelPath, relFromVolumePath, descend, all in path.go)
+// it depends on (cleanRelPath, relFromNormalizedPath, descend, all in path.go)
 // is GOOS-independent by construction and has its own test suite that
 // already caught two real bugs before Windows was ever involved -- see
 // path_test.go -- but the syscall-facing half (Start/Connect wiring,

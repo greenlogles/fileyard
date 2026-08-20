@@ -50,11 +50,18 @@ const localChangesBuffer = 4096
 // Volume is one mount served through the Cloud Filter API: a real NTFS
 // directory tree of placeholders, hydrated on demand.
 type Volume struct {
-	root    string // absolute native path, e.g. C:\Users\alex\Dormer
-	rootVol string // root's path relative to its own volume, forward-slashed
-	version string
-	fetch   vfs.Fetcher
-	log     *slog.Logger
+	root string // absolute native path, e.g. C:\Users\alex\Dormer
+	// rootVol is root relative to its volume. Windows supplies this form for
+	// RENAME_COMPLETION's SourcePath.
+	rootVol string
+	// rootNormalized is root in the device-path form CF_CALLBACK_INFO's
+	// NormalizedPath uses (for example, \Device\HarddiskVolume3\Users\...).
+	// It cannot be derived from a drive-letter path: volume mount points and
+	// the non-persistent device name are resolved by the platform.
+	rootNormalized string
+	version        string
+	fetch          vfs.Fetcher
+	log            *slog.Logger
 
 	mountCtx    context.Context
 	cancelMount context.CancelFunc
@@ -118,6 +125,12 @@ func (v *Volume) Start(ctx context.Context) error {
 		return fmt.Errorf("create %s: %w", v.root, err)
 	}
 	v.mountCtx, v.cancelMount = context.WithCancel(context.Background())
+	rootNormalized, err := NormalizedPathForRoot(v.root)
+	if err != nil {
+		v.cancelMount()
+		return fmt.Errorf("resolve sync root path: %w", err)
+	}
+	v.rootNormalized = rootNormalized
 
 	if err := RegisterSyncRoot(v.root, providerName, v.version); err != nil {
 		// Sync root registration is state the OS remembers across process
@@ -982,7 +995,7 @@ func (v *Volume) handleFetchData(conn *Connection, info, params uintptr) {
 // conversion logic itself lives in path.go, free of any Windows-only
 // import, so it is exercised by this package's ordinary test suite.
 func (v *Volume) relFromNormalized(normalized string) (string, error) {
-	return relFromVolumePath(normalized, v.rootVol)
+	return relFromNormalizedPath(normalized, v.rootNormalized)
 }
 
 // clean turns a mount-relative path from the engine into a safe relative

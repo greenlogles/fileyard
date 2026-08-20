@@ -62,27 +62,51 @@ func isWindowsAbs(p string) bool {
 	return false
 }
 
-// relFromVolumePath converts a CF_CALLBACK_INFO NormalizedPath -- absolute
-// from the volume root, backslash-separated, no drive letter -- into a
-// mount-relative slash path, given rootVol (the mount root's own
-// volume-relative path, forward-slashed).
-func relFromVolumePath(normalized, rootVol string) (string, error) {
+// relFromNormalizedPath converts CF_CALLBACK_INFO.NormalizedPath into a
+// mount-relative slash path. Despite its name, NormalizedPath is not relative
+// to the volume: Windows documents it as a full path with the volume's
+// non-persistent device name (for example,
+// \Device\HarddiskVolume3\Users\alex\Dormer\report.pdf). rootNormalized
+// must be the mount root in that same namespace, obtained from
+// GetFinalPathNameByHandle with VOLUME_NAME_NT.
+func relFromNormalizedPath(normalized, rootNormalized string) (string, error) {
 	if normalized == "" {
 		return "", errors.New("empty NormalizedPath")
 	}
 	p := strings.ReplaceAll(normalized, "\\", "/")
-	if p == rootVol {
+	root := strings.ReplaceAll(rootNormalized, "\\", "/")
+	if strings.EqualFold(p, root) {
 		return "", nil // the mount root itself
 	}
 	// A plain TrimPrefix would let a sibling directory that merely shares
 	// this one as a string prefix (dormer-abc123-old vs dormer-abc123)
 	// through as though it were inside the mount -- the same class of bug
 	// descend's own "/" boundary check exists to prevent.
-	rest, ok := strings.CutPrefix(p, rootVol+"/")
-	if !ok {
-		return "", fmt.Errorf("path %q is not under mount root %q", normalized, rootVol)
+	prefix := root + "/"
+	if len(p) < len(prefix) || !strings.EqualFold(p[:len(prefix)], prefix) {
+		return "", fmt.Errorf("path %q is not under mount root %q", normalized, rootNormalized)
 	}
-	return rest, nil
+	return p[len(prefix):], nil
+}
+
+// relFromVolumePath converts RENAME_COMPLETION.SourcePath (which Windows
+// documents as a full path relative to the volume) into a mount-relative
+// slash path. Unlike CF_CALLBACK_INFO.NormalizedPath, it does not include the
+// volume device name.
+func relFromVolumePath(sourcePath, rootVol string) (string, error) {
+	if sourcePath == "" {
+		return "", errors.New("empty volume-relative path")
+	}
+	p := strings.ReplaceAll(sourcePath, "\\", "/")
+	root := strings.ReplaceAll(rootVol, "\\", "/")
+	if strings.EqualFold(p, root) {
+		return "", nil
+	}
+	prefix := root + "/"
+	if len(p) < len(prefix) || !strings.EqualFold(p[:len(prefix)], prefix) {
+		return "", fmt.Errorf("path %q is not under mount root %q", sourcePath, rootVol)
+	}
+	return p[len(prefix):], nil
 }
 
 // placeholderMaxFileIdentityLength is CF_PLACEHOLDER_MAX_FILE_IDENTITY_LENGTH

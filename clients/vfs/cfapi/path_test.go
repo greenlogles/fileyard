@@ -91,35 +91,35 @@ func TestIsWindowsAbs(t *testing.T) {
 	}
 }
 
-func TestRelFromVolumePathOrdinaryFile(t *testing.T) {
-	rootVol := "/Users/alex/AppData/Local/Temp/dormer-abc123"
-	normalized := `\Users\alex\AppData\Local\Temp\dormer-abc123\Documents\report.pdf`
-	got, err := relFromVolumePath(normalized, rootVol)
+func TestRelFromNormalizedPathOrdinaryFile(t *testing.T) {
+	root := `\Device\HarddiskVolume3\Users\alex\AppData\Local\Temp\dormer-abc123`
+	normalized := `\Device\HarddiskVolume3\Users\alex\AppData\Local\Temp\dormer-abc123\Documents\report.pdf`
+	got, err := relFromNormalizedPath(normalized, root)
 	if err != nil {
-		t.Fatalf("relFromVolumePath: %v", err)
+		t.Fatalf("relFromNormalizedPath: %v", err)
 	}
 	if got != "Documents/report.pdf" {
 		t.Errorf("got %q", got)
 	}
 }
 
-func TestRelFromVolumePathMountRootItself(t *testing.T) {
-	rootVol := "/Users/alex/AppData/Local/Temp/dormer-abc123"
-	normalized := `\Users\alex\AppData\Local\Temp\dormer-abc123`
-	got, err := relFromVolumePath(normalized, rootVol)
+func TestRelFromNormalizedPathMountRootItself(t *testing.T) {
+	root := `\Device\HarddiskVolume3\Users\alex\AppData\Local\Temp\dormer-abc123`
+	normalized := `\Device\HarddiskVolume3\Users\alex\AppData\Local\Temp\dormer-abc123`
+	got, err := relFromNormalizedPath(normalized, root)
 	if err != nil {
-		t.Fatalf("relFromVolumePath: %v", err)
+		t.Fatalf("relFromNormalizedPath: %v", err)
 	}
 	if got != "" {
 		t.Errorf("got %q, want empty (the mount root)", got)
 	}
 }
 
-func TestRelFromVolumePathRejectsOutsideMount(t *testing.T) {
-	rootVol := "/Users/alex/AppData/Local/Temp/dormer-abc123"
-	normalized := `\Users\alex\Documents\somethingElse.txt`
-	if _, err := relFromVolumePath(normalized, rootVol); err == nil {
-		t.Error("relFromVolumePath succeeded for a path outside the mount root")
+func TestRelFromNormalizedPathRejectsOutsideMount(t *testing.T) {
+	root := `\Device\HarddiskVolume3\Users\alex\AppData\Local\Temp\dormer-abc123`
+	normalized := `\Device\HarddiskVolume3\Users\alex\Documents\somethingElse.txt`
+	if _, err := relFromNormalizedPath(normalized, root); err == nil {
+		t.Error("relFromNormalizedPath succeeded for a path outside the mount root")
 	}
 }
 
@@ -127,17 +127,35 @@ func TestRelFromVolumePathRejectsOutsideMount(t *testing.T) {
 // (dormer-abc123-old vs dormer-abc123) must not be treated as being under
 // the mount -- this is the same class of bug descend's own "/" check
 // guards against.
-func TestRelFromVolumePathRejectsPrefixCollision(t *testing.T) {
-	rootVol := "/Users/alex/AppData/Local/Temp/dormer-abc123"
-	normalized := `\Users\alex\AppData\Local\Temp\dormer-abc123-old\file.txt`
-	if _, err := relFromVolumePath(normalized, rootVol); err == nil {
-		t.Error("relFromVolumePath accepted a sibling directory that merely shares a string prefix")
+func TestRelFromNormalizedPathRejectsPrefixCollision(t *testing.T) {
+	root := `\Device\HarddiskVolume3\Users\alex\AppData\Local\Temp\dormer-abc123`
+	normalized := `\Device\HarddiskVolume3\Users\alex\AppData\Local\Temp\dormer-abc123-old\file.txt`
+	if _, err := relFromNormalizedPath(normalized, root); err == nil {
+		t.Error("relFromNormalizedPath accepted a sibling directory that merely shares a string prefix")
 	}
 }
 
-func TestRelFromVolumePathRejectsEmpty(t *testing.T) {
-	if _, err := relFromVolumePath("", "/Users/alex/dormer"); err == nil {
-		t.Error("relFromVolumePath succeeded on an empty NormalizedPath")
+func TestRelFromNormalizedPathRejectsEmpty(t *testing.T) {
+	if _, err := relFromNormalizedPath("", `\Device\HarddiskVolume3\Users\alex\dormer`); err == nil {
+		t.Error("relFromNormalizedPath succeeded on an empty NormalizedPath")
+	}
+}
+
+func TestRelFromNormalizedPathIsCaseInsensitive(t *testing.T) {
+	root := `\Device\HarddiskVolume3\Users\Alex\Dormer`
+	normalized := `\device\harddiskvolume3\users\alex\dormer\REPORT.PDF`
+	got, err := relFromNormalizedPath(normalized, root)
+	if err != nil || got != "REPORT.PDF" {
+		t.Errorf("relFromNormalizedPath = %q, %v", got, err)
+	}
+}
+
+func TestRelFromVolumePathHandlesRenameSource(t *testing.T) {
+	root := "/Users/alex/AppData/Local/Temp/dormer-abc123"
+	source := `\Users\alex\AppData\Local\Temp\dormer-abc123\Documents\report.pdf`
+	got, err := relFromVolumePath(source, root)
+	if err != nil || got != "Documents/report.pdf" {
+		t.Errorf("relFromVolumePath = %q, %v", got, err)
 	}
 }
 

@@ -560,6 +560,35 @@ func openPlaceholderHandle(native string, access uint32, exclusive bool) (window
 	return h, nil
 }
 
+// NormalizedPathForRoot returns path in CF_CALLBACK_INFO.NormalizedPath's
+// device namespace. CF_CALLBACK_INFO does not return a drive-letter or a
+// volume-relative path; it returns a fully resolved path such as
+// \Device\HarddiskVolume3\Users\alex\Dormer. GetFinalPathNameByHandle with
+// VOLUME_NAME_NT is the matching namespace, and obtaining it from the actual
+// root handle also handles a root beneath a volume mount point correctly.
+func NormalizedPathForRoot(path string) (string, error) {
+	h, err := openPlaceholderHandle(path, windows.FILE_READ_ATTRIBUTES, false)
+	if err != nil {
+		return "", fmt.Errorf("open sync root: %w", err)
+	}
+	defer windows.CloseHandle(h)
+
+	// VOLUME_NAME_NT. FILE_NAME_NORMALIZED is zero, so it does not need an
+	// additional flag bit here.
+	const volumeNameNT = 0x2
+	for size := uint32(512); size <= 32768; size *= 2 {
+		buf := make([]uint16, size)
+		n, err := windows.GetFinalPathNameByHandle(h, &buf[0], size, volumeNameNT)
+		if err != nil {
+			return "", fmt.Errorf("get final sync-root path: %w", err)
+		}
+		if n < size {
+			return windows.UTF16ToString(buf[:n]), nil
+		}
+	}
+	return "", fmt.Errorf("get final sync-root path: path exceeds %d UTF-16 characters", 32768)
+}
+
 // hresultError decodes an HRESULT returned directly by a CldApi call (there
 // is no separate GetLastError step here). Most CldApi failures are a Win32
 // error code wrapped via HRESULT_FROM_WIN32 -- the top 16 bits read
