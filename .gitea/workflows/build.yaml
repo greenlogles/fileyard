@@ -305,7 +305,7 @@ jobs:
       - name: Checksums
         run: |
           cd dist
-          sha256sum dormer-sync-* >SHA256SUMS-clients
+          sha256sum dormer-sync-* dormer-cli-* >SHA256SUMS-clients
           cat SHA256SUMS-clients
 
       - uses: actions/upload-artifact@v3
