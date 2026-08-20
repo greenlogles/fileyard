@@ -145,6 +145,33 @@ is removed, because SAF does not expose POSIX `rename(2)`. The local document
 tree is still scanned in full on each pass: SAF has no portable filesystem
 change journal, and provider timestamps and move support vary.
 
+**Long folder sync runs as foreground data-sync work.** Its notification names
+the current mount, shows mount-level progress, and offers Cancel. Cancellation
+is checked between journal entries and local paths; a single in-flight HTTP or
+document-provider call may still need to return first. Mounts run independently:
+a revoked folder grant or removed server grant pauses that mount without
+preventing later mounts from running. Network/server failures request a retry,
+while the mount records a readable last error for the app.
+
+## Physical-device verification matrix
+
+The automated suite proves batch isolation, retry/stop decisions, cancellation
+propagation, journal durability, and protocol behavior. Release readiness also
+requires the following manual matrix; unchecked rows are deliberately not
+claimed as verified.
+
+| Device/provider | OS | Initial + incremental sync | Reboot/force-stop | Permission loss | Low storage/interrupted write |
+|---|---|---|---|---|---|
+| API 35 emulator / AOSP DocumentsUI | Android 15 | Verified | Pending | Pending | Pending |
+| Pixel / local DocumentsUI | Pending | Pending | Pending | Pending | Pending |
+| Non-AOSP phone / vendor local provider | Pending | Pending | Pending | Pending | Pending |
+| Supported cloud document provider | Pending | Pending | Pending | Pending | Pending |
+
+For each row, exercise a multi-gigabyte transfer, cancel from the notification,
+remove and restore the SAF grant, disconnect the network, fill destination
+storage, reboot, and force-stop during a staged replacement. Existing local and
+remote files must remain intact, and another configured mount must still run.
+
 ## Known gaps
 
 - **Tested on an emulator (API 35), not on a physical device.** Vendor

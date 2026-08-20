@@ -387,7 +387,9 @@ are conditional too, so an offline device cannot delete a newer server edit when
 it reconnects. A share-sheet
 target ("Send to Dormer") uploads from any other app. Folder sync is currently
 verified only with the API 35 emulator document provider, not physical/vendor
-providers. CI attaches a debug APK to every build as an artifact; there is no
+providers. Long runs use cancellable foreground data-sync work and isolate a
+failed mount from the others; the physical-device failure matrix remains a
+release gate. CI attaches a debug APK to every build as an artifact; there is no
 Play Store listing yet (see `clients/android/README.md`).
 
 Neither client exists on iOS. See `SCOPE.md` §5 for the reasoning behind

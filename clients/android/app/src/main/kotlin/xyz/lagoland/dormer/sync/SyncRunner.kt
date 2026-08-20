@@ -7,6 +7,7 @@ import xyz.lagoland.dormer.net.ApiException
 import xyz.lagoland.dormer.net.DormerClient
 import xyz.lagoland.dormer.net.Entry
 import java.security.MessageDigest
+import java.util.concurrent.CancellationException
 
 /**
  * One conservative reconciliation. Both snapshots are taken before any write;
@@ -16,8 +17,10 @@ class SyncRunner(
     private val context: Context,
     private val client: DormerClient,
     private val store: SyncStore,
+    private val stopped: () -> Boolean = { false },
 ) {
     fun run(mount: SyncMount): SyncOutcome {
+        ensureRunning()
         var current = store.mount(mount.id) ?: mount
         if (current.cursor == null) {
             // Read the cursor before walking. A server write during the walk is
@@ -72,6 +75,7 @@ class SyncRunner(
         val paths = (local.keys + remote.keys + tracked.keys).distinct()
             .sortedWith(compareBy<String>({ it.count { ch -> ch == '/' } }, { it }))
         for (path in paths) {
+            ensureRunning()
             if (path in blocked || blocked.any { path.startsWith("$it/") }) continue
             val l = local[path]
             val r = remote[path]
@@ -149,6 +153,7 @@ class SyncRunner(
     }
 
     private fun applyRemoteChange(mount: SyncMount, change: xyz.lagoland.dormer.net.Change): SyncOutcome {
+        ensureRunning()
         val tree = DocumentTree(context.contentResolver, Uri.parse(mount.treeUri))
         val tracked = store.tracked(mount.id)
         val blocked = store.conflicts(mount.id).map { it.path }.toSet()
@@ -276,6 +281,7 @@ class SyncRunner(
         val paths = (local.keys + tracked.keys).distinct()
             .sortedWith(compareBy<String>({ it.count { ch -> ch == '/' } }, { it }))
         for (path in paths) {
+            ensureRunning()
             if (path in blocked || blocked.any { path.startsWith("$it/") }) continue
             val doc = local[path]
             val old = tracked[path]
@@ -320,6 +326,10 @@ class SyncRunner(
         val remote = remotePath(mount, relative)
         val parent = remote.substringBeforeLast('/', "")
         return client.listAll(mount.spaceId, parent).firstOrNull { it.path == remote }
+    }
+
+    private fun ensureRunning() {
+        if (stopped()) throw CancellationException("folder sync cancelled")
     }
 
     fun resolve(conflictId: Long, choice: Resolution, renamedPath: String = "") {

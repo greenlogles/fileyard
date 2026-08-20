@@ -63,7 +63,7 @@ Acceptance criteria:
 
 ## 3. Android background-sync hardening and device verification
 
-Status: pending
+Status: implementation complete; physical-device matrix pending
 
 Make long-running folder synchronization conform to Android background execution
 rules and prove it against real document providers.

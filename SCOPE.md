@@ -353,6 +353,14 @@ journal. The implementation and protocol tests cover journal parsing,
 pagination, interruption, stale cursors, path filtering, and rename identity;
 physical/vendor document-provider verification remains open.
 
+Folder sync is scheduled through WorkManager and promoted to a foreground
+`dataSync` service for long runs. The notification exposes cancellation, the
+runner checks it between paths and journal changes, and failures are isolated per
+mount. Revoked local/server permissions and low-storage/provider failures are
+recorded as recoverable mount states rather than allowing one bad mount to stop
+the rest. Emulator and automated behavior is verified; the Pixel plus non-AOSP
+physical-provider matrix remains an explicit release gate in the Android README.
+
 ---
 
 ## 6. Storage backend interface
