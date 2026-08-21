@@ -114,7 +114,7 @@ func run(args []string) error {
 	}
 	defer ui.RemoveEndpoint(dir)
 
-	// Open the settings page when asked, and also when there is nothing
+	// Open the settings window when asked, and also when there is nothing
 	// configured yet -- a first run has no other way in. The release build for
 	// Windows has no console, so a printed address would reach nobody, and the
 	// tray icon alone is not a discoverable enough starting point.
@@ -134,7 +134,7 @@ func run(args []string) error {
 
 	// The address is logged with the token, because without it the page is
 	// unusable: every call is refused and there is nothing to click. The
-	// desktop WebView and the non-Windows browser fallback both use it. This is
+	// native Windows window and the non-Windows browser fallback both use it. This is
 	// a loopback-only credential, and anything that can read this log can
 	// already read endpoint.json beside it.
 	log.Info("dormer-sync started", "config", dir,

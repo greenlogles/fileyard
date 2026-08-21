@@ -32,16 +32,7 @@ func runDesktopUI(dir string) error {
 	cancel()
 	if !alive { return fmt.Errorf("the sync client is not running") }
 
-	// Walk's tooltip registration can fail on some Windows installations before
-	// it has drawn anything. Settings is also served by the loopback control
-	// server, so retain a usable settings surface instead of showing a crash
-	// dialog for a toolkit-specific initialization failure.
-	if err := newNativeSettings(client).run(); err != nil {
-		if browserErr := openBrowser(context.Background(), client.URL(), client.Token()); browserErr != nil {
-			return fmt.Errorf("open native settings: %w (browser fallback: %v)", err, browserErr)
-		}
-	}
-	return nil
+	return newNativeSettings(client).run()
 }
 
 // nativeSettings uses Win32 controls through Walk. It speaks only to the
