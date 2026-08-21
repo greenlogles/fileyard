@@ -298,9 +298,9 @@ jobs:
       # No macOS target here, and not by oversight: the tray needs cgo on
       # darwin, so it cannot be cross-compiled from this runner and wants a
       # macOS machine of its own. Everything else builds with CGO_ENABLED=0;
-      # the Windows settings shell loads WebView2 through purego and embeds its
-      # small native bridge, so it keeps that cross-build property. Adding
-      # darwin means adding a runner, not a line.
+      # the Windows settings shell uses native Win32 controls through Walk, so
+      # it keeps that cross-build property. Adding darwin means adding a
+      # runner, not a line.
       - name: Cross-compile the clients
         run: make release-clients VERSION=${{ steps.version.outputs.version }}
 
