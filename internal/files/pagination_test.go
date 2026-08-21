@@ -2,6 +2,7 @@ package files
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -61,6 +62,13 @@ func (n *nopR) Read(p []byte) (int, error) {
 	return 1, nil
 }
 func nopReader() io.Reader { return &nopR{} }
+
+func TestMkdirRefusesTheSpaceRoot(t *testing.T) {
+	s, spaceID := newPageFixture(t)
+	if _, err := s.Mkdir(context.Background(), spaceID, ""); !errors.Is(err, ErrIsDir) {
+		t.Fatalf("Mkdir(root) error = %v, want ErrIsDir", err)
+	}
+}
 
 // Walking every page must yield each entry exactly once, in the same order a
 // single unpaginated listing gives.

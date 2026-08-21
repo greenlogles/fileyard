@@ -919,7 +919,7 @@
             "schema": {
               "type": "string"
             },
-            "description": "Folder to create, within the space. A query parameter and not a body field: the handler reads only the query, so a `path` sent in the body is ignored and the space root is created instead, with a 201."
+            "description": "Folder to create, within the space. This is a query parameter, not a body field; an absent or empty path is rejected."
           }
         ],
         "responses": {

@@ -400,14 +400,21 @@ func (s *Service) Write(ctx context.Context, spaceID, filePath string, r io.Read
 }
 
 func (s *Service) Mkdir(ctx context.Context, spaceID, dirPath string) (*Entry, error) {
+	clean, err := vfs.CleanPath(dirPath)
+	if err != nil {
+		return nil, err
+	}
+	if clean == "" {
+		return nil, fmt.Errorf("%w: cannot create the space root", ErrIsDir)
+	}
 	backend, err := s.spaces.Backend(ctx, spaceID)
 	if err != nil {
 		return nil, err
 	}
-	if err := backend.Mkdir(ctx, dirPath); err != nil {
+	if err := backend.Mkdir(ctx, clean); err != nil {
 		return nil, mapStorageErr(err)
 	}
-	return s.reindex(ctx, spaceID, dirPath)
+	return s.reindex(ctx, spaceID, clean)
 }
 
 // Move renames or relocates a file or folder within one space.

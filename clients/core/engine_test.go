@@ -432,6 +432,51 @@ func TestAPrefixedMountIgnoresChangesOutsideIt(t *testing.T) {
 	}
 }
 
+// The mount directory is a client-owned container, not a placeholder. A
+// malformed historical root row, or deletion of a mounted subfolder, must not
+// make a backend delete (or reject deletion of) that container. Descendants are
+// journalled separately and still have to be removed.
+func TestADeleteOfTheMountContainerIsConsumedWithoutDeletingTheRoot(t *testing.T) {
+	s := &fakeServer{
+		feeds: []ChangeFeed{{Cursor: 3, Changes: []Change{
+			{Seq: 2, Kind: ChangeDelete, Path: "Docs"},
+			{Seq: 3, Kind: ChangeDelete, Path: "Docs/file.txt"},
+		}}},
+	}
+	e, vol, _ := newEngineFor(t, s, Mount{Prefix: "Docs", Synced: true, Cursor: 1})
+
+	if err := e.syncOnce(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+
+	ops := vol.snapshot()
+	if len(ops) != 1 || ops[0].kind != "remove" || ops[0].path != "file.txt" {
+		t.Fatalf("operations = %+v, want only removal of the descendant", ops)
+	}
+	if e.Mount().Cursor != 3 {
+		t.Errorf("cursor = %d, want 3", e.Mount().Cursor)
+	}
+}
+
+func TestALegacyEmptyPathDeleteDoesNotWedgeTheJournal(t *testing.T) {
+	s := &fakeServer{
+		feeds: []ChangeFeed{{Cursor: 2, Changes: []Change{
+			{Seq: 2, Kind: ChangeDelete, Path: ""},
+		}}},
+	}
+	e, vol, _ := newEngineFor(t, s, Mount{Synced: true, Cursor: 1})
+
+	if err := e.syncOnce(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if ops := vol.snapshot(); len(ops) != 0 {
+		t.Fatalf("operations = %+v, want none", ops)
+	}
+	if e.Mount().Cursor != 2 {
+		t.Errorf("cursor = %d, want 2", e.Mount().Cursor)
+	}
+}
+
 // A newer server may journal a kind this client has never heard of. Guessing
 // would diverge silently; the mount must notice instead.
 func TestAnUnknownChangeKindIsRefusedRatherThanGuessed(t *testing.T) {

@@ -397,6 +397,17 @@ func (e *Engine) apply(ctx context.Context, c Change) error {
 		return err
 
 	case ChangeDelete:
+		if local == "" {
+			// The mount root is the local container for either the whole space or
+			// a mounted subfolder; it is not itself a server placeholder. Folder
+			// deletion journals every descendant separately, so those following
+			// entries remove the actual contents while this one only preserves the
+			// registered/sync root. Older servers could also journal a bogus empty
+			// path after accepting mkdir of the space root.
+			e.log.Warn("ignoring a delete of the mount container",
+				"mount", e.mount.ID, "path", c.Path)
+			return nil
+		}
 		return e.volume.RemovePlaceholder(ctx, local)
 
 	case ChangeRename:

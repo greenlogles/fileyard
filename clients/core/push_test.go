@@ -189,17 +189,19 @@ func (s *spaceServer) start(t *testing.T) *Client {
 			json.NewEncoder(w).Encode(map[string]string{"hash": hashOf(body)})
 
 		case strings.HasSuffix(r.URL.Path, "/folder"):
-			var req struct {
-				Path string `json:"path"`
+			dir := r.URL.Query().Get("path")
+			if dir == "" {
+				w.WriteHeader(http.StatusBadRequest)
+				json.NewEncoder(w).Encode(map[string]string{"error": "folder path is required"})
+				return
 			}
-			json.NewDecoder(r.Body).Decode(&req)
-			if s.dirs[req.Path] {
+			if s.dirs[dir] {
 				w.WriteHeader(http.StatusConflict)
 				json.NewEncoder(w).Encode(map[string]string{"error": "already exists"})
 				return
 			}
-			s.dirs[req.Path] = true
-			json.NewEncoder(w).Encode(Entry{Path: req.Path, IsDir: true})
+			s.dirs[dir] = true
+			json.NewEncoder(w).Encode(Entry{Path: dir, IsDir: true})
 
 		case r.Method == http.MethodPut && strings.HasSuffix(r.URL.Path, "/file"):
 			body, _ := io.ReadAll(r.Body)

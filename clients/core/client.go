@@ -503,9 +503,11 @@ func (c *Client) Write(ctx context.Context, spaceID, path string, body io.Reader
 
 // Mkdir creates a folder.
 func (c *Client) Mkdir(ctx context.Context, spaceID, path string) (*Entry, error) {
+	q := url.Values{}
+	q.Set("path", path)
 	var e Entry
-	err := c.postJSON(ctx, "/api/spaces/"+url.PathEscape(spaceID)+"/folder",
-		map[string]any{"path": path}, &e)
+	err := c.postJSON(ctx, "/api/spaces/"+url.PathEscape(spaceID)+"/folder?"+q.Encode(),
+		struct{}{}, &e)
 	return &e, err
 }
 

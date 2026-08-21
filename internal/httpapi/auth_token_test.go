@@ -132,6 +132,22 @@ func TestAppTokenCanWriteWithoutACSRFToken(t *testing.T) {
 	}
 }
 
+func TestCreateFolderRequiresAQueryPathAndNeverIndexesTheRoot(t *testing.T) {
+	f := newAPIFixture(t)
+
+	w := f.do(t, http.MethodPost, "/api/spaces/"+f.spaceID+"/folder",
+		f.token, strings.NewReader(`{"path":"Docs"}`))
+	if w.Code != http.StatusBadRequest {
+		t.Fatalf("POST folder with a body path = %d, body %s; want 400", w.Code, w.Body.String())
+	}
+
+	w = f.do(t, http.MethodPost, "/api/spaces/"+f.spaceID+"/folder?path=Docs",
+		f.token, strings.NewReader(`{}`))
+	if w.Code != http.StatusCreated {
+		t.Fatalf("POST folder with a query path = %d, body %s; want 201", w.Code, w.Body.String())
+	}
+}
+
 func TestReadOnlyTokenCannotWriteOrManageTheAccount(t *testing.T) {
 	f := newAPIFixtureWith(t, func(c *fixtureConfig) { c.scopes = []string{auth.ScopeFilesRead} })
 	if w := f.do(t, http.MethodGet, "/api/spaces", f.token, nil); w.Code != http.StatusOK {

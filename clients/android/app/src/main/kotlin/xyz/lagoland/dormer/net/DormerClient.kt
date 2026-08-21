@@ -169,9 +169,8 @@ class DormerClient(
     }
 
     fun createFolder(spaceId: String, path: String) {
-        // The path is a query parameter and not a body field. Sending it in the
-        // body is not refused: the handler reads the query, finds nothing, and
-        // creates the space root with a cheerful 201.
+        // The path is a query parameter and not a body field. The server rejects
+        // an absent query path so a mismatched client cannot index the space root.
         val url = base.newBuilder()
             .addPathSegments("api/spaces/$spaceId/folder")
             .addQueryParameter("path", path)
