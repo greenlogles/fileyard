@@ -359,8 +359,6 @@ type fsMetadata struct {
 }
 
 const (
-	// placeholderCreateFlagNone is CF_PLACEHOLDER_CREATE_FLAG_NONE (0).
-	placeholderCreateFlagNone uint32 = 0
 	// placeholderCreateFlagDisableOnDemandPopulation is
 	// CF_PLACEHOLDER_CREATE_FLAG_DISABLE_ON_DEMAND_POPULATION (0x1). Set on
 	// every directory placeholder this package creates: FETCH_PLACEHOLDERS
@@ -371,6 +369,11 @@ const (
 	// backend that populated directories lazily could not make this
 	// simplification.
 	placeholderCreateFlagDisableOnDemandPopulation uint32 = 0x1
+	// placeholderCreateFlagMarkInSync is
+	// CF_PLACEHOLDER_CREATE_FLAG_MARK_IN_SYNC (0x2). Server-originated
+	// placeholders already describe the current remote state; omitting this
+	// flag makes Explorer put an error overlay on every item.
+	placeholderCreateFlagMarkInSync uint32 = 0x2
 	// placeholderCreateFlagSupersede is CF_PLACEHOLDER_CREATE_FLAG_SUPERSEDE
 	// (0x4): overwrite an existing placeholder's metadata instead of
 	// failing because one is already there. upsert's ordinary path (a new

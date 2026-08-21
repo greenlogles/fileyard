@@ -82,6 +82,26 @@ type Engine struct {
 	//
 	// It must not block; the desktop client stores the value and returns.
 	OnCycle func(err error)
+
+	// OnProgress reports bounded work while a cycle is active. Total is zero
+	// when the complete size of the tree is not knowable without walking it
+	// twice; UIs render that as indeterminate while still showing ItemsDone.
+	// Like OnCycle, it must not block.
+	OnProgress func(Progress)
+}
+
+// Progress is one snapshot of work within a sync cycle.
+type Progress struct {
+	Phase     string // walking or syncing
+	ItemsDone int
+	Total     int // zero means not known yet
+	Current   string
+}
+
+func (e *Engine) reportProgress(p Progress) {
+	if e.OnProgress != nil {
+		e.OnProgress(p)
+	}
 }
 
 // NewEngine builds a sync engine for one mount.
@@ -332,7 +352,9 @@ func (e *Engine) pollOnce(ctx context.Context) (bool, error) {
 		return false, nil
 	}
 
-	for _, c := range feed.Changes {
+	for i, c := range feed.Changes {
+		e.reportProgress(Progress{Phase: "syncing", ItemsDone: i,
+			Total: len(feed.Changes), Current: c.Path})
 		if err := e.apply(ctx, c); err != nil {
 			// Stop at the first failure and leave the cursor where it is. The
 			// next pass retries from here, which repeats a few already-applied
@@ -340,6 +362,8 @@ func (e *Engine) pollOnce(ctx context.Context) (bool, error) {
 			// to be idempotent -- rather than skipping one.
 			return false, fmt.Errorf("apply %s of %q: %w", c.Kind, c.Path, err)
 		}
+		e.reportProgress(Progress{Phase: "syncing", ItemsDone: i + 1,
+			Total: len(feed.Changes), Current: c.Path})
 	}
 
 	// Only now. Everything above has been applied.
@@ -453,7 +477,9 @@ func (e *Engine) walk(ctx context.Context) error {
 	}
 	startCursor := feed.Cursor
 
-	if err := e.walkDir(ctx, e.mount.Prefix); err != nil {
+	done := 0
+	e.reportProgress(Progress{Phase: "walking"})
+	if err := e.walkDir(ctx, e.mount.Prefix, &done); err != nil {
 		return err
 	}
 
@@ -465,7 +491,7 @@ func (e *Engine) walk(ctx context.Context) error {
 }
 
 // walkDir lists one directory and recurses, creating placeholders as it goes.
-func (e *Engine) walkDir(ctx context.Context, dir string) error {
+func (e *Engine) walkDir(ctx context.Context, dir string, done *int) error {
 	cursor := ""
 	for {
 		if err := ctx.Err(); err != nil {
@@ -506,8 +532,10 @@ func (e *Engine) walkDir(ctx context.Context, dir string) error {
 			if err := e.volume.CreatePlaceholder(ctx, item); err != nil {
 				return fmt.Errorf("create placeholder %q: %w", local, err)
 			}
+			*done++
+			e.reportProgress(Progress{Phase: "walking", ItemsDone: *done, Current: local})
 			if entry.IsDir {
-				if err := e.walkDir(ctx, entry.Path); err != nil {
+				if err := e.walkDir(ctx, entry.Path, done); err != nil {
 					return err
 				}
 			}

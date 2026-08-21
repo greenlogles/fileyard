@@ -82,6 +82,12 @@ func TestConnectFlagsMatchCfApiH(t *testing.T) {
 	}
 }
 
+func TestCreatedPlaceholdersAreMarkedInSync(t *testing.T) {
+	if got, want := placeholderCreateFlagMarkInSync, uint32(0x2); got != want {
+		t.Fatalf("CF_PLACEHOLDER_CREATE_FLAG_MARK_IN_SYNC = %#x, want %#x", got, want)
+	}
+}
+
 func TestCloudFileStatusCodesMatchNtStatusH(t *testing.T) {
 	if got, want := statusCloudFileNotUnderSyncRoot, uint32(0xC000CF13); got != want {
 		t.Fatalf("STATUS_CLOUD_FILE_NOT_UNDER_SYNC_ROOT = %#x, want %#x", got, want)

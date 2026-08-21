@@ -48,6 +48,7 @@
   .msg.ok  { display: block; background: color-mix(in srgb, var(--ok) 12%, transparent); color: var(--ok); }
   .mount { border: 1px solid var(--line); border-radius: 8px; padding: 12px; margin-bottom: 10px; }
   .mount .path { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 13px; color: var(--muted); }
+  .mount progress { width: 100%; height: 8px; margin-top: 8px; accent-color: var(--accent); }
   .badge { font-size: 12px; padding: 2px 8px; border-radius: 99px; border: 1px solid var(--line); }
   .badge.syncing { color: var(--accent); }
   .badge.error { color: var(--err); }
@@ -252,6 +253,14 @@ function badge(state) {
   return `<span class="badge ${cls}">${state}</span>`;
 }
 
+function mountProgress(m) {
+  const active = ["starting", "walking", "syncing"].includes(m.state);
+  if (!active && !m.total) return "";
+  const value = m.total ? ` value="${Math.min(m.completed || 0, m.total)}" max="${m.total}"` : "";
+  const current = m.current ? ` &mdash; ${escapeHTML(m.current)}` : "";
+  return `<progress${value}></progress><div class="hint">${escapeHTML(m.detail || m.state)}${current}</div>`;
+}
+
 function renderMounts(mounts) {
   const el = $("mounts");
   if (!mounts.length) {
@@ -270,6 +279,7 @@ function renderMounts(mounts) {
             ${m.mode === "virtual" ? "Online only" : "Always available"}
             ${m.detail ? " &mdash; " + escapeHTML(m.detail) : ""}
           </div>
+          ${mountProgress(m)}
         </div>
         <div class="row">
           ${m.canFreeUpSpace ? `<button data-free-up-space="${escapeHTML(m.id)}">Free up space</button>` : ""}

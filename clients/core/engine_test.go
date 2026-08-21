@@ -228,6 +228,30 @@ func TestAFreshMountWalksBeforeFollowingTheJournal(t *testing.T) {
 	}
 }
 
+func TestInitialWalkReportsItemProgress(t *testing.T) {
+	s := &fakeServer{
+		entries: []Entry{
+			{Path: "a.txt", Name: "a.txt"},
+			{Path: "b.txt", Name: "b.txt"},
+		},
+		feeds: []ChangeFeed{{Cursor: 1}},
+	}
+	e, _, _ := newEngineFor(t, s, Mount{})
+	var progress []Progress
+	e.OnProgress = func(p Progress) { progress = append(progress, p) }
+
+	if err := e.syncOnce(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if len(progress) == 0 {
+		t.Fatal("initial walk reported no progress")
+	}
+	last := progress[len(progress)-1]
+	if last.Phase != "walking" || last.ItemsDone != 2 {
+		t.Fatalf("last progress = %+v, want two walked items", last)
+	}
+}
+
 // The whole point of the server reporting renames. Applying one as a delete
 // plus a create would re-download a file that only moved.
 func TestARenameIsAppliedAsARename(t *testing.T) {

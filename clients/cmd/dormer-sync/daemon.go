@@ -191,7 +191,15 @@ func (d *daemon) SetDebugLogging(ctx context.Context, enabled bool) error {
 func (d *daemon) mountViewsLocked() []ui.MountView {
 	out := make([]ui.MountView, 0, len(d.cfg.Mounts))
 	for _, m := range d.cfg.Mounts {
-		state, detail := d.runnerStatus(m.ID)
+		rs := runStatus{state: "stopped", detail: "Not syncing. Sign in to start."}
+		var volume vfs.Volume
+		d.runMu.Lock()
+		if r, ok := d.runners[m.ID]; ok {
+			rs = r.status()
+			volume = r.volume
+		}
+		d.runMu.Unlock()
+		state, detail := rs.state, rs.detail
 		// The engine reports what it is doing; the mount itself knows whether
 		// its first pass has finished. A folder still being listed says so
 		// rather than claiming to be up to date with a fraction of the files.
@@ -203,17 +211,17 @@ func (d *daemon) mountViewsLocked() []ui.MountView {
 		// that failed to start (see startRunner's "unavailable" path) has no
 		// volume to reclaim space from, and the settings page should not
 		// offer a control that can only fail.
-		var canFreeUpSpace bool
-		d.runMu.Lock()
-		if r, ok := d.runners[m.ID]; ok {
-			_, canFreeUpSpace = r.volume.(vfs.SpaceReclaimer)
+		_, canFreeUpSpace := volume.(vfs.SpaceReclaimer)
+		pending := rs.total - rs.completed
+		if pending < 0 {
+			pending = 0
 		}
-		d.runMu.Unlock()
 
 		out = append(out, ui.MountView{
 			ID: m.ID, SpaceID: m.SpaceID, SpaceName: d.spaceNames[m.SpaceID],
 			Prefix: m.Prefix, LocalPath: m.LocalPath, Mode: string(m.Mode),
 			State: state, Detail: detail, Cursor: m.Cursor, Synced: m.Synced,
+			Pending: pending, Completed: rs.completed, Total: rs.total, Current: rs.current,
 			CanFreeUpSpace: canFreeUpSpace,
 		})
 	}

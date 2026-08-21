@@ -395,7 +395,7 @@ func CreatePlaceholder(baseDir, name string, opts PlaceholderOptions) error {
 	entry := placeholderCreateInfo{
 		RelativeFileName: namePtr,
 		FsMetadata:       buildFsMetadata(opts.Size, opts.ModTime, opts.IsDir, opts.FileAttributes),
-		Flags:            placeholderCreateFlagNone,
+		Flags:            placeholderCreateFlagMarkInSync,
 	}
 	if opts.IsDir {
 		entry.Flags |= placeholderCreateFlagDisableOnDemandPopulation

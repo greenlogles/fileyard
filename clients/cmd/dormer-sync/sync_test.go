@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/greenlogles/dormer/clients/core"
 	"github.com/greenlogles/dormer/clients/ui"
 )
 
@@ -77,6 +78,34 @@ func waitForState(t *testing.T, d *daemon, mountID, want string) ui.MountView {
 	}
 	t.Fatalf("mount state = %q (%s), want %q", last.State, last.Detail, want)
 	return last
+}
+
+func TestRunnerProgressIsVisibleAndFinishesIdle(t *testing.T) {
+	r := &runner{state: "starting"}
+	r.progress(core.Progress{Phase: "syncing", ItemsDone: 3, Total: 8, Current: "Photos/a.jpg"})
+	s := r.status()
+	if s.state != "syncing" || s.completed != 3 || s.total != 8 || s.current != "Photos/a.jpg" {
+		t.Fatalf("progress status = %+v", s)
+	}
+	r.finish()
+	s = r.status()
+	if s.state != "idle" || s.detail != "3 items processed" {
+		t.Fatalf("finished status = %+v", s)
+	}
+}
+
+func TestVirtualMountRewalksMetadataAfterEveryRestart(t *testing.T) {
+	virtual := mountForEngine(core.Mount{Mode: core.ModeVirtual, Synced: true, Cursor: 99})
+	if virtual.Synced {
+		t.Error("virtual mount kept stale in-memory tracking across a restart")
+	}
+	if virtual.Cursor != 99 {
+		t.Error("forcing a metadata walk discarded the journal cursor")
+	}
+	syncMount := mountForEngine(core.Mount{Mode: core.ModeSync, Synced: true})
+	if !syncMount.Synced {
+		t.Error("ordinary sync mount was forced to redownload its tree")
+	}
 }
 
 // Adding a folder must start syncing it there and then. Waiting for a restart

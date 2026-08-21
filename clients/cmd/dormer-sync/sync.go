@@ -33,9 +33,17 @@ type runner struct {
 	// stopped. nil for a runner that never got as far as building one.
 	volume vfs.Volume
 
-	mu     sync.Mutex
-	state  string // starting, syncing, idle, error, unavailable
-	detail string
+	mu        sync.Mutex
+	state     string // starting, syncing, idle, error, unavailable
+	detail    string
+	completed int
+	total     int
+	current   string
+}
+
+type runStatus struct {
+	state, detail, current string
+	completed, total       int
 }
 
 func (r *runner) set(state, detail string) {
@@ -44,10 +52,39 @@ func (r *runner) set(state, detail string) {
 	r.state, r.detail = state, detail
 }
 
-func (r *runner) status() (string, string) {
+func (r *runner) progress(p core.Progress) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	return r.state, r.detail
+	r.state, r.completed, r.total, r.current = p.Phase, p.ItemsDone, p.Total, p.Current
+	if p.Total > 0 {
+		r.detail = fmt.Sprintf("%d of %d items", p.ItemsDone, p.Total)
+	} else if p.ItemsDone > 0 {
+		r.detail = fmt.Sprintf("%d items found", p.ItemsDone)
+	} else {
+		r.detail = ""
+	}
+}
+
+func (r *runner) finish() {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.state = "idle"
+	r.current = ""
+	if r.completed > 0 {
+		if r.total == 0 {
+			r.total = r.completed
+		}
+		r.detail = fmt.Sprintf("%d items processed", r.completed)
+	} else {
+		r.detail = ""
+	}
+}
+
+func (r *runner) status() runStatus {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return runStatus{state: r.state, detail: r.detail, current: r.current,
+		completed: r.completed, total: r.total}
 }
 
 // reconcile brings the running engines in line with the configuration.
@@ -198,7 +235,8 @@ func (d *daemon) startRunner(ctx context.Context, m core.Mount, client *core.Cli
 	}
 	r.volume = volume
 
-	engine, err := core.NewEngine(client, m, volume, d, d.log)
+	engineMount := mountForEngine(m)
+	engine, err := core.NewEngine(client, engineMount, volume, d, d.log)
 	if err != nil {
 		r.set("error", err.Error())
 		close(r.done)
@@ -208,7 +246,7 @@ func (d *daemon) startRunner(ctx context.Context, m core.Mount, client *core.Cli
 	engine.OnCycle = func(err error) {
 		switch {
 		case err == nil:
-			r.set("idle", "")
+			r.finish()
 		case errors.Is(err, diskfs.ErrRootMissing):
 			// Named specially because the message decides what the user does
 			// next, and "scan failed" would not.
@@ -219,6 +257,7 @@ func (d *daemon) startRunner(ctx context.Context, m core.Mount, client *core.Cli
 		}
 		d.record(err)
 	}
+	engine.OnProgress = r.progress
 
 	if err := volume.Start(runCtx); err != nil {
 		r.set("error", err.Error())
@@ -260,6 +299,17 @@ func (d *daemon) startRunner(ctx context.Context, m core.Mount, client *core.Cli
 	return r
 }
 
+func mountForEngine(m core.Mount) core.Mount {
+	if m.Mode == core.ModeVirtual {
+		// CFAPI's in-memory item map is deliberately not trusted across process
+		// restarts. Rewalking metadata repopulates it, refreshes placeholder
+		// state, and prevents Reconcile from mistaking old placeholders for new
+		// local files that should be uploaded.
+		m.Synced = false
+	}
+	return m
+}
+
 // statePath is where one mount's tracking file lives. In the config directory
 // rather than in the synced folder: a file written into the folder would be
 // uploaded and would appear on every other machine.
@@ -287,5 +337,6 @@ func (d *daemon) runnerStatus(mountID string) (string, string) {
 	if !ok {
 		return "stopped", "Not syncing. Sign in to start."
 	}
-	return r.status()
+	s := r.status()
+	return s.state, s.detail
 }

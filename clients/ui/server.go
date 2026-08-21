@@ -145,6 +145,11 @@ type MountView struct {
 	Cursor  int64  `json:"cursor"`
 	Synced  bool   `json:"synced"`
 	Pending int    `json:"pending"`
+	// Completed/Total drive a determinate progress bar. Total is zero while
+	// walking a tree whose full size is not known without a second traversal.
+	Completed int    `json:"completed"`
+	Total     int    `json:"total"`
+	Current   string `json:"current,omitempty"`
 	// CanFreeUpSpace is true when this mount's backend can dehydrate its
 	// whole tree in one call (vfs.SpaceReclaimer) -- so far only the
 	// Windows Cloud Filter API backend, and only once it is actually

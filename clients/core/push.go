@@ -61,10 +61,12 @@ func (e *Engine) pushOnce(ctx context.Context) error {
 	// something is wrong while the other files still move -- and because
 	// nothing is marked synced on failure, each one is retried next cycle.
 	var failed []error
-	for _, ch := range changes {
+	for i, ch := range changes {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
+		e.reportProgress(Progress{Phase: "syncing", ItemsDone: i,
+			Total: len(changes), Current: ch.Path})
 		err := p.apply(ctx, ch)
 		switch {
 		case err == nil:
@@ -75,6 +77,8 @@ func (e *Engine) pushOnce(ctx context.Context) error {
 		default:
 			failed = append(failed, fmt.Errorf("%s %q: %w", changeName(ch.Kind), ch.Path, err))
 		}
+		e.reportProgress(Progress{Phase: "syncing", ItemsDone: i + 1,
+			Total: len(changes), Current: ch.Path})
 	}
 	return errors.Join(failed...)
 }
