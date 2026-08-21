@@ -1,21 +1,20 @@
-// Package ui is the client's local control interface: the login page, the
-// settings window, and the status the tray menu links to.
+// Package ui is the client's local control interface: the native Windows
+// settings window, the browser settings page on other platforms, and the
+// status the tray menu links to.
 //
-// It is a small HTTP server on the loopback interface, and the "windows" are
-// pages in the user's own browser. That choice is worth stating plainly,
-// because the alternative -- a native GUI toolkit -- is what most desktop sync
-// clients reach for.
+// It is a small HTTP server on the loopback interface. On Windows the native
+// settings app is its sole consumer; on other platforms the settings window is
+// still a page in the user's own browser.
 //
 // Three reasons for a local page instead:
 //
-//   - No GUI dependency, so the client keeps the static-binary property the
-//     server has, and there is nothing to compile per platform.
-//   - One implementation for Windows, macOS and Linux, rather than three that
-//     drift.
-//   - It is a proven model. Syncthing's entire interface works this way.
+//   - The daemon and its UI process have one narrow, authenticated boundary.
+//   - macOS and Linux retain a lightweight browser fallback rather than taking
+//     a platform-specific toolkit dependency.
+//   - The endpoint also gives the tray a deliberately limited control surface.
 //
-// The cost is honest and should be said: it is a browser tab, not a native
-// window, and it will not feel like one.
+// The browser fallback is a browser tab, not a native window. Windows does not
+// use that fallback.
 //
 // # This server is dangerous by default, and most of this file is about that
 //

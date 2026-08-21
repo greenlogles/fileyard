@@ -8,6 +8,8 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/url"
+	"strconv"
 	"time"
 )
 
@@ -109,4 +111,70 @@ func (c *LocalClient) Status(ctx context.Context) (StatusReport, error) {
 func (c *LocalClient) Alive(ctx context.Context) bool {
 	_, err := c.Status(ctx)
 	return err == nil
+}
+
+// SignIn verifies and stores an app token in the running sync client.
+func (c *LocalClient) SignIn(ctx context.Context, serverURL, token string) error {
+	return c.call(ctx, http.MethodPost, "/api/signin", map[string]string{"serverUrl": serverURL, "token": token}, nil)
+}
+
+// SignInWithPassword exchanges a password for an app token. A non-nil prompt
+// means the caller must collect and submit a second-factor code.
+func (c *LocalClient) SignInWithPassword(ctx context.Context, serverURL, email, password string) (*TwoFactorPrompt, error) {
+	var out struct {
+		TwoFactorRequired bool   `json:"twoFactorRequired"`
+		Method            string `json:"method"`
+		SentTo            string `json:"sentTo"`
+	}
+	err := c.call(ctx, http.MethodPost, "/api/signin/password", map[string]string{"serverUrl": serverURL, "email": email, "password": password}, &out)
+	if err != nil || !out.TwoFactorRequired {
+		return nil, err
+	}
+	return &TwoFactorPrompt{Method: out.Method, SentTo: out.SentTo}, nil
+}
+
+func (c *LocalClient) VerifyTwoFactor(ctx context.Context, code string) error {
+	return c.call(ctx, http.MethodPost, "/api/signin/2fa", map[string]string{"code": code}, nil)
+}
+
+func (c *LocalClient) SignOut(ctx context.Context) error { return c.call(ctx, http.MethodPost, "/api/signout", nil, nil) }
+
+func (c *LocalClient) Spaces(ctx context.Context) ([]SpaceView, error) {
+	var out []SpaceView
+	err := c.call(ctx, http.MethodGet, "/api/spaces", nil, &out)
+	return out, err
+}
+
+func (c *LocalClient) ListFolders(ctx context.Context, spaceID, path string) ([]FolderView, error) {
+	var out []FolderView
+	err := c.call(ctx, http.MethodGet, "/api/spaces/"+url.PathEscape(spaceID)+"/folders?path="+url.QueryEscape(path), nil, &out)
+	return out, err
+}
+
+func (c *LocalClient) Mounts(ctx context.Context) ([]MountView, error) {
+	var out []MountView
+	err := c.call(ctx, http.MethodGet, "/api/mounts", nil, &out)
+	return out, err
+}
+
+func (c *LocalClient) AddMount(ctx context.Context, req MountRequest) error {
+	return c.call(ctx, http.MethodPost, "/api/mounts", req, nil)
+}
+
+func (c *LocalClient) RemoveMount(ctx context.Context, id string) error {
+	return c.call(ctx, http.MethodDelete, "/api/mounts/"+url.PathEscape(id), nil, nil)
+}
+
+func (c *LocalClient) FreeUpSpace(ctx context.Context, id string) error {
+	return c.call(ctx, http.MethodPost, "/api/mounts/"+url.PathEscape(id)+"/free-up-space", nil, nil)
+}
+
+func (c *LocalClient) Logs(ctx context.Context, lines int) (LogView, error) {
+	var out LogView
+	err := c.call(ctx, http.MethodGet, "/api/logs?lines="+strconv.Itoa(lines), nil, &out)
+	return out, err
+}
+
+func (c *LocalClient) SetDebugLogging(ctx context.Context, enabled bool) error {
+	return c.call(ctx, http.MethodPut, "/api/debug-logging", map[string]bool{"enabled": enabled}, nil)
 }

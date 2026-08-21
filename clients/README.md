@@ -4,10 +4,9 @@
 
 On Windows, `dormer-sync` is a desktop app: launch it to open the native
 settings and troubleshooting window, while the sync engine keeps running from
-the notification area after that window closes. The window uses the Windows
-WebView2 runtime (normally already present on Windows 10/11) only to render the
-same locally authenticated settings UI. It uses the existing loopback-only
-control listener and does not send settings through an external browser.
+the notification area after that window closes. The window is built from native
+Windows controls; it does not use a browser, WebView2, or a Visual C++ runtime.
+It talks only to the client's existing loopback-only control listener.
 
 The tray's **Settings** action opens the same window. Its Recent activity panel
 is the first place to look for virtual-drive hydration or stale-registration

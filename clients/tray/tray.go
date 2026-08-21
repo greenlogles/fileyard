@@ -53,7 +53,7 @@ type Options struct {
 	// cleanly rather than being killed with its state half-written.
 	OnQuit func()
 	// OpenSettings launches the platform's settings UI. On Windows that is the
-	// native WebView2 companion window; the browser URL is only a fallback for
+	// native Windows companion window; the browser URL is only a fallback for
 	// callers that do not supply this hook.
 	OpenSettings func(context.Context) error
 	Log          *slog.Logger
