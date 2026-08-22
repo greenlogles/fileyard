@@ -15,7 +15,6 @@ import (
 	"encoding/hex"
 	"flag"
 	"fmt"
-	"io"
 	"log/slog"
 	"os"
 	"os/signal"
@@ -161,8 +160,11 @@ func run(args []string) error {
 // page reads the same file the logger writes.
 func logPath(dir string) string { return filepath.Join(dir, "dormer-sync.log") }
 
-// newLogger writes to a file in the config directory, and to stderr as well
-// when there is one.
+// newLogger writes every activity (including debug records) to the file in the
+// config directory, and writes the configured level to stderr when there is
+// one. Keeping the file at debug independently of the console level matters on
+// Windows: hydration failures happen in Cloud Filter callbacks and there is no
+// console in the windowsgui build to reveal the request path, range, or HRESULT.
 //
 // The file is not a nicety. The Windows build is linked -H windowsgui so that
 // launching it does not leave a console window behind the tray icon, and that
@@ -183,7 +185,11 @@ func newLogger(dir, level string) (*slog.Logger, *slog.LevelVar) {
 		lvl = slog.LevelInfo
 	}
 
-	var w io.Writer = os.Stderr
+	dynamic := &slog.LevelVar{}
+	dynamic.Set(lvl)
+	handlers := []slog.Handler{
+		slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: dynamic}),
+	}
 	if dir != "" {
 		if err := os.MkdirAll(dir, 0o700); err == nil {
 			// Owner-only: the log carries the local control URL, and that URL
@@ -191,16 +197,55 @@ func newLogger(dir, level string) (*slog.Logger, *slog.LevelVar) {
 			f, err := os.OpenFile(logPath(dir),
 				os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
 			if err == nil {
-				// Both, so a terminal run still shows output and a windowsgui
-				// build still records it. Writing to a closed stderr on Windows
-				// is harmless.
-				w = io.MultiWriter(os.Stderr, f)
+				handlers = append(handlers, slog.NewTextHandler(f,
+					&slog.HandlerOptions{Level: slog.LevelDebug}))
 			}
 		}
 	}
-	dynamic := &slog.LevelVar{}
-	dynamic.Set(lvl)
-	return slog.New(slog.NewTextHandler(w, &slog.HandlerOptions{Level: dynamic})), dynamic
+	return slog.New(fanoutHandler(handlers)), dynamic
+}
+
+// fanoutHandler preserves handler-level filtering for each destination. A
+// MultiWriter cannot do that: slog filters a record before writing, which used
+// to mean the default info level discarded the very CFAPI debug records needed
+// to diagnose an unopenable placeholder from both stderr and the log file.
+type fanoutHandler []slog.Handler
+
+func (h fanoutHandler) Enabled(ctx context.Context, level slog.Level) bool {
+	for _, child := range h {
+		if child.Enabled(ctx, level) {
+			return true
+		}
+	}
+	return false
+}
+
+func (h fanoutHandler) Handle(ctx context.Context, record slog.Record) error {
+	var first error
+	for _, child := range h {
+		if child.Enabled(ctx, record.Level) {
+			if err := child.Handle(ctx, record); err != nil && first == nil {
+				first = err
+			}
+		}
+	}
+	return first
+}
+
+func (h fanoutHandler) WithAttrs(attrs []slog.Attr) slog.Handler {
+	children := make(fanoutHandler, len(h))
+	for i, child := range h {
+		children[i] = child.WithAttrs(attrs)
+	}
+	return children
+}
+
+func (h fanoutHandler) WithGroup(name string) slog.Handler {
+	children := make(fanoutHandler, len(h))
+	for i, child := range h {
+		children[i] = child.WithGroup(name)
+	}
+	return children
 }
 
 func hostname() string {

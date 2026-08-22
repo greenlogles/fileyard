@@ -142,7 +142,7 @@ func (n *nativeSettings) foldersPage() []Widget {
 
 func (n *nativeSettings) activityPage() []Widget {
 	return []Widget{
-		CheckBox{AssignTo: &n.debug, Text: "Detailed debug logging", OnCheckedChanged: n.setDebugLogging},
+		CheckBox{AssignTo: &n.debug, Text: "Verbose console logging (activity log is always detailed)", OnCheckedChanged: n.setDebugLogging},
 		PushButton{Text: "Refresh activity", OnClicked: n.refreshLogs},
 		TextEdit{AssignTo: &n.logs, ReadOnly: true, VScroll: true}, Label{AssignTo: &n.logPath},
 	}

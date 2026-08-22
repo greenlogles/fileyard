@@ -49,6 +49,15 @@ const (
 	// this flag makes ordinary opens (including Explorer copies) unable to
 	// find their remote source.
 	connectFlagRequireFullFilePath uint32 = 0x4
+	// connectFlagRequireProcessInfo asks the platform to populate
+	// CF_CALLBACK_INFO.ProcessInfo. Nextcloud requests it so its hydration log
+	// identifies the application that opened a placeholder and so it can avoid
+	// a provider-triggered implicit hydration deadlock.
+	connectFlagRequireProcessInfo uint32 = 0x2
+	// connectFlagBlockSelfImplicitHydration makes the platform reject implicit
+	// hydration caused by this provider process. A sync engine inspecting one
+	// of its own placeholders must not recursively wait on its own callback.
+	connectFlagBlockSelfImplicitHydration uint32 = 0x8
 
 	// hydrationFull is CF_HYDRATION_POLICY_FULL (2): a dehydrated
 	// placeholder is fully fetched before any read completes. Simpler
@@ -165,6 +174,17 @@ type callbackInfoView struct {
 	RequestKey             requestKey
 }
 
+// callbackProcessInfoView mirrors the stable prefix of CF_PROCESS_INFO through
+// ApplicationId. CommandLine and SessionId were appended in Windows 10 1803,
+// so keeping only this prefix is safe on every Cloud Files platform version.
+type callbackProcessInfoView struct {
+	StructSize    uint32
+	ProcessID     uint32
+	ImagePath     *uint16
+	PackageName   *uint16
+	ApplicationID *uint16
+}
+
 // operationInfo mirrors CF_OPERATION_INFO (48 bytes on amd64, no padding).
 type operationInfo struct {
 	StructSize        uint32
@@ -259,6 +279,9 @@ const (
 	// callbackTypeFetchData is CF_CALLBACK_TYPE_FETCH_DATA (0): the platform
 	// asking for a byte range of a dehydrated placeholder.
 	callbackTypeFetchData uint32 = 0
+	// callbackTypeCancelFetchData is CF_CALLBACK_TYPE_CANCEL_FETCH_DATA (1).
+	// Windows emits it when the application gives up a pending hydration.
+	callbackTypeCancelFetchData uint32 = 1
 	// callbackTypeFetchPlaceholders is CF_CALLBACK_TYPE_FETCH_PLACEHOLDERS
 	// (3): the platform asking for a directory's entries. Registered even
 	// though this probe never enumerates a directory, because the

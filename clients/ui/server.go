@@ -157,6 +157,18 @@ type MountView struct {
 	// Mode alone: a virtual mount that failed to start has nothing to
 	// reclaim from.
 	CanFreeUpSpace bool `json:"canFreeUpSpace"`
+	// Backend is the running vfs.Volume implementation's Name() (for
+	// example "cfapi" or "diskfs"), and Placeholders/PartialHydration/
+	// Dehydration/Pinning mirror its vfs.Capabilities -- diagnostic detail
+	// for the settings page so "online only" mounts can show what the
+	// platform backend actually supports rather than a mode label alone.
+	// Empty/false for a mount with no running volume (not yet started, or
+	// "unavailable").
+	Backend          string `json:"backend,omitempty"`
+	Placeholders     bool   `json:"placeholders"`
+	PartialHydration bool   `json:"partialHydration"`
+	Dehydration      bool   `json:"dehydration"`
+	Pinning          bool   `json:"pinning"`
 }
 
 // SpaceView is one space the account can see.

@@ -9,7 +9,6 @@
 package cfapi
 
 import (
-	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -78,6 +77,9 @@ type Volume struct {
 
 	mu    sync.Mutex
 	items map[string]vfs.Item // mount-relative slash path -> last known item
+
+	fetchMu       sync.Mutex
+	activeFetches map[int64]context.CancelFunc
 }
 
 // New builds a volume rooted at dir. version is the sync provider version
@@ -95,14 +97,15 @@ func New(dir, version string, fetch vfs.Fetcher, log *slog.Logger) (*Volume, err
 	}
 	root := filepath.Clean(dir)
 	return &Volume{
-		root:         root,
-		rootVol:      filepath.ToSlash(strings.TrimPrefix(root, filepath.VolumeName(root))),
-		version:      version,
-		fetch:        fetch,
-		log:          log,
-		items:        map[string]vfs.Item{},
-		localChanges: make(chan vfs.LocalChange, localChangesBuffer),
-		selfOps:      newSelfOps(),
+		root:          root,
+		rootVol:       filepath.ToSlash(strings.TrimPrefix(root, filepath.VolumeName(root))),
+		version:       version,
+		fetch:         fetch,
+		log:           log,
+		items:         map[string]vfs.Item{},
+		localChanges:  make(chan vfs.LocalChange, localChangesBuffer),
+		selfOps:       newSelfOps(),
+		activeFetches: make(map[int64]context.CancelFunc),
 	}, nil
 }
 
@@ -121,6 +124,7 @@ func (v *Volume) Capabilities() vfs.Capabilities {
 func (v *Volume) Root() string { return v.root }
 
 func (v *Volume) Start(ctx context.Context) error {
+	v.log.Info("starting CFAPI volume", "root", v.root, "providerVersion", v.version)
 	if err := os.MkdirAll(v.root, 0o700); err != nil {
 		return fmt.Errorf("create %s: %w", v.root, err)
 	}
@@ -131,6 +135,8 @@ func (v *Volume) Start(ctx context.Context) error {
 		return fmt.Errorf("resolve sync root path: %w", err)
 	}
 	v.rootNormalized = rootNormalized
+	v.log.Debug("resolved CFAPI sync root", "root", v.root, "normalizedRoot", v.rootNormalized,
+		"volumeRelativeRoot", v.rootVol)
 
 	if err := RegisterSyncRoot(v.root, providerName, v.version); err != nil {
 		// Sync root registration is state the OS remembers across process
@@ -152,6 +158,9 @@ func (v *Volume) Start(ctx context.Context) error {
 	conn = &Connection{
 		FetchData: func(info, params uintptr) {
 			v.handleFetchData(conn, info, params)
+		},
+		CancelFetchData: func(info, params uintptr) {
+			v.handleCancelFetchData(info, params)
 		},
 		// FetchPlaceholders answers defensively rather than staying nil.
 		// Every directory placeholder this package creates carries
@@ -184,6 +193,7 @@ func (v *Volume) Start(ctx context.Context) error {
 		return fmt.Errorf("connect sync root: %w", err)
 	}
 	v.conn = conn
+	v.log.Info("connected CFAPI sync root", "root", v.root)
 	return nil
 }
 
@@ -197,6 +207,7 @@ func (v *Volume) Start(ctx context.Context) error {
 // is a separate and explicit operation this package does not perform on its
 // own.
 func (v *Volume) Stop(ctx context.Context) error {
+	v.log.Info("stopping CFAPI volume", "root", v.root)
 	if v.cancelMount != nil {
 		v.cancelMount()
 	}
@@ -207,6 +218,7 @@ func (v *Volume) Stop(ctx context.Context) error {
 		return fmt.Errorf("disconnect sync root: %w", err)
 	}
 	v.conn = nil
+	v.log.Info("disconnected CFAPI sync root", "root", v.root)
 	return nil
 }
 
@@ -310,15 +322,22 @@ func (v *Volume) refreshPlaceholder(rel string, item vfs.Item) error {
 	// set when something is already there to overwrite.
 	_, statErr := os.Stat(v.native(rel))
 	alreadyExists := statErr == nil
+	attributes := uint32(windows.FILE_ATTRIBUTE_NORMAL)
+	if item.IsDir {
+		attributes = windows.FILE_ATTRIBUTE_DIRECTORY
+	}
 	if err := CreatePlaceholder(v.native(parent), path.Base(rel), PlaceholderOptions{
-		Size:      item.Size,
-		ModTime:   item.ModTime,
-		IsDir:     item.IsDir,
-		Supersede: alreadyExists,
-		Identity:  fileIdentity(item.ID, rel),
+		Size:           item.Size,
+		ModTime:        item.ModTime,
+		IsDir:          item.IsDir,
+		Supersede:      alreadyExists,
+		Identity:       fileIdentity(item.ID, rel),
+		FileAttributes: attributes,
 	}); err != nil {
 		return fmt.Errorf("create placeholder %s: %w", rel, err)
 	}
+	v.log.Debug("placeholder metadata applied", "path", rel, "size", item.Size,
+		"directory", item.IsDir, "supersede", alreadyExists, "attributes", attributes)
 
 	v.mu.Lock()
 	v.items[rel] = item
@@ -374,9 +393,10 @@ func (v *Volume) ensureParents(dir string) error {
 			parentNative = v.native(parent)
 		}
 		if err := CreatePlaceholder(parentNative, path.Base(d), PlaceholderOptions{
-			IsDir:     true,
-			Supersede: true,
-			Identity:  fileIdentity("", d),
+			IsDir:          true,
+			Supersede:      true,
+			Identity:       fileIdentity("", d),
+			FileAttributes: windows.FILE_ATTRIBUTE_DIRECTORY,
 		}); err != nil {
 			return fmt.Errorf("create parent folder %s: %w", d, err)
 		}
@@ -942,11 +962,20 @@ func (v *Volume) handleFetchPlaceholders(conn *Connection, info, params uintptr)
 // 60-second hang.
 func (v *Volume) handleFetchData(conn *Connection, info, params uintptr) {
 	offset, length := FetchDataRange(params)
+	requestID := TransferID(info)
+	logicalSize := CallbackFileSize(info)
+	normalized := NormalizedPath(info)
+	processID, processImage, applicationID := CallbackProcess(info)
+	started := time.Now()
+	v.log.Info("FETCH_DATA started", "request", requestID, "normalizedPath", normalized,
+		"offset", offset, "length", length, "fileSize", logicalSize,
+		"processId", processID, "processImage", processImage, "applicationId", applicationID)
 
-	rel, err := v.relFromNormalized(NormalizedPath(info))
+	rel, err := v.relFromNormalized(normalized)
 	if err != nil {
-		v.log.Warn("FETCH_DATA for a path this volume cannot resolve", "error", err)
-		conn.FailTransfer(info, offset, length)
+		v.log.Warn("FETCH_DATA for a path this volume cannot resolve", "request", requestID,
+			"normalizedPath", normalized, "error", err)
+		v.failFetch(conn, info, offset, length, "resolve path")
 		return
 	}
 
@@ -965,28 +994,142 @@ func (v *Volume) handleFetchData(conn *Connection, info, params uintptr) {
 	// actual length, not this length value, for the transfer.
 
 	if v.fetch == nil {
-		v.log.Warn("FETCH_DATA with no fetcher configured", "path", rel)
-		conn.FailTransfer(info, offset, length)
+		v.log.Warn("FETCH_DATA with no fetcher configured", "request", requestID, "path", rel)
+		v.failFetch(conn, info, offset, length, "no fetcher")
 		return
 	}
 
-	// Buffered whole, not streamed in smaller TRANSFER_DATA calls, so a
-	// single very large required range means a matching allocation here.
-	// The driver's *required* range is normally what one read() call needs,
-	// not a whole large file at once (that is what makes it "required"
-	// rather than the much larger "optional" hint this handler ignores), so
-	// this is a reasonable simplification for now and not the same risk as
-	// buffering a whole file on every open.
-	var buf bytes.Buffer
-	if err := v.fetch.Fetch(v.mountCtx, rel, offset, length, &buf); err != nil {
-		v.log.Warn("fetch failed", "path", rel, "offset", offset, "length", length, "error", err)
-		conn.FailTransfer(info, offset, length)
+	fetchCtx, cancel := context.WithCancel(v.mountCtx)
+	v.fetchMu.Lock()
+	v.activeFetches[requestID] = cancel
+	v.fetchMu.Unlock()
+	defer func() {
+		cancel()
+		v.fetchMu.Lock()
+		delete(v.activeFetches, requestID)
+		v.fetchMu.Unlock()
+	}()
+
+	expected := length
+	if expected < 0 {
+		expected = logicalSize - offset
+	}
+	w := &cfapiTransferWriter{conn: conn, info: info, offset: offset, total: logicalSize, expected: expected,
+		log: v.log, path: rel, requestID: requestID}
+	if err := v.fetch.Fetch(fetchCtx, rel, offset, length, w); err != nil {
+		v.log.Warn("FETCH_DATA download failed", "request", requestID, "path", rel,
+			"offset", offset, "length", length, "transferred", w.sent, "duration", time.Since(started), "error", err)
+		v.failFetch(conn, info, offset+w.sent, remainingLength(length, w.sent), "download")
 		return
 	}
-
-	if err := conn.TransferData(info, buf.Bytes(), offset); err != nil {
-		v.log.Warn("CfExecute TRANSFER_DATA failed", "path", rel, "error", err)
+	if err := w.finish(); err != nil {
+		v.log.Warn("FETCH_DATA transfer failed", "request", requestID, "path", rel,
+			"transferred", w.sent, "duration", time.Since(started), "error", err)
+		v.failFetch(conn, info, offset+w.sent, remainingLength(length, w.sent), "transfer")
+		return
 	}
+	if expected >= 0 && w.sent != expected {
+		v.log.Warn("FETCH_DATA returned an unexpected byte count", "request", requestID, "path", rel,
+			"expected", expected, "actual", w.sent, "duration", time.Since(started))
+		v.failFetch(conn, info, offset+w.sent, expected-w.sent, "short download")
+		return
+	}
+	v.log.Info("FETCH_DATA completed", "request", requestID, "path", rel,
+		"bytes", w.sent, "duration", time.Since(started))
+}
+
+func (v *Volume) handleCancelFetchData(info, params uintptr) {
+	requestID := TransferID(info)
+	processID, processImage, applicationID := CallbackProcess(info)
+	v.log.Info("CANCEL_FETCH_DATA received", "request", requestID,
+		"normalizedPath", NormalizedPath(info), "processId", processID,
+		"processImage", processImage, "applicationId", applicationID)
+	v.fetchMu.Lock()
+	cancel := v.activeFetches[requestID]
+	v.fetchMu.Unlock()
+	if cancel != nil {
+		cancel()
+	}
+}
+
+func (v *Volume) failFetch(conn *Connection, info uintptr, offset, length int64, stage string) {
+	if length < 0 {
+		length = CallbackFileSize(info) - offset
+	}
+	if length < 0 {
+		length = 0
+	}
+	if err := conn.FailTransfer(info, offset, length); err != nil {
+		v.log.Warn("CfExecute failed while reporting hydration failure", "request", TransferID(info),
+			"stage", stage, "offset", offset, "length", length, "error", err)
+	}
+}
+
+func remainingLength(requested, sent int64) int64 {
+	if requested < 0 {
+		return -1
+	}
+	if sent >= requested {
+		return 0
+	}
+	return requested - sent
+}
+
+const cfapiTransferBlock = 1024 * 1024
+
+// cfapiTransferWriter follows the same constraint Nextcloud's hydration path
+// enforces: every intermediate CfExecute range is 4 KiB aligned, with only the
+// final range allowed to end at the logical EOF. It also prevents a single
+// large FETCH_DATA request from allocating the whole file before Windows sees
+// its first byte.
+type cfapiTransferWriter struct {
+	conn      *Connection
+	info      uintptr
+	offset    int64
+	total     int64
+	expected  int64
+	sent      int64
+	buf       []byte
+	log       *slog.Logger
+	path      string
+	requestID int64
+}
+
+func (w *cfapiTransferWriter) Write(p []byte) (int, error) {
+	if w.expected >= 0 && w.sent+int64(len(w.buf))+int64(len(p)) > w.expected {
+		return 0, fmt.Errorf("server returned more than requested: expected %d bytes", w.expected)
+	}
+	w.buf = append(w.buf, p...)
+	for len(w.buf) >= cfapiTransferBlock {
+		if err := w.transfer(w.buf[:cfapiTransferBlock]); err != nil {
+			return 0, err
+		}
+		w.buf = w.buf[cfapiTransferBlock:]
+	}
+	return len(p), nil
+}
+
+func (w *cfapiTransferWriter) finish() error {
+	if len(w.buf) == 0 {
+		return nil
+	}
+	return w.transfer(w.buf)
+}
+
+func (w *cfapiTransferWriter) transfer(data []byte) error {
+	transferOffset := w.offset + w.sent
+	if err := w.conn.TransferData(w.info, data, transferOffset); err != nil {
+		return err
+	}
+	w.sent += int64(len(data))
+	w.log.Debug("CFAPI data block transferred", "request", w.requestID, "path", w.path,
+		"offset", transferOffset, "bytes", len(data), "completed", w.offset+w.sent, "total", w.total)
+	if w.total > 0 && w.offset+w.sent < w.total {
+		if err := w.conn.ReportProgress(w.info, w.total, w.offset+w.sent); err != nil {
+			w.log.Debug("CfReportProviderProgress failed", "request", w.requestID, "path", w.path, "error", err)
+		}
+	}
+	return nil
 }
 
 // relFromNormalized converts a CF_CALLBACK_INFO NormalizedPath into a

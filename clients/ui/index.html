@@ -201,7 +201,7 @@
     <div class="panel">
       <label style="display:flex;align-items:center;gap:8px;margin-bottom:12px">
         <input type="checkbox" id="debug-logging" style="width:auto">
-        Detailed debug logging
+        Verbose console logging (activity log is always detailed)
       </label>
       <p class="hint" style="margin:-8px 0 12px">
         Records server requests, uploads, downloads, paths, sizes, timings, and errors.
@@ -255,10 +255,24 @@ function badge(state) {
 
 function mountProgress(m) {
   const active = ["starting", "walking", "syncing"].includes(m.state);
-  if (!active && !m.total) return "";
+  if (!active && !m.total && !m.pending) return "";
   const value = m.total ? ` value="${Math.min(m.completed || 0, m.total)}" max="${m.total}"` : "";
   const current = m.current ? ` &mdash; ${escapeHTML(m.current)}` : "";
-  return `<progress${value}></progress><div class="hint">${escapeHTML(m.detail || m.state)}${current}</div>`;
+  const pending = m.pending
+    ? ` &mdash; ${m.pending} ${m.pending === 1 ? "item" : "items"} pending`
+    : "";
+  return `<progress${value}></progress><div class="hint">${escapeHTML(m.detail || m.state)}${current}${pending}</div>`;
+}
+
+function mountBackendInfo(m) {
+  if (!m.backend) return "";
+  const caps = [];
+  if (m.placeholders) caps.push("placeholders");
+  if (m.partialHydration) caps.push("partial hydration");
+  if (m.dehydration) caps.push("dehydration");
+  if (m.pinning) caps.push("pinning");
+  const capsText = caps.length ? ` (${caps.join(", ")})` : "";
+  return `<div class="hint">Backend: ${escapeHTML(m.backend)}${capsText}</div>`;
 }
 
 function renderMounts(mounts) {
@@ -280,6 +294,7 @@ function renderMounts(mounts) {
             ${m.detail ? " &mdash; " + escapeHTML(m.detail) : ""}
           </div>
           ${mountProgress(m)}
+          ${mountBackendInfo(m)}
         </div>
         <div class="row">
           ${m.canFreeUpSpace ? `<button data-free-up-space="${escapeHTML(m.id)}">Free up space</button>` : ""}

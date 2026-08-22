@@ -217,12 +217,28 @@ func (d *daemon) mountViewsLocked() []ui.MountView {
 			pending = 0
 		}
 
+		// Name and Capabilities are not part of vfs.Volume itself -- every
+		// backend implements them, but nothing in the engine's own path
+		// needs them, so they are read here through a narrow local
+		// interface rather than widening the contract every backend must
+		// satisfy.
+		var backend string
+		var caps vfs.Capabilities
+		if named, ok := volume.(interface{ Name() string }); ok {
+			backend = named.Name()
+		}
+		if capable, ok := volume.(interface{ Capabilities() vfs.Capabilities }); ok {
+			caps = capable.Capabilities()
+		}
+
 		out = append(out, ui.MountView{
 			ID: m.ID, SpaceID: m.SpaceID, SpaceName: d.spaceNames[m.SpaceID],
 			Prefix: m.Prefix, LocalPath: m.LocalPath, Mode: string(m.Mode),
 			State: state, Detail: detail, Cursor: m.Cursor, Synced: m.Synced,
 			Pending: pending, Completed: rs.completed, Total: rs.total, Current: rs.current,
-			CanFreeUpSpace: canFreeUpSpace,
+			CanFreeUpSpace: canFreeUpSpace, Backend: backend,
+			Placeholders: caps.Placeholders, PartialHydration: caps.PartialHydration,
+			Dehydration: caps.Dehydration, Pinning: caps.Pinning,
 		})
 	}
 	return out

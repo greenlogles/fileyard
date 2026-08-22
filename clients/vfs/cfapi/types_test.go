@@ -175,6 +175,22 @@ func TestCallbackInfoViewLayoutMatchesCfApiHPrefix(t *testing.T) {
 	}
 }
 
+func TestCallbackProcessInfoViewLayoutMatchesCfApiHPrefix(t *testing.T) {
+	var p callbackProcessInfoView
+	if got, want := unsafe.Offsetof(p.ProcessID), uintptr(4); got != want {
+		t.Errorf("offsetof(callbackProcessInfoView.ProcessID) = %d, want %d", got, want)
+	}
+	if got, want := unsafe.Offsetof(p.ImagePath), uintptr(8); got != want {
+		t.Errorf("offsetof(callbackProcessInfoView.ImagePath) = %d, want %d", got, want)
+	}
+	if got, want := unsafe.Offsetof(p.ApplicationID), uintptr(24); got != want {
+		t.Errorf("offsetof(callbackProcessInfoView.ApplicationID) = %d, want %d", got, want)
+	}
+	if got, want := unsafe.Sizeof(p), uintptr(32); got != want {
+		t.Errorf("sizeof(callbackProcessInfoView) = %d, want %d", got, want)
+	}
+}
+
 func TestOperationInfoLayoutMatchesCfApiH(t *testing.T) {
 	var o operationInfo
 	if got, want := unsafe.Sizeof(o), uintptr(48); got != want {

@@ -24,6 +24,7 @@ var (
 	procCfDisconnectSyncRoot = modCldApi.NewProc("CfDisconnectSyncRoot")
 	procCfCreatePlaceholders = modCldApi.NewProc("CfCreatePlaceholders")
 	procCfExecute            = modCldApi.NewProc("CfExecute")
+	procCfReportProgress     = modCldApi.NewProc("CfReportProviderProgress")
 	procCfGetPlatformInfo    = modCldApi.NewProc("CfGetPlatformInfo")
 	procCfUpdatePlaceholder  = modCldApi.NewProc("CfUpdatePlaceholder")
 	procCfSetPinState        = modCldApi.NewProc("CfSetPinState")
@@ -138,6 +139,7 @@ func UnregisterSyncRoot(path string) error {
 type Connection struct {
 	key               connectionKey
 	FetchData         func(info, params uintptr)
+	CancelFetchData   func(info, params uintptr)
 	FetchPlaceholders func(info, params uintptr)
 	CloseCompletion   func(info, params uintptr)
 	DeleteCompletion  func(info, params uintptr)
@@ -156,9 +158,10 @@ type Connection struct {
 // as "implementation ... is optional," and a Connection built with nil funcs
 // (as every probe before cmd/cfapi-volume-probe's LocalChanges work did)
 // still works, since the wrapper below no-ops when the field is nil. It also
-// requests CF_CONNECT_FLAG_REQUIRE_FULL_FILE_PATH: handleFetchData resolves
-// its request from the device-qualified NormalizedPath the platform returns
-// only under that flag.
+// requests process details and a full path for activity logging and path
+// resolution, and blocks this provider process from recursively triggering an
+// implicit hydration while it inspects its own placeholders. These match the
+// flags used by Nextcloud's shipping CFAPI backend.
 func ConnectSyncRoot(path string, c *Connection) error {
 	pathPtr, err := windows.UTF16PtrFromString(path)
 	if err != nil {
@@ -174,6 +177,12 @@ func ConnectSyncRoot(path string, c *Connection) error {
 	fetchPlaceholdersPtr := syscall.NewCallback(func(info, params uintptr) uintptr {
 		if c.FetchPlaceholders != nil {
 			c.FetchPlaceholders(info, params)
+		}
+		return 0
+	})
+	cancelFetchDataPtr := syscall.NewCallback(func(info, params uintptr) uintptr {
+		if c.CancelFetchData != nil {
+			c.CancelFetchData(info, params)
 		}
 		return 0
 	})
@@ -196,8 +205,9 @@ func ConnectSyncRoot(path string, c *Connection) error {
 		return 0
 	})
 
-	table := [6]callbackRegistration{
+	table := [7]callbackRegistration{
 		{Type: callbackTypeFetchData, Callback: fetchDataPtr},
+		{Type: callbackTypeCancelFetchData, Callback: cancelFetchDataPtr},
 		{Type: callbackTypeFetchPlaceholders, Callback: fetchPlaceholdersPtr},
 		{Type: callbackTypeNotifyFileCloseCompletion, Callback: closeCompletionPtr},
 		{Type: callbackTypeNotifyDeleteCompletion, Callback: deleteCompletionPtr},
@@ -209,8 +219,20 @@ func ConnectSyncRoot(path string, c *Connection) error {
 		uintptr(unsafe.Pointer(pathPtr)),
 		uintptr(unsafe.Pointer(&table[0])),
 		0,
-		uintptr(connectFlagRequireFullFilePath),
+		uintptr(connectFlagRequireProcessInfo|connectFlagRequireFullFilePath|connectFlagBlockSelfImplicitHydration),
 		uintptr(unsafe.Pointer(&c.key)),
+	)
+	if hr != 0 {
+		return hresultError(hr)
+	}
+	return nil
+}
+
+// ReportProgress refreshes Explorer's hydration progress for this transfer.
+func (c *Connection) ReportProgress(info uintptr, total, completed int64) error {
+	view := (*callbackInfoView)(unsafe.Pointer(info)) //nolint:govet
+	hr, _, _ := procCfReportProgress.Call(
+		uintptr(c.key), uintptr(view.TransferKey), uintptr(total), uintptr(completed),
 	)
 	if hr != 0 {
 		return hresultError(hr)
@@ -620,6 +642,34 @@ func NormalizedPath(info uintptr) string {
 		return ""
 	}
 	return windows.UTF16PtrToString(view.NormalizedPath)
+}
+
+// CallbackFileSize is the logical placeholder size supplied with a callback.
+func CallbackFileSize(info uintptr) int64 {
+	return (*callbackInfoView)(unsafe.Pointer(info)).FileSize //nolint:govet
+}
+
+// TransferID identifies all callbacks belonging to one hydration request.
+func TransferID(info uintptr) int64 {
+	return int64((*callbackInfoView)(unsafe.Pointer(info)).TransferKey) //nolint:govet
+}
+
+// CallbackProcess returns the process details Windows attached to a callback.
+// The strings are diagnostic only; paths and transfer keys remain the source
+// of truth for serving the request.
+func CallbackProcess(info uintptr) (id uint32, image, application string) {
+	view := (*callbackInfoView)(unsafe.Pointer(info)) //nolint:govet
+	if view.ProcessInfo == 0 {
+		return 0, "", ""
+	}
+	process := (*callbackProcessInfoView)(unsafe.Pointer(view.ProcessInfo)) //nolint:govet
+	if process.ImagePath != nil {
+		image = windows.UTF16PtrToString(process.ImagePath)
+	}
+	if process.ApplicationID != nil {
+		application = windows.UTF16PtrToString(process.ApplicationID)
+	}
+	return process.ProcessID, image, application
 }
 
 // FetchDataRange decodes the byte range a FETCH_DATA callback is asking for

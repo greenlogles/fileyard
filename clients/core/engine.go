@@ -254,13 +254,17 @@ func (e *Engine) reconcileLocalIfDue(ctx context.Context) error {
 
 	p := &push{engine: e, tree: applier, listings: map[string]map[string]Entry{}}
 	var failed []error
-	for _, c := range changes {
+	for i, c := range changes {
+		e.reportProgress(Progress{Phase: "syncing", ItemsDone: i,
+			Total: len(changes), Current: c.Path})
 		if err := p.apply(ctx, c); err != nil {
 			if IsUnauthorized(err) {
 				return err
 			}
 			failed = append(failed, fmt.Errorf("%s %q: %w", changeName(c.Kind), c.Path, err))
 		}
+		e.reportProgress(Progress{Phase: "syncing", ItemsDone: i + 1,
+			Total: len(changes), Current: c.Path})
 	}
 	return errors.Join(failed...)
 }
@@ -299,6 +303,7 @@ func (e *Engine) drainLocalChanges(ctx context.Context) error {
 
 	p := &push{engine: e, tree: applier, listings: map[string]map[string]Entry{}}
 	var failed []error
+	done := 0
 	for {
 		select {
 		case c, open := <-e.localChanges:
@@ -306,6 +311,10 @@ func (e *Engine) drainLocalChanges(ctx context.Context) error {
 				e.localChanges = nil
 				return errors.Join(failed...)
 			}
+			// Total is unknown -- this is a live channel, not a pre-fetched
+			// batch -- so it is reported zero, the same "indeterminate" shape
+			// walkDir's own progress reports use.
+			e.reportProgress(Progress{Phase: "syncing", ItemsDone: done, Current: c.Path})
 			if err := p.apply(ctx, c); err != nil {
 				if IsUnauthorized(err) {
 					// Not a per-file problem; the rest of the batch would fail
@@ -314,6 +323,8 @@ func (e *Engine) drainLocalChanges(ctx context.Context) error {
 				}
 				failed = append(failed, fmt.Errorf("%s %q: %w", changeName(c.Kind), c.Path, err))
 			}
+			done++
+			e.reportProgress(Progress{Phase: "syncing", ItemsDone: done, Current: c.Path})
 		default:
 			return errors.Join(failed...)
 		}
