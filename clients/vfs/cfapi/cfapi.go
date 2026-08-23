@@ -999,6 +999,23 @@ func (v *Volume) handleFetchData(conn *Connection, info, params uintptr) {
 		return
 	}
 
+	// A zero-length request is real, not a value this handler failed to
+	// resolve: Windows has been observed issuing FETCH_DATA with
+	// RequiredLength 0 (seen from firefox.exe probing a placeholder before
+	// reading it). There is nothing to fetch, and no HTTP Range expression
+	// for zero bytes -- "bytes=N-N-1" is malformed and the server correctly
+	// answers 416 -- so this completes the transfer directly rather than
+	// asking the Fetcher for a range it cannot express.
+	if length == 0 {
+		if err := conn.TransferData(info, nil, offset); err != nil {
+			v.log.Warn("CfExecute TRANSFER_DATA failed for a zero-length request", "request", requestID,
+				"path", rel, "error", err)
+		}
+		v.log.Info("FETCH_DATA completed", "request", requestID, "path", rel, "bytes", 0,
+			"duration", time.Since(started))
+		return
+	}
+
 	fetchCtx, cancel := context.WithCancel(v.mountCtx)
 	v.fetchMu.Lock()
 	v.activeFetches[requestID] = cancel

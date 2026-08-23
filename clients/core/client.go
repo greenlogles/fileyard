@@ -433,7 +433,16 @@ func (c *Client) Hash(ctx context.Context, spaceID, path string) (string, error)
 // The range is what makes a virtual drive feel like a local disk: opening a
 // large video seeks rather than downloading to the end. length < 0 means "to
 // the end". The caller closes the reader.
+//
+// length == 0 is a real, if unusual, request -- Windows Cloud Filter has been
+// observed issuing a FETCH_DATA with RequiredLength 0 (for example, Firefox
+// probing a placeholder before reading it) -- and it has no valid HTTP Range
+// expression: "bytes=N-N-1" is malformed and the server correctly answers 416.
+// It is handled as "zero bytes, no request" instead of being sent at all.
 func (c *Client) Open(ctx context.Context, spaceID, path string, offset, length int64) (io.ReadCloser, error) {
+	if length == 0 {
+		return io.NopCloser(strings.NewReader("")), nil
+	}
 	q := url.Values{"path": {path}}
 	req, err := c.newRequest(ctx, http.MethodGet,
 		"/api/spaces/"+url.PathEscape(spaceID)+"/file?"+q.Encode(), nil)
