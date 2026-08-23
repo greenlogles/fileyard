@@ -962,13 +962,30 @@ func (v *Volume) handleFetchPlaceholders(conn *Connection, info, params uintptr)
 // 60-second hang.
 func (v *Volume) handleFetchData(conn *Connection, info, params uintptr) {
 	offset, length := FetchDataRange(params)
+	requiredLength := length
+	if length == 0 {
+		// Seen from real Windows: firefox.exe and Photos.exe both open a
+		// placeholder with a FETCH_DATA whose RequiredLength is exactly 0,
+		// not the documented CF_EOF (-1). Treating that literally --
+		// transferring a zero-byte range -- fails CfExecute outright with
+		// ERROR_CLOUD_FILE_INVALID_REQUEST: CF_OPERATION_PARAMETERS.TransferData's
+		// own documentation requires Offset and Length to be 4KB aligned
+		// *unless the range ends at the file's logical size*, and Length 0
+		// against a non-empty file satisfies neither. This volume registers
+		// CF_HYDRATION_POLICY_FULL, which already means the whole file is
+		// fetched on first access regardless of what range triggered it, so
+		// folding a zero length into CF_EOF -- fetch everything from offset
+		// to EOF -- is not a guess, it is what this hydration policy already
+		// promises the platform.
+		length = -1
+	}
 	requestID := TransferID(info)
 	logicalSize := CallbackFileSize(info)
 	normalized := NormalizedPath(info)
 	processID, processImage, applicationID := CallbackProcess(info)
 	started := time.Now()
 	v.log.Info("FETCH_DATA started", "request", requestID, "normalizedPath", normalized,
-		"offset", offset, "length", length, "fileSize", logicalSize,
+		"offset", offset, "requiredLength", requiredLength, "length", length, "fileSize", logicalSize,
 		"processId", processID, "processImage", processImage, "applicationId", applicationID)
 
 	rel, err := v.relFromNormalized(normalized)
@@ -996,23 +1013,6 @@ func (v *Volume) handleFetchData(conn *Connection, info, params uintptr) {
 	if v.fetch == nil {
 		v.log.Warn("FETCH_DATA with no fetcher configured", "request", requestID, "path", rel)
 		v.failFetch(conn, info, offset, length, "no fetcher")
-		return
-	}
-
-	// A zero-length request is real, not a value this handler failed to
-	// resolve: Windows has been observed issuing FETCH_DATA with
-	// RequiredLength 0 (seen from firefox.exe probing a placeholder before
-	// reading it). There is nothing to fetch, and no HTTP Range expression
-	// for zero bytes -- "bytes=N-N-1" is malformed and the server correctly
-	// answers 416 -- so this completes the transfer directly rather than
-	// asking the Fetcher for a range it cannot express.
-	if length == 0 {
-		if err := conn.TransferData(info, nil, offset); err != nil {
-			v.log.Warn("CfExecute TRANSFER_DATA failed for a zero-length request", "request", requestID,
-				"path", rel, "error", err)
-		}
-		v.log.Info("FETCH_DATA completed", "request", requestID, "path", rel, "bytes", 0,
-			"duration", time.Since(started))
 		return
 	}
 
