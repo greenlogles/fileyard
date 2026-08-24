@@ -356,21 +356,34 @@ func (v *Volume) upsert(item vfs.Item) error {
 	_, statErr := os.Stat(v.native(rel))
 	alreadyExists := statErr == nil
 
-	// Nothing has actually changed: this is already recorded, still
-	// physically present, and -- for a file -- the etag (size+mtime) matches
-	// what was last recorded, so there is no metadata to refresh. This is
-	// the ordinary case every time walk() re-lists a tree it has already
-	// placeholder-ized (walk() has no "already done" check of its own; it
-	// relies on every CreatePlaceholder being a safe no-op -- see its own
-	// comment in engine.go), and calling CreatePlaceholder again for
-	// something unchanged is a syscall this package's own contract says
-	// should always succeed via CF_PLACEHOLDER_CREATE_FLAG_SUPERSEDE, but
-	// re-superseding a directory that already has children on disk was
-	// observed on real Windows to fail with ERROR_ALREADY_EXISTS
-	// (0x800700B7) instead. Skipping the syscall entirely when there is
-	// nothing to refresh sidesteps that regardless of which side the bug is
-	// actually on.
-	if wasTracked && alreadyExists && (item.IsDir || prev.ETag == item.ETag) {
+	// A directory that already exists needs no CreatePlaceholder call at
+	// all, tracked by this process or not: a directory carries no content to
+	// verify, so there is nothing Supersede could usefully refresh, and
+	// re-superseding one that already has children on disk was observed on
+	// real Windows to fail outright with ERROR_ALREADY_EXISTS (0x800700B7)
+	// instead of the metadata-only refresh the platform documents.
+	// Deliberately not gated on wasTracked: walk() has no "already done"
+	// check of its own (see its comment in engine.go), so its very first
+	// run against a state file that does not exist yet sees every directory
+	// on disk as "untracked" even when it is real, already-synced content
+	// from an earlier run -- exactly the case this must also cover.
+	if item.IsDir && alreadyExists {
+		v.mu.Lock()
+		v.items[rel] = item
+		saveErr := v.saveStateLocked()
+		v.mu.Unlock()
+		if saveErr != nil {
+			v.log.Warn("could not save the sync state", "path", v.state, "error", saveErr)
+		}
+		return nil
+	}
+
+	// The file equivalent, but gated on wasTracked: adopting an untracked
+	// file just because its path already exists would skip ever comparing
+	// its actual bytes, unlike push.go's identical-content check on the
+	// upload side. A file this process already tracked with a matching etag
+	// (size+mtime) has nothing to refresh either.
+	if wasTracked && alreadyExists && prev.ETag == item.ETag {
 		v.mu.Lock()
 		v.items[rel] = item
 		saveErr := v.saveStateLocked()
