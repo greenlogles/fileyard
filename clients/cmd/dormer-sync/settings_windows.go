@@ -56,12 +56,14 @@ type nativeSettings struct {
 	spaces, mode                                                       *walk.ComboBox
 	localPath, prefix                                                  *walk.LineEdit
 	debug                                                              *walk.CheckBox
+	autoscroll                                                         *walk.CheckBox
+	autostart                                                          *walk.CheckBox
 	logs                                                               *walk.TextEdit
 	progress                                                           *walk.ProgressBar
 	progressLabel                                                      *walk.Label
 	spaceViews                                                         []ui.SpaceView
 	mountViews                                                         []ui.MountView
-	settingDebug, pollingStatus                                        bool
+	settingDebug, settingAutostart, pollingStatus                      bool
 }
 
 func newNativeSettings(c *ui.LocalClient) *nativeSettings { return &nativeSettings{client: c} }
@@ -120,6 +122,7 @@ func (n *nativeSettings) accountPage() []Widget {
 			Label{AssignTo: &n.account}, Label{AssignTo: &n.server},
 			PushButton{Text: "Sign out", OnClicked: n.signOut},
 			Label{Text: "Signing out stops syncing. Local files remain on this computer."},
+			CheckBox{AssignTo: &n.autostart, Text: "Start Dormer Sync when I sign in to Windows", OnCheckedChanged: n.setAutostart},
 		}},
 	}
 }
@@ -129,7 +132,7 @@ func (n *nativeSettings) foldersPage() []Widget {
 		Label{Text: "Synced folders"}, ListBox{AssignTo: &n.mounts, OnCurrentIndexChanged: n.updateProgress},
 		Label{AssignTo: &n.progressLabel, Text: "Choose a folder to see its progress."},
 		ProgressBar{AssignTo: &n.progress, MinValue: 0, MaxValue: 1},
-		Composite{Layout: HBox{}, Children: []Widget{PushButton{Text: "Remove selected", OnClicked: n.removeMount}, PushButton{Text: "Free up space", OnClicked: n.freeUpSpace}, PushButton{Text: "Refresh", OnClicked: n.refresh}}},
+		Composite{Layout: HBox{}, Children: []Widget{PushButton{Text: "Remove selected", OnClicked: n.removeMount}, PushButton{Text: "Free up space", OnClicked: n.freeUpSpace}, PushButton{Text: "Sync now", OnClicked: n.syncNow}, PushButton{Text: "Refresh", OnClicked: n.refresh}}},
 		Label{Text: "Add a folder"},
 		Composite{Layout: Grid{Columns: 2}, Children: []Widget{
 			Label{Text: "Space:"}, ComboBox{AssignTo: &n.spaces},
@@ -143,7 +146,10 @@ func (n *nativeSettings) foldersPage() []Widget {
 func (n *nativeSettings) activityPage() []Widget {
 	return []Widget{
 		CheckBox{AssignTo: &n.debug, Text: "Verbose console logging (activity log is always detailed)", OnCheckedChanged: n.setDebugLogging},
-		PushButton{Text: "Refresh activity", OnClicked: n.refreshLogs},
+		Composite{Layout: HBox{}, Children: []Widget{
+			PushButton{Text: "Refresh activity", OnClicked: n.refreshLogs},
+			CheckBox{AssignTo: &n.autoscroll, Text: "Auto-scroll", Checked: true},
+		}},
 		TextEdit{AssignTo: &n.logs, ReadOnly: true, VScroll: true}, Label{AssignTo: &n.logPath},
 	}
 }
@@ -168,9 +174,13 @@ func (n *nativeSettings) refresh() {
 		if st.SignedIn {
 			spaces, spaceErr = n.client.Spaces(ctx)
 		}
+		autostart, autostartErr := n.client.Autostart(ctx)
 		logs, logErr := n.client.Logs(ctx, 200)
 		n.mw.Synchronize(func() {
 			n.applyStatus(st, spaces)
+			if autostartErr == nil {
+				n.applyAutostart(autostart)
+			}
 			if logErr == nil {
 				n.applyLogs(logs)
 			}
@@ -302,6 +312,11 @@ func (n *nativeSettings) updateProgress() {
 func (n *nativeSettings) applyLogs(v ui.LogView) {
 	n.logs.SetText(strings.Join(v.Lines, "\r\n"))
 	n.logPath.SetText("Full log: " + v.Path)
+	if n.autoscroll.Checked() {
+		end := n.logs.TextLength()
+		n.logs.SetTextSelection(end, end)
+		n.logs.ScrollToCaret()
+	}
 }
 func (n *nativeSettings) refreshLogs() {
 	n.withClient(func(ctx context.Context) error {
@@ -515,6 +530,39 @@ func (n *nativeSettings) freeUpSpace() {
 		return
 	}
 	n.withClient(func(ctx context.Context) error { return n.client.FreeUpSpace(ctx, m.ID) }, n.showError)
+}
+func (n *nativeSettings) syncNow() {
+	n.withClient(func(ctx context.Context) error { return n.client.SyncNow(ctx) }, n.showError)
+}
+
+// applyAutostart reflects the daemon's actual state into the checkbox,
+// hiding it entirely on a platform that cannot do this (Autostart returns
+// Supported: false rather than an error there -- see (*daemon).Autostart).
+func (n *nativeSettings) applyAutostart(v ui.AutostartView) {
+	n.autostart.SetVisible(v.Supported)
+	if !v.Supported {
+		return
+	}
+	n.settingAutostart = true
+	n.autostart.SetChecked(v.Enabled)
+	n.settingAutostart = false
+}
+
+func (n *nativeSettings) setAutostart() {
+	if n.settingAutostart {
+		return
+	}
+	enabled := n.autostart.Checked()
+	n.withClient(func(ctx context.Context) error { return n.client.SetAutostart(ctx, enabled) }, func(err error) {
+		if err != nil {
+			// Revert the checkbox to match reality rather than leaving it
+			// showing a state that failed to take.
+			n.settingAutostart = true
+			n.autostart.SetChecked(!enabled)
+			n.settingAutostart = false
+			n.showError(err)
+		}
+	})
 }
 func (n *nativeSettings) setDebugLogging() {
 	if n.settingDebug {

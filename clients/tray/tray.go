@@ -87,6 +87,7 @@ func Run(ctx context.Context, opts Options) {
 
 		systray.AddSeparator()
 		openFolder := systray.AddMenuItem("Open folder", "Open the synced folder")
+		syncNow := systray.AddMenuItem("Sync now", "Check for changes immediately")
 		settings := systray.AddMenuItem("Settings…", "Open Dormer Sync settings")
 		systray.AddSeparator()
 		quit := systray.AddMenuItem("Quit", "Stop syncing and exit")
@@ -94,6 +95,7 @@ func Run(ctx context.Context, opts Options) {
 		go loop(ctx, opts, menu{
 			status:     status,
 			openFolder: openFolder,
+			syncNow:    syncNow,
 			settings:   settings,
 			quit:       quit,
 		})
@@ -111,6 +113,7 @@ func Run(ctx context.Context, opts Options) {
 type menu struct {
 	status     *systray.MenuItem
 	openFolder *systray.MenuItem
+	syncNow    *systray.MenuItem
 	settings   *systray.MenuItem
 	quit       *systray.MenuItem
 }
@@ -133,8 +136,10 @@ func loop(ctx context.Context, opts Options, m menu) {
 			m.status.SetTooltip(err.Error())
 			systray.SetTooltip("Dormer Sync — not running")
 			m.openFolder.Disable()
+			m.syncNow.Disable()
 			return
 		}
+		m.syncNow.Enable()
 
 		title, tooltip := describe(st)
 		m.status.SetTitle(title)
@@ -184,6 +189,21 @@ func loop(ctx context.Context, opts Options, m menu) {
 				opts.Log.Warn("could not open the folder", "path", folder, "error", err)
 			}
 
+		case <-m.syncNow.ClickedCh:
+			reqCtx, cancel := context.WithTimeout(ctx, 4*time.Second)
+			err := opts.Client.SyncNow(reqCtx)
+			cancel()
+			if err != nil {
+				opts.Log.Warn("could not trigger a sync", "error", err)
+				continue
+			}
+			// The daemon applies the kick asynchronously; a status refresh
+			// immediately after would still show the old, pre-kick state.
+			// PollInterval elsewhere is 30s, so instead of guessing when the
+			// cycle has started, the next scheduled refresh (opts.Refresh,
+			// default 3s) picks it up -- soon enough to feel immediate
+			// without adding a second timer here.
+
 		case <-m.settings.ClickedCh:
 			var err error
 			if opts.OpenSettings != nil {
@@ -221,7 +241,7 @@ func describe(st ui.StatusReport) (title, tooltip string) {
 		return "No folders", "Open Settings to add a folder to sync"
 	}
 
-	var syncing, errored, walking int
+	var syncing, errored, walking, pendingFiles int
 	for _, m := range st.Mounts {
 		switch {
 		case m.State == "error":
@@ -231,6 +251,7 @@ func describe(st ui.StatusReport) (title, tooltip string) {
 		case m.State == "syncing" || m.Pending > 0:
 			syncing++
 		}
+		pendingFiles += m.Pending
 	}
 
 	switch {
@@ -240,6 +261,15 @@ func describe(st ui.StatusReport) (title, tooltip string) {
 	case walking > 0:
 		return "Preparing…", "Listing files for the first time"
 	case syncing > 0:
+		// pendingFiles can be zero here (a mount reporting "syncing" whose
+		// engine has not yet emitted a Progress with a Total, e.g. mid-pull
+		// before it knows what it needs to push) -- the folder count is
+		// always known, so it is what carries the sentence when the file
+		// count would otherwise read as "0 files left."
+		if pendingFiles > 0 {
+			return fmt.Sprintf("Syncing %d file%s…", pendingFiles, plural(pendingFiles)),
+				fmt.Sprintf("%d folder%s transferring", syncing, plural(syncing))
+		}
 		return "Syncing…", fmt.Sprintf("%d folder%s transferring", syncing, plural(syncing))
 	default:
 		return "Up to date", fmt.Sprintf("%s — %d folder%s",

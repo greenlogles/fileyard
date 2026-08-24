@@ -33,6 +33,11 @@ type runner struct {
 	// stopped. nil for a runner that never got as far as building one.
 	volume vfs.Volume
 
+	// engine is kept so a manual "Sync now" request can Kick this mount's
+	// loop directly. nil for a runner that never got as far as building one
+	// (the "unavailable"/"error" early returns in startRunner).
+	engine *core.Engine
+
 	mu        sync.Mutex
 	state     string // starting, syncing, idle, error, unavailable
 	detail    string
@@ -243,6 +248,7 @@ func (d *daemon) startRunner(ctx context.Context, m core.Mount, client *core.Cli
 		cancel()
 		return r
 	}
+	r.engine = engine
 	engine.OnCycle = func(err error) {
 		switch {
 		case err == nil:

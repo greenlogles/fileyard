@@ -137,7 +137,9 @@ func (c *LocalClient) VerifyTwoFactor(ctx context.Context, code string) error {
 	return c.call(ctx, http.MethodPost, "/api/signin/2fa", map[string]string{"code": code}, nil)
 }
 
-func (c *LocalClient) SignOut(ctx context.Context) error { return c.call(ctx, http.MethodPost, "/api/signout", nil, nil) }
+func (c *LocalClient) SignOut(ctx context.Context) error {
+	return c.call(ctx, http.MethodPost, "/api/signout", nil, nil)
+}
 
 func (c *LocalClient) Spaces(ctx context.Context) ([]SpaceView, error) {
 	var out []SpaceView
@@ -169,10 +171,24 @@ func (c *LocalClient) FreeUpSpace(ctx context.Context, id string) error {
 	return c.call(ctx, http.MethodPost, "/api/mounts/"+url.PathEscape(id)+"/free-up-space", nil, nil)
 }
 
+func (c *LocalClient) SyncNow(ctx context.Context) error {
+	return c.call(ctx, http.MethodPost, "/api/sync-now", nil, nil)
+}
+
 func (c *LocalClient) Logs(ctx context.Context, lines int) (LogView, error) {
 	var out LogView
 	err := c.call(ctx, http.MethodGet, "/api/logs?lines="+strconv.Itoa(lines), nil, &out)
 	return out, err
+}
+
+func (c *LocalClient) Autostart(ctx context.Context) (AutostartView, error) {
+	var out AutostartView
+	err := c.call(ctx, http.MethodGet, "/api/autostart", nil, &out)
+	return out, err
+}
+
+func (c *LocalClient) SetAutostart(ctx context.Context, enabled bool) error {
+	return c.call(ctx, http.MethodPut, "/api/autostart", map[string]bool{"enabled": enabled}, nil)
 }
 
 func (c *LocalClient) SetDebugLogging(ctx context.Context, enabled bool) error {

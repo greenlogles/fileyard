@@ -110,6 +110,17 @@ type State interface {
 	// error, for a mount whose backend has no such capability -- see the
 	// implementation's own comment on why.
 	FreeUpSpace(ctx context.Context, id string) error
+	// SyncNow interrupts every running mount's poll wait so it starts syncing
+	// immediately rather than at its next scheduled tick. A mount with
+	// nothing to kick (not yet started, or stopped) is skipped, not an
+	// error.
+	SyncNow(ctx context.Context) error
+	// Autostart reports whether this platform can launch the client at login
+	// and, if so, whether that is currently configured.
+	Autostart(ctx context.Context) (AutostartView, error)
+	// SetAutostart enables or disables launching at login. Returns an error
+	// on a platform Autostart reports as unsupported.
+	SetAutostart(ctx context.Context, enabled bool) error
 	// Logs returns the tail of the client's log, oldest line first. The Windows
 	// build has no console, so this page is the only place a user can see why
 	// something is not working -- and the only thing they can paste into a bug
@@ -169,6 +180,13 @@ type MountView struct {
 	PartialHydration bool   `json:"partialHydration"`
 	Dehydration      bool   `json:"dehydration"`
 	Pinning          bool   `json:"pinning"`
+}
+
+// AutostartView is whether this platform supports launching at login, and
+// whether it is currently turned on.
+type AutostartView struct {
+	Supported bool `json:"supported"`
+	Enabled   bool `json:"enabled"`
 }
 
 // SpaceView is one space the account can see.
@@ -294,6 +312,9 @@ func (s *Server) handler() http.Handler {
 	mux.HandleFunc("POST /api/mounts", s.guard(s.handleAddMount))
 	mux.HandleFunc("DELETE /api/mounts/{id}", s.guard(s.handleRemoveMount))
 	mux.HandleFunc("POST /api/mounts/{id}/free-up-space", s.guard(s.handleFreeUpSpace))
+	mux.HandleFunc("POST /api/sync-now", s.guard(s.handleSyncNow))
+	mux.HandleFunc("GET /api/autostart", s.guard(s.handleGetAutostart))
+	mux.HandleFunc("PUT /api/autostart", s.guard(s.handleSetAutostart))
 	mux.HandleFunc("GET /api/logs", s.guard(s.handleLogs))
 	mux.HandleFunc("PUT /api/debug-logging", s.guard(s.handleDebugLogging))
 
@@ -532,6 +553,38 @@ func (s *Server) handleRemoveMount(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleFreeUpSpace(w http.ResponseWriter, r *http.Request) {
 	if err := s.state.FreeUpSpace(r.Context(), r.PathValue("id")); err != nil {
 		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
+}
+
+func (s *Server) handleSyncNow(w http.ResponseWriter, r *http.Request) {
+	if err := s.state.SyncNow(r.Context()); err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
+}
+
+func (s *Server) handleGetAutostart(w http.ResponseWriter, r *http.Request) {
+	v, err := s.state.Autostart(r.Context())
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, v)
+}
+
+func (s *Server) handleSetAutostart(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Enabled bool `json:"enabled"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeErr(w, http.StatusBadRequest, "invalid request")
+		return
+	}
+	if err := s.state.SetAutostart(r.Context(), req.Enabled); err != nil {
+		writeErr(w, http.StatusInternalServerError, err.Error())
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})

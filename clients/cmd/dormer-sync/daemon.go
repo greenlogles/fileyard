@@ -721,6 +721,44 @@ func (d *daemon) FreeUpSpace(ctx context.Context, id string) error {
 	return reclaimer.FreeUpSpace(ctx)
 }
 
+// SyncNow kicks every running mount's engine so it starts its next cycle
+// immediately instead of waiting out PollInterval. A mount with no engine
+// yet (still "starting", or stopped on "unavailable"/"error") is silently
+// skipped -- there is nothing to kick, and that is not itself an error for
+// the other mounts that are running.
+func (d *daemon) SyncNow(ctx context.Context) error {
+	d.runMu.Lock()
+	engines := make([]*core.Engine, 0, len(d.runners))
+	for _, r := range d.runners {
+		if r.engine != nil {
+			engines = append(engines, r.engine)
+		}
+	}
+	d.runMu.Unlock()
+	for _, e := range engines {
+		e.Kick()
+	}
+	return nil
+}
+
+// Autostart and SetAutostart delegate to the per-platform implementation
+// (autostart_windows.go / autostart_other.go) -- same GOOS-split pattern as
+// newVirtualVolume, since only Windows has one built so far.
+func (d *daemon) Autostart(ctx context.Context) (ui.AutostartView, error) {
+	if !autostartSupported() {
+		return ui.AutostartView{}, nil
+	}
+	enabled, err := autostartEnabled()
+	if err != nil {
+		return ui.AutostartView{}, err
+	}
+	return ui.AutostartView{Supported: true, Enabled: enabled}, nil
+}
+
+func (d *daemon) SetAutostart(ctx context.Context, enabled bool) error {
+	return setAutostart(enabled)
+}
+
 // Save persists a mount's advancing cursor. Implements core.Store.
 func (d *daemon) Save(ctx context.Context, m core.Mount) error {
 	d.mu.Lock()

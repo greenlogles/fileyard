@@ -88,6 +88,14 @@ type Engine struct {
 	// twice; UIs render that as indeterminate while still showing ItemsDone.
 	// Like OnCycle, it must not block.
 	OnProgress func(Progress)
+
+	// kick lets Kick interrupt Run's PollInterval wait so a manually
+	// requested sync starts immediately instead of at the next tick.
+	// Buffered 1: a Kick that lands while a cycle is already running (and so
+	// nobody is receiving yet) must not block the caller, and a second Kick
+	// before the first is consumed collapses to the same one wake-up, which
+	// is correct -- there is only ever "a sync was requested," never a count.
+	kick chan struct{}
 }
 
 // Progress is one snapshot of work within a sync cycle.
@@ -119,6 +127,7 @@ func NewEngine(c *Client, m Mount, v vfs.Volume, store Store, log *slog.Logger) 
 		log:          log,
 		mount:        m,
 		PollInterval: 30 * time.Second,
+		kick:         make(chan struct{}, 1),
 	}, nil
 }
 
@@ -153,7 +162,20 @@ func (e *Engine) Run(ctx context.Context) error {
 		case <-ctx.Done():
 			return ctx.Err()
 		case <-time.After(e.PollInterval):
+		case <-e.kick:
 		}
+	}
+}
+
+// Kick interrupts the PollInterval wait so a manually requested sync (a
+// "Sync now" button) runs immediately instead of waiting for the next tick.
+// A no-op while a cycle is already in flight -- syncOnce is already about to
+// pick up whatever a kick would have asked for -- and safe to call from any
+// goroutine.
+func (e *Engine) Kick() {
+	select {
+	case e.kick <- struct{}{}:
+	default:
 	}
 }
 
