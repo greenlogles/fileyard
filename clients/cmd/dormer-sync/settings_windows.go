@@ -57,13 +57,12 @@ type nativeSettings struct {
 	localPath, prefix                                                  *walk.LineEdit
 	debug                                                              *walk.CheckBox
 	autoscroll                                                         *walk.CheckBox
-	autostart                                                          *walk.CheckBox
 	logs                                                               *walk.TextEdit
 	progress                                                           *walk.ProgressBar
 	progressLabel                                                      *walk.Label
 	spaceViews                                                         []ui.SpaceView
 	mountViews                                                         []ui.MountView
-	settingDebug, settingAutostart, pollingStatus                      bool
+	settingDebug, pollingStatus                                        bool
 }
 
 func newNativeSettings(c *ui.LocalClient) *nativeSettings { return &nativeSettings{client: c} }
@@ -122,7 +121,6 @@ func (n *nativeSettings) accountPage() []Widget {
 			Label{AssignTo: &n.account}, Label{AssignTo: &n.server},
 			PushButton{Text: "Sign out", OnClicked: n.signOut},
 			Label{Text: "Signing out stops syncing. Local files remain on this computer."},
-			CheckBox{AssignTo: &n.autostart, Text: "Start Dormer Sync when I sign in to Windows", OnCheckedChanged: n.setAutostart},
 		}},
 	}
 }
@@ -174,13 +172,9 @@ func (n *nativeSettings) refresh() {
 		if st.SignedIn {
 			spaces, spaceErr = n.client.Spaces(ctx)
 		}
-		autostart, autostartErr := n.client.Autostart(ctx)
 		logs, logErr := n.client.Logs(ctx, 200)
 		n.mw.Synchronize(func() {
 			n.applyStatus(st, spaces)
-			if autostartErr == nil {
-				n.applyAutostart(autostart)
-			}
 			if logErr == nil {
 				n.applyLogs(logs)
 			}
@@ -533,36 +527,6 @@ func (n *nativeSettings) freeUpSpace() {
 }
 func (n *nativeSettings) syncNow() {
 	n.withClient(func(ctx context.Context) error { return n.client.SyncNow(ctx) }, n.showError)
-}
-
-// applyAutostart reflects the daemon's actual state into the checkbox,
-// hiding it entirely on a platform that cannot do this (Autostart returns
-// Supported: false rather than an error there -- see (*daemon).Autostart).
-func (n *nativeSettings) applyAutostart(v ui.AutostartView) {
-	n.autostart.SetVisible(v.Supported)
-	if !v.Supported {
-		return
-	}
-	n.settingAutostart = true
-	n.autostart.SetChecked(v.Enabled)
-	n.settingAutostart = false
-}
-
-func (n *nativeSettings) setAutostart() {
-	if n.settingAutostart {
-		return
-	}
-	enabled := n.autostart.Checked()
-	n.withClient(func(ctx context.Context) error { return n.client.SetAutostart(ctx, enabled) }, func(err error) {
-		if err != nil {
-			// Revert the checkbox to match reality rather than leaving it
-			// showing a state that failed to take.
-			n.settingAutostart = true
-			n.autostart.SetChecked(!enabled)
-			n.settingAutostart = false
-			n.showError(err)
-		}
-	})
 }
 func (n *nativeSettings) setDebugLogging() {
 	if n.settingDebug {

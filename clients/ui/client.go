@@ -181,16 +181,6 @@ func (c *LocalClient) Logs(ctx context.Context, lines int) (LogView, error) {
 	return out, err
 }
 
-func (c *LocalClient) Autostart(ctx context.Context) (AutostartView, error) {
-	var out AutostartView
-	err := c.call(ctx, http.MethodGet, "/api/autostart", nil, &out)
-	return out, err
-}
-
-func (c *LocalClient) SetAutostart(ctx context.Context, enabled bool) error {
-	return c.call(ctx, http.MethodPut, "/api/autostart", map[string]bool{"enabled": enabled}, nil)
-}
-
 func (c *LocalClient) SetDebugLogging(ctx context.Context, enabled bool) error {
 	return c.call(ctx, http.MethodPut, "/api/debug-logging", map[string]bool{"enabled": enabled}, nil)
 }

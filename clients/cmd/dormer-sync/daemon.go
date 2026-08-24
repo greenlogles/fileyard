@@ -741,24 +741,6 @@ func (d *daemon) SyncNow(ctx context.Context) error {
 	return nil
 }
 
-// Autostart and SetAutostart delegate to the per-platform implementation
-// (autostart_windows.go / autostart_other.go) -- same GOOS-split pattern as
-// newVirtualVolume, since only Windows has one built so far.
-func (d *daemon) Autostart(ctx context.Context) (ui.AutostartView, error) {
-	if !autostartSupported() {
-		return ui.AutostartView{}, nil
-	}
-	enabled, err := autostartEnabled()
-	if err != nil {
-		return ui.AutostartView{}, err
-	}
-	return ui.AutostartView{Supported: true, Enabled: enabled}, nil
-}
-
-func (d *daemon) SetAutostart(ctx context.Context, enabled bool) error {
-	return setAutostart(enabled)
-}
-
 // Save persists a mount's advancing cursor. Implements core.Store.
 func (d *daemon) Save(ctx context.Context, m core.Mount) error {
 	d.mu.Lock()

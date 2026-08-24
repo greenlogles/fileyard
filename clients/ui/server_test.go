@@ -27,8 +27,6 @@ type fakeState struct {
 	folders  []FolderView
 	pickPath string
 	pickErr  error
-
-	autostartEnabled bool
 }
 
 func (f *fakeState) Status(context.Context) (StatusReport, error) {
@@ -82,14 +80,6 @@ func (f *fakeState) FreeUpSpace(_ context.Context, id string) error {
 }
 func (f *fakeState) SyncNow(context.Context) error {
 	f.lastCall = "sync-now"
-	return nil
-}
-func (f *fakeState) Autostart(context.Context) (AutostartView, error) {
-	return AutostartView{Supported: true, Enabled: f.autostartEnabled}, nil
-}
-func (f *fakeState) SetAutostart(_ context.Context, enabled bool) error {
-	f.lastCall = "autostart:" + strconv.FormatBool(enabled)
-	f.autostartEnabled = enabled
 	return nil
 }
 func (f *fakeState) Logs(_ context.Context, lines int) (LogView, error) {
