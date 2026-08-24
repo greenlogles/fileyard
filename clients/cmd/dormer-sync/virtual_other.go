@@ -16,7 +16,7 @@ import (
 // (clients/vfs/fusefs) is implemented yet -- see their own doc.go. Wrapping
 // vfs.ErrUnsupported, rather than a plain error, is what lets startRunner
 // tell "this platform cannot do this yet" apart from "something went wrong."
-func newVirtualVolume(m core.Mount, fetch vfs.Fetcher, log *slog.Logger) (vfs.Volume, error) {
+func newVirtualVolume(m core.Mount, statePath string, fetch vfs.Fetcher, log *slog.Logger) (vfs.Volume, error) {
 	return nil, fmt.Errorf("the virtual drive is built only for Windows so far: %w", vfs.ErrUnsupported)
 }
 

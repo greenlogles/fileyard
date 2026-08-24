@@ -222,7 +222,7 @@ func (d *daemon) startRunner(ctx context.Context, m core.Mount, client *core.Cli
 	case core.ModeSync:
 		volume, err = diskfs.New(m.LocalPath, d.statePath(m.ID), core.NewFetcher(client, m), d.log)
 	case core.ModeVirtual:
-		volume, err = newVirtualVolume(m, core.NewFetcher(client, m), d.log)
+		volume, err = newVirtualVolume(m, d.statePath(m.ID), core.NewFetcher(client, m), d.log)
 	default:
 		err = fmt.Errorf("unknown mount mode %q", m.Mode)
 	}

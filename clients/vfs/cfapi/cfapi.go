@@ -10,6 +10,7 @@ package cfapi
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -75,6 +76,11 @@ type Volume struct {
 	// calls trigger -- see selfOps' own doc comment in path.go.
 	selfOps *selfOps
 
+	// state is where v.items is persisted between process restarts -- see
+	// loadState/saveStateLocked. Empty disables persistence (cmd/cfapi-volume-probe
+	// and other throwaway probes have no mount to key a state file off of).
+	state string
+
 	mu    sync.Mutex
 	items map[string]vfs.Item // mount-relative slash path -> last known item
 
@@ -84,8 +90,10 @@ type Volume struct {
 
 // New builds a volume rooted at dir. version is the sync provider version
 // string CfRegisterSyncRoot records for telemetry; it has no behavioral
-// effect.
-func New(dir, version string, fetch vfs.Fetcher, log *slog.Logger) (*Volume, error) {
+// effect. statePath is where v.items is persisted across restarts (see
+// loadState) -- pass "" to disable persistence, for a throwaway caller with
+// no mount to key a state file off of (cmd/cfapi-volume-probe and friends).
+func New(dir, statePath, version string, fetch vfs.Fetcher, log *slog.Logger) (*Volume, error) {
 	if dir == "" {
 		return nil, errors.New("cfapi: no root directory")
 	}
@@ -100,6 +108,7 @@ func New(dir, version string, fetch vfs.Fetcher, log *slog.Logger) (*Volume, err
 		root:          root,
 		rootVol:       filepath.ToSlash(strings.TrimPrefix(root, filepath.VolumeName(root))),
 		version:       version,
+		state:         statePath,
 		fetch:         fetch,
 		log:           log,
 		items:         map[string]vfs.Item{},
@@ -127,6 +136,19 @@ func (v *Volume) Start(ctx context.Context) error {
 	v.log.Info("starting CFAPI volume", "root", v.root, "providerVersion", v.version)
 	if err := os.MkdirAll(v.root, 0o700); err != nil {
 		return fmt.Errorf("create %s: %w", v.root, err)
+	}
+	// Without this, v.items starts empty on every process restart even
+	// though the placeholders it describes are still sitting on disk from
+	// the last run (disk is the source of truth; nothing here deletes them
+	// on Stop). The first Reconcile pass after Start then finds the entire
+	// already-synced tree "untracked" and reports it as newly created --
+	// push.go's identical-content check keeps that from re-uploading
+	// anything, but every file gets hydrated and hashed for nothing, and
+	// anything that has genuinely diverged forks instead of behaving like
+	// the ordinary edit it is.
+	if err := v.loadState(); err != nil {
+		v.log.Warn("could not load the sync state; starting from the tree on disk",
+			"path", v.state, "error", err)
 	}
 	v.mountCtx, v.cancelMount = context.WithCancel(context.Background())
 	rootNormalized, err := NormalizedPathForRoot(v.root)
@@ -211,6 +233,15 @@ func (v *Volume) Stop(ctx context.Context) error {
 	if v.cancelMount != nil {
 		v.cancelMount()
 	}
+	// Belt and braces: every v.items mutation already saves (see
+	// saveStateLocked's callers), so this is only insurance against a save
+	// that failed earlier and never got retried.
+	v.mu.Lock()
+	saveErr := v.saveStateLocked()
+	v.mu.Unlock()
+	if saveErr != nil {
+		v.log.Warn("could not save the sync state", "path", v.state, "error", saveErr)
+	}
 	if v.conn == nil {
 		return nil
 	}
@@ -220,6 +251,59 @@ func (v *Volume) Stop(ctx context.Context) error {
 	v.conn = nil
 	v.log.Info("disconnected CFAPI sync root", "root", v.root)
 	return nil
+}
+
+// loadState reads a previous run's v.items from disk, so a restart does not
+// mistake the whole already-synced tree on disk for brand new local files
+// (see Start's own comment on why that matters). Mirrors diskfs's
+// loadState/saveStateLocked -- same failure handling: a missing or corrupt
+// file is not fatal, since the identical-content check in push.go still
+// keeps a completely empty v.items from re-uploading anything, just wastes
+// the work loadState exists to avoid.
+func (v *Volume) loadState() error {
+	if v.state == "" {
+		return nil
+	}
+	payload, err := os.ReadFile(v.state)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("read sync state: %w", err)
+	}
+	var items map[string]vfs.Item
+	if err := json.Unmarshal(payload, &items); err != nil {
+		return fmt.Errorf("parse sync state: %w", err)
+	}
+	v.mu.Lock()
+	if items != nil {
+		v.items = items
+	}
+	v.mu.Unlock()
+	return nil
+}
+
+// saveStateLocked writes v.items atomically. Called with v.mu held, from
+// every place that mutates v.items, on the same reasoning as diskfs's own
+// saveStateLocked: this file is the only thing standing between a restart
+// and every already-synced placeholder looking newly created, so it is
+// written on every change rather than periodically.
+func (v *Volume) saveStateLocked() error {
+	if v.state == "" {
+		return nil
+	}
+	payload, err := json.Marshal(v.items)
+	if err != nil {
+		return err
+	}
+	if err := os.MkdirAll(filepath.Dir(v.state), 0o700); err != nil {
+		return err
+	}
+	tmp := v.state + ".tmp"
+	if err := os.WriteFile(tmp, payload, 0o600); err != nil {
+		return err
+	}
+	return os.Rename(tmp, v.state)
 }
 
 var _ vfs.Uninstaller = (*Volume)(nil)
@@ -292,6 +376,9 @@ func (v *Volume) upsert(item vfs.Item) error {
 		} else {
 			v.mu.Lock()
 			v.items[rel] = item
+			if err := v.saveStateLocked(); err != nil {
+				v.log.Warn("could not save the sync state", "path", v.state, "error", err)
+			}
 			v.mu.Unlock()
 			return nil
 		}
@@ -341,6 +428,9 @@ func (v *Volume) refreshPlaceholder(rel string, item vfs.Item) error {
 
 	v.mu.Lock()
 	v.items[rel] = item
+	if err := v.saveStateLocked(); err != nil {
+		v.log.Warn("could not save the sync state", "path", v.state, "error", err)
+	}
 	v.mu.Unlock()
 	return nil
 }
@@ -447,6 +537,9 @@ func (v *Volume) RenamePlaceholder(ctx context.Context, id, from, to string) err
 		}
 		v.items[moved] = it
 	}
+	if err := v.saveStateLocked(); err != nil {
+		v.log.Warn("could not save the sync state", "path", v.state, "error", err)
+	}
 	return nil
 }
 
@@ -483,6 +576,9 @@ func (v *Volume) RemovePlaceholder(ctx context.Context, p string) error {
 		if _, under := descend(tracked, rel, rel); under {
 			delete(v.items, tracked)
 		}
+	}
+	if err := v.saveStateLocked(); err != nil {
+		v.log.Warn("could not save the sync state", "path", v.state, "error", err)
 	}
 	return nil
 }
@@ -652,8 +748,7 @@ func (v *Volume) MarkSynced(ctx context.Context, item vfs.Item) error {
 
 // Forget drops a path from what this backend is tracking, without touching
 // disk -- the file is already gone by the time the engine calls this, having
-// carried its deletion to the server. There is no separate on-disk
-// bookkeeping to clear the way diskfs's state file has.
+// carried its deletion to the server.
 func (v *Volume) Forget(ctx context.Context, p string) error {
 	rel, err := v.clean(p)
 	if err != nil {
@@ -661,6 +756,9 @@ func (v *Volume) Forget(ctx context.Context, p string) error {
 	}
 	v.mu.Lock()
 	delete(v.items, rel)
+	if err := v.saveStateLocked(); err != nil {
+		v.log.Warn("could not save the sync state", "path", v.state, "error", err)
+	}
 	v.mu.Unlock()
 	return nil
 }
@@ -689,6 +787,9 @@ func (v *Volume) Overwrite(ctx context.Context, item vfs.Item) error {
 	if err := v.updateAndDehydrate(rel, item); err == nil {
 		v.mu.Lock()
 		v.items[rel] = item
+		if err := v.saveStateLocked(); err != nil {
+			v.log.Warn("could not save the sync state", "path", v.state, "error", err)
+		}
 		v.mu.Unlock()
 		return nil
 	}
@@ -885,6 +986,9 @@ func (v *Volume) handleDeleteCompletion(info, params uintptr) {
 	v.mu.Lock()
 	prev := v.items[rel]
 	delete(v.items, rel)
+	if err := v.saveStateLocked(); err != nil {
+		v.log.Warn("could not save the sync state", "path", v.state, "error", err)
+	}
 	v.mu.Unlock()
 	v.log.Info("local delete detected", "path", rel)
 	v.emit(vfs.LocalChange{Kind: vfs.LocalDelete, Path: rel, ID: prev.ID})
@@ -925,6 +1029,9 @@ func (v *Volume) handleRenameCompletion(info, params uintptr) {
 		}
 		delete(v.items, p)
 		v.items[moved] = it
+	}
+	if err := v.saveStateLocked(); err != nil {
+		v.log.Warn("could not save the sync state", "path", v.state, "error", err)
 	}
 	v.mu.Unlock()
 

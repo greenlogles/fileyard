@@ -17,8 +17,8 @@ const clientVersion = "0.1.0"
 
 // newVirtualVolume builds the Windows Cloud Filter API backend for a
 // ModeVirtual mount. See virtual_other.go for every other platform.
-func newVirtualVolume(m core.Mount, fetch vfs.Fetcher, log *slog.Logger) (vfs.Volume, error) {
-	return cfapi.New(m.LocalPath, clientVersion, fetch, log)
+func newVirtualVolume(m core.Mount, statePath string, fetch vfs.Fetcher, log *slog.Logger) (vfs.Volume, error) {
+	return cfapi.New(m.LocalPath, statePath, clientVersion, fetch, log)
 }
 
 // releaseDetachedVirtualMount cleans up a persisted Cloud Filter root for a

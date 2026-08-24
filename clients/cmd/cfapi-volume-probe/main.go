@@ -121,7 +121,7 @@ func run() error {
 		}
 	}
 
-	vol, err := cfapi.New(dir, "0.0.0-probe", fetcher, log)
+	vol, err := cfapi.New(dir, "", "0.0.0-probe", fetcher, log)
 	if err != nil {
 		return fmt.Errorf("cfapi.New: %w", err)
 	}
