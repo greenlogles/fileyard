@@ -962,14 +962,41 @@ func (v *Volume) handleCloseCompletion(info, params uintptr) {
 	}
 
 	fi, err := os.Stat(v.native(rel))
-	if err != nil || fi.IsDir() {
-		// Gone already (a subsequent delete accounts for it), or a
-		// directory -- this callback "doesn't apply to directories" per its
-		// own documentation, so a directory match here would be surprising,
-		// not routine.
-		if err != nil {
-			v.log.Debug("NOTIFY_FILE_CLOSE_COMPLETION for a path that is already gone", "path", rel, "error", err)
+	if err != nil {
+		// Gone already. Ordinarily a subsequent NOTIFY_DELETE_COMPLETION
+		// accounts for this and nothing needs doing here -- but a rename
+		// whose NOTIFY_RENAME_COMPLETION could not resolve its source path
+		// (observed on real Windows: the platform supplied an empty
+		// SourcePath -- see handleRenameCompletion) falls back to reporting
+		// only the new path, as a plain create. Nothing else would ever
+		// report the old path's disappearance in that case, silently
+		// orphaning it on the server as a duplicate instead of a rename. If
+		// this path was tracked, reporting it as a delete here is what
+		// closes that gap; if a genuine NOTIFY_DELETE_COMPLETION also fires
+		// for the same path, push.go's remove() already treats deleting an
+		// already-gone server path as a no-op (IsNotFound), so emitting
+		// this twice is harmless.
+		v.mu.Lock()
+		prev, tracked := v.items[rel]
+		if tracked {
+			delete(v.items, rel)
 		}
+		saveErr := v.saveStateLocked()
+		v.mu.Unlock()
+		if saveErr != nil {
+			v.log.Warn("could not save the sync state", "path", v.state, "error", saveErr)
+		}
+		v.log.Debug("NOTIFY_FILE_CLOSE_COMPLETION for a path that is already gone",
+			"path", rel, "tracked", tracked, "error", err)
+		if tracked {
+			v.emit(vfs.LocalChange{Kind: vfs.LocalDelete, Path: rel, ID: prev.ID})
+		}
+		return
+	}
+	if fi.IsDir() {
+		// This callback "doesn't apply to directories" per its own
+		// documentation, so a directory match here would be surprising, not
+		// routine.
 		return
 	}
 
@@ -1038,8 +1065,16 @@ func (v *Volume) handleDeleteCompletion(info, params uintptr) {
 // with both Path and OldPath, the same shape a scanning backend's rename
 // detection produces.
 //
-// Unverified: this callback has never fired on real Windows through this
-// package. See doc.go.
+// Confirmed on real Windows: this callback does fire for a plain Explorer
+// rename, but RenameCompletionSourcePath(params) came back empty in that
+// observation rather than the documented source path, which the fallback
+// below cannot resolve into anything -- so this degrades to reporting the
+// new path as a plain create with no OldPath, same as if the notification
+// had never fired at all. handleCloseCompletion's own "path that is
+// already gone" branch is what keeps that from also orphaning the old path
+// on the server: it reports the disappearance as a delete when the old
+// path was tracked, so an unresolvable rename still becomes a correct
+// delete-then-create rather than a duplicate.
 func (v *Volume) handleRenameCompletion(info, params uintptr) {
 	v.log.Debug("NOTIFY_RENAME_COMPLETION", "normalizedPath", NormalizedPath(info),
 		"sourcePath", RenameCompletionSourcePath(params))
