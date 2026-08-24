@@ -3,37 +3,40 @@
 // cfapi-cleanup is a one-off, throwaway tool: Volume.Start registers a sync
 // root but Volume.Stop deliberately never unregisters one (see cfapi.go --
 // unregistering reverts or deletes every placeholder, which Stop's contract
-// forbids). Every run of cmd/cfapi-volume-probe so far registered a fresh
-// temp directory and then deleted that directory without ever calling
-// CfUnregisterSyncRoot on it, because nothing in this codebase does that on
-// its own. This tool unregisters the specific paths logged by those runs,
-// to test whether an accumulation of such orphaned registrations is what
-// is now making CfCreatePlaceholders fail with ERROR_CLOUD_FILE_INVALID_REQUEST
-// even on brand new, unrelated directories.
+// forbids). RemoveMount is the only path in the app itself that releases a
+// registration (see (*daemon).RemoveMount and releaseVirtualMount in
+// cmd/dormer-sync), so any folder that was registered outside that path --
+// a probe run, a test build, a config wiped or swapped out from under a
+// running mount -- leaves its sync root registered with nothing left in any
+// config to ever release it. That folder then behaves like an active mount
+// (Explorer refuses to delete it, or the delete silently fails) even though
+// nothing is managing it any more.
 //
-// Run on the same Windows machine the probes ran on:
+// Run on the same Windows machine, with dormer-sync NOT running (quit the
+// tray icon / stop the process first -- an active CF connection to the path
+// will otherwise interfere):
 //
 //	cd clients
-//	go run ./cmd/cfapi-cleanup
+//	go run ./cmd/cfapi-cleanup <path> [<path> ...]
+//
+// This only unregisters the sync root; it does not delete the folder or its
+// contents. A normal delete (Explorer, rmdir) should work once the
+// registration is gone.
 package main
 
 import (
 	"fmt"
+	"os"
 
 	"github.com/greenlogles/dormer/clients/vfs/cfapi"
 )
 
-// paths this conversation's probe runs logged as their sync root, none of
-// which were ever unregistered because Volume.Stop does not do that.
-var paths = []string{
-	`C:\Users\GREENL~1\AppData\Local\Temp\dormer-cfapi-volume-probe-3525689718`,
-	`C:\Users\GREENL~1\AppData\Local\Temp\dormer-cfapi-volume-probe-2129835043`,
-	`C:\Users\GREENL~1\AppData\Local\Temp\dormer-cfapi-volume-probe-4273089042`,
-	`C:\Users\GREENL~1\AppData\Local\Temp\dormer-cfapi-volume-probe-114921473`,
-	`C:\Users\GREENL~1\AppData\Local\Temp\dormer-cfapi-volume-probe-4273720948`,
-}
-
 func main() {
+	paths := os.Args[1:]
+	if len(paths) == 0 {
+		fmt.Fprintln(os.Stderr, "usage: cfapi-cleanup <path> [<path> ...]")
+		os.Exit(2)
+	}
 	for _, p := range paths {
 		fmt.Println("unregistering", p, "...")
 		if err := cfapi.UnregisterSyncRoot(p); err != nil {
