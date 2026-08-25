@@ -183,6 +183,92 @@ func (s *selfOps) consume(rel string) bool {
 	return ok && time.Since(t) < selfOpWindow
 }
 
+// renameMatchTolerance is how close two modTimes must be to count as the
+// same file for pairLocalRenames. A plain NTFS rename does not touch
+// modtime at all, so this exists only to absorb the same round-trip slop
+// Reconcile's own unchanged-file check tolerates (prev.ModTime comes from
+// the server, info.ModTime from NTFS), not to catch anything looser.
+const renameMatchTolerance = 2 * time.Second
+
+// renameCandidate is one half of a potential local rename that Reconcile's
+// walk saw appear or disappear between two passes, with just enough to match
+// it against its counterpart on the other side.
+type renameCandidate struct {
+	rel     string
+	size    int64
+	modTime time.Time
+}
+
+func (c renameCandidate) matches(o renameCandidate) bool {
+	if c.size != o.size || c.size == 0 {
+		return false
+	}
+	diff := c.modTime.Sub(o.modTime)
+	if diff < 0 {
+		diff = -diff
+	}
+	return diff < renameMatchTolerance
+}
+
+// pairLocalRenames matches paths a walk found gone against paths it found
+// newly present, by size and modtime -- the same restraint internal/index's
+// own pairRenames applies server-side, and for the same reason (see
+// CLAUDE.md: "the guess is deliberately timid"). It exists specifically for
+// Reconcile (cfapi.go), whose plain before/after walk otherwise reports a
+// local rename as a delete of the old path plus a create of the new one.
+// That split is merely wasteful for diskfs's ordinary files, but for a
+// placeholder it can be worse than wasteful: the create half must read the
+// file's bytes to upload it, and a placeholder the user never fully
+// downloaded has no local bytes to read -- its only content lives on the
+// server, under the very path the delete half just removed. Left unpaired,
+// the delete destroys the one copy that exists and the create can never
+// succeed. Pairing them into a single rename instead means push.go routes it
+// through a metadata-only server Move, which needs no local read at all.
+//
+// A match counts only when it is unique on both sides: exactly one deleted
+// candidate fits a given created one, and exactly one created candidate fits
+// that deleted one back. An ambiguous size+mtime is left as a plain
+// delete-and-create rather than guessed at, because guessing wrong here does
+// not cost a re-download the way it would for diskfs -- it silently attaches
+// one file's identity to another's content.
+//
+// GOOS-independent by construction, like the rest of this file, so it has its
+// own test suite that does not need a Windows machine.
+func pairLocalRenames(deleted, created []renameCandidate) map[string]string {
+	renamed := make(map[string]string, len(created)) // created rel -> deleted rel
+	for _, c := range created {
+		var match *renameCandidate
+		for i := range deleted {
+			d := deleted[i]
+			if !c.matches(d) {
+				continue
+			}
+			if match != nil {
+				match = nil // ambiguous on the deleted side
+				break
+			}
+			match = &deleted[i]
+		}
+		if match == nil {
+			continue
+		}
+		unique := true
+		for _, other := range created {
+			if other.rel == c.rel {
+				continue
+			}
+			if other.matches(*match) {
+				unique = false
+				break
+			}
+		}
+		if unique {
+			renamed[c.rel] = match.rel
+		}
+	}
+	return renamed
+}
+
 // descend maps a path under from to the same position under to, and reports
 // false for a path not under from at all -- the separator check is what
 // stops a rename of "Docs" from swallowing "Docs2".

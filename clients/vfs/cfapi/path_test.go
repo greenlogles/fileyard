@@ -3,6 +3,7 @@ package cfapi
 import (
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestCleanRelPathAcceptsAnOrdinaryPath(t *testing.T) {
@@ -210,5 +211,110 @@ func TestFileIdentityIsCappedAtTheDocumentedLimit(t *testing.T) {
 	got := fileIdentity("", long)
 	if len(got) != placeholderMaxFileIdentityLength {
 		t.Errorf("len(fileIdentity(...)) = %d, want %d (CF_PLACEHOLDER_MAX_FILE_IDENTITY_LENGTH)", len(got), placeholderMaxFileIdentityLength)
+	}
+}
+
+func TestPairLocalRenamesMatchesAUniqueSizeAndModtime(t *testing.T) {
+	mtime := time.Now()
+	deleted := []renameCandidate{{rel: "old/photo.jpg", size: 1000, modTime: mtime}}
+	created := []renameCandidate{{rel: "new/photo.jpg", size: 1000, modTime: mtime}}
+
+	got := pairLocalRenames(deleted, created)
+	if got["new/photo.jpg"] != "old/photo.jpg" {
+		t.Errorf("pairLocalRenames = %v, want new/photo.jpg -> old/photo.jpg", got)
+	}
+}
+
+func TestPairLocalRenamesToleratesSmallModtimeSlop(t *testing.T) {
+	mtime := time.Now()
+	deleted := []renameCandidate{{rel: "old.jpg", size: 1000, modTime: mtime}}
+	created := []renameCandidate{{rel: "new.jpg", size: 1000, modTime: mtime.Add(time.Second)}}
+
+	got := pairLocalRenames(deleted, created)
+	if got["new.jpg"] != "old.jpg" {
+		t.Errorf("pairLocalRenames = %v, want a match despite 1s of slop", got)
+	}
+}
+
+func TestPairLocalRenamesRejectsASizeMismatch(t *testing.T) {
+	mtime := time.Now()
+	deleted := []renameCandidate{{rel: "old.jpg", size: 1000, modTime: mtime}}
+	created := []renameCandidate{{rel: "new.jpg", size: 2000, modTime: mtime}}
+
+	if got := pairLocalRenames(deleted, created); len(got) != 0 {
+		t.Errorf("pairLocalRenames = %v, want no match for differing sizes", got)
+	}
+}
+
+func TestPairLocalRenamesRejectsAStaleModtime(t *testing.T) {
+	mtime := time.Now()
+	deleted := []renameCandidate{{rel: "old.jpg", size: 1000, modTime: mtime}}
+	created := []renameCandidate{{rel: "new.jpg", size: 1000, modTime: mtime.Add(time.Hour)}}
+
+	if got := pairLocalRenames(deleted, created); len(got) != 0 {
+		t.Errorf("pairLocalRenames = %v, want no match for a modtime an hour apart", got)
+	}
+}
+
+// Two deleted files sharing a size+mtime make the match ambiguous for a
+// created file that fits both -- the whole point of the timid heuristic is
+// to leave this as a plain delete-and-create rather than attach the new
+// file's identity to whichever old one happened to be found first.
+func TestPairLocalRenamesLeavesAnAmbiguousDeletedSideUnpaired(t *testing.T) {
+	mtime := time.Now()
+	deleted := []renameCandidate{
+		{rel: "old1.jpg", size: 1000, modTime: mtime},
+		{rel: "old2.jpg", size: 1000, modTime: mtime},
+	}
+	created := []renameCandidate{{rel: "new.jpg", size: 1000, modTime: mtime}}
+
+	if got := pairLocalRenames(deleted, created); len(got) != 0 {
+		t.Errorf("pairLocalRenames = %v, want no match: two deleted candidates fit the same created one", got)
+	}
+}
+
+// The mirror case: two created files both fit the same deleted one, so
+// neither may claim it.
+func TestPairLocalRenamesLeavesAnAmbiguousCreatedSideUnpaired(t *testing.T) {
+	mtime := time.Now()
+	deleted := []renameCandidate{{rel: "old.jpg", size: 1000, modTime: mtime}}
+	created := []renameCandidate{
+		{rel: "new1.jpg", size: 1000, modTime: mtime},
+		{rel: "new2.jpg", size: 1000, modTime: mtime},
+	}
+
+	if got := pairLocalRenames(deleted, created); len(got) != 0 {
+		t.Errorf("pairLocalRenames = %v, want no match: one deleted candidate fits two created ones", got)
+	}
+}
+
+// A zero-byte file is excluded even when both sides agree exactly -- an
+// empty placeholder is never dehydrated (there is nothing to fetch), so a
+// plain delete-and-create is always safe for it, and matching by size alone
+// would pair unrelated empty files far too readily.
+func TestPairLocalRenamesNeverMatchesZeroByteFiles(t *testing.T) {
+	mtime := time.Now()
+	deleted := []renameCandidate{{rel: "old.txt", size: 0, modTime: mtime}}
+	created := []renameCandidate{{rel: "new.txt", size: 0, modTime: mtime}}
+
+	if got := pairLocalRenames(deleted, created); len(got) != 0 {
+		t.Errorf("pairLocalRenames = %v, want zero-byte files left unpaired", got)
+	}
+}
+
+func TestPairLocalRenamesHandlesMultipleIndependentPairs(t *testing.T) {
+	mtime := time.Now()
+	deleted := []renameCandidate{
+		{rel: "a-old.jpg", size: 1000, modTime: mtime},
+		{rel: "b-old.iso", size: 5000, modTime: mtime},
+	}
+	created := []renameCandidate{
+		{rel: "a-new.jpg", size: 1000, modTime: mtime},
+		{rel: "b-new.iso", size: 5000, modTime: mtime},
+	}
+
+	got := pairLocalRenames(deleted, created)
+	if got["a-new.jpg"] != "a-old.jpg" || got["b-new.iso"] != "b-old.iso" {
+		t.Errorf("pairLocalRenames = %v, want both pairs matched independently", got)
 	}
 }

@@ -849,11 +849,20 @@ func (v *Volume) Overwrite(ctx context.Context, item vfs.Item) error {
 // runs, whatever the matching notification's own timing turns out to be --
 // no self-op suppression is needed here for that reason.
 //
-// Renames are not detected as renames: a walk sees a before-snapshot and an
-// after-snapshot with no notion of identity between them, so a moved file
-// surfaces as a delete plus a create -- the same restraint diskfs's own
-// scanner applies and for the same reason (CLAUDE.md: "the client's scanner
-// will not guess at a move").
+// Renames are not detected as renames from the walk's shape alone -- a
+// before-snapshot and an after-snapshot carry no notion of identity between
+// them, the same restraint diskfs's own scanner applies and for the same
+// reason (CLAUDE.md: "the client's scanner will not guess at a move"). But
+// unlike diskfs's ordinary files, a placeholder's content may exist only on
+// the server: an item the user never fully downloaded (PinOnline, or simply
+// never opened) is a stub on disk with no local bytes at all. Reporting its
+// rename as a plain delete-plus-create would remove the server's only copy
+// and then fail to re-upload it (push.go's create needs to read the file to
+// send it, and there is nothing here to read), so pairLocalRenames matches a
+// vanished path against a newly-appeared one by size and modtime -- exactly
+// the same timid, unique-match-only heuristic internal/index's own
+// pairRenames applies server-side -- and reports a single LocalRename
+// instead, which push.go carries out as a metadata-only server Move.
 //
 // Unverified: never run on real Windows. See doc.go.
 func (v *Volume) Reconcile(ctx context.Context) ([]vfs.LocalChange, error) {
@@ -866,6 +875,7 @@ func (v *Volume) Reconcile(ctx context.Context) ([]vfs.LocalChange, error) {
 
 	seen := make(map[string]bool, len(known))
 	var changes []vfs.LocalChange
+	var createdCandidates, deletedCandidates []renameCandidate
 	walkErr := filepath.WalkDir(v.root, func(native string, d fs.DirEntry, err error) error {
 		if err != nil {
 			return err
@@ -904,12 +914,15 @@ func (v *Volume) Reconcile(ctx context.Context) ([]vfs.LocalChange, error) {
 		if tracked && prev.Size == info.Size() && diff < 2*time.Second {
 			return nil
 		}
-		kind := vfs.LocalModify
 		if !tracked {
-			kind = vfs.LocalCreate
+			// Held back for pairLocalRenames below rather than reported here
+			// outright -- see this method's own doc comment for why an
+			// unpaired create is unsafe for a placeholder specifically.
+			createdCandidates = append(createdCandidates, renameCandidate{rel: rel, size: info.Size(), modTime: info.ModTime()})
+			return nil
 		}
 		changes = append(changes, vfs.LocalChange{
-			Kind: kind, Path: rel, ID: prev.ID, ETag: prev.ETag, Size: info.Size(),
+			Kind: vfs.LocalModify, Path: rel, ID: prev.ID, ETag: prev.ETag, Size: info.Size(),
 		})
 		return nil
 	})
@@ -921,7 +934,33 @@ func (v *Volume) Reconcile(ctx context.Context) ([]vfs.LocalChange, error) {
 		if seen[rel] {
 			continue
 		}
-		changes = append(changes, vfs.LocalChange{Kind: vfs.LocalDelete, Path: rel, ID: prev.ID})
+		if !prev.IsDir {
+			deletedCandidates = append(deletedCandidates, renameCandidate{rel: rel, size: prev.Size, modTime: prev.ModTime})
+		} else {
+			changes = append(changes, vfs.LocalChange{Kind: vfs.LocalDelete, Path: rel, ID: prev.ID})
+		}
+	}
+
+	renamed := pairLocalRenames(deletedCandidates, createdCandidates)
+	for _, c := range createdCandidates {
+		if oldRel, ok := renamed[c.rel]; ok {
+			prev := known[oldRel]
+			changes = append(changes, vfs.LocalChange{
+				Kind: vfs.LocalRename, Path: c.rel, OldPath: oldRel, ID: prev.ID, ETag: prev.ETag, Size: c.size,
+			})
+			continue
+		}
+		changes = append(changes, vfs.LocalChange{Kind: vfs.LocalCreate, Path: c.rel, Size: c.size})
+	}
+	paired := make(map[string]bool, len(renamed))
+	for _, oldRel := range renamed {
+		paired[oldRel] = true
+	}
+	for _, d := range deletedCandidates {
+		if paired[d.rel] {
+			continue
+		}
+		changes = append(changes, vfs.LocalChange{Kind: vfs.LocalDelete, Path: d.rel, ID: known[d.rel].ID})
 	}
 	return changes, nil
 }
