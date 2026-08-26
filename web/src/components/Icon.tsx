@@ -68,3 +68,15 @@ export function FileBadge({ name, className }: { name: string; className?: strin
     </span>
   );
 }
+
+// Evenly spaced hues around the wheel, so a handful of spaces never land on
+// near-identical colours the way a random hash-to-hue mapping can.
+const SPACE_DOT_HUES = [30, 200, 260, 90, 330, 160, 15, 250];
+
+/** A stable colour for a space's sidebar dot, keyed off its id -- no colour column to store or edit. */
+export function colorForSpace(id: string): string {
+  let hash = 0;
+  for (let i = 0; i < id.length; i++) hash = (hash * 31 + id.charCodeAt(i)) | 0;
+  const hue = SPACE_DOT_HUES[Math.abs(hash) % SPACE_DOT_HUES.length];
+  return `oklch(62% 0.14 ${hue})`;
+}

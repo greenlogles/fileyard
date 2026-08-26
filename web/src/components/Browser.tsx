@@ -82,6 +82,7 @@ export function Browser({
   const [details, setDetails] = useState<Entry | null>(null);
   const [actionMenu, setActionMenu] = useState<{ entry: Entry; top: number; right: number } | null>(null);
   const [notice, setNotice] = useState("");
+  const [uploadMenuOpen, setUploadMenuOpen] = useState(false);
 
   const fileInput = useRef<HTMLInputElement>(null);
   const folderInput = useRef<HTMLInputElement>(null);
@@ -121,6 +122,22 @@ export function Browser({
       document.removeEventListener("scroll", closeOnViewportChange, true);
     };
   }, [actionMenu]);
+
+  useEffect(() => {
+    if (!uploadMenuOpen) return;
+    const closeOutside = (ev: PointerEvent) => {
+      if (!(ev.target as Element).closest("[data-upload-menu]")) setUploadMenuOpen(false);
+    };
+    const closeOnEscape = (ev: KeyboardEvent) => {
+      if (ev.key === "Escape") setUploadMenuOpen(false);
+    };
+    document.addEventListener("pointerdown", closeOutside);
+    document.addEventListener("keydown", closeOnEscape);
+    return () => {
+      document.removeEventListener("pointerdown", closeOutside);
+      document.removeEventListener("keydown", closeOnEscape);
+    };
+  }, [uploadMenuOpen]);
 
   function toggleActionMenu(entry: Entry, button: HTMLButtonElement) {
     if (actionMenu?.entry.path === entry.path) {
@@ -621,21 +638,6 @@ export function Browser({
             </>
           )}
           <button className="btn sm" onClick={downloadSelected}><Icon name="download" size={16} /> Download</button>
-          {canWrite && (
-            <>
-              <button className="btn sm primary" onClick={() => fileInput.current?.click()}><Icon name="upload" size={16} /> Upload files</button>
-              <button className="btn sm" onClick={() => folderInput.current?.click()}>Upload folder</button>
-              <button className="btn sm" onClick={() => setNewFolderOpen(true)}><Icon name="plus" size={16} /> New folder</button>
-            </>
-          )}
-          <button
-            className="btn sm ghost"
-            title={layout === "list" ? "Grid view" : "List view"}
-            aria-label={layout === "list" ? "Grid view" : "List view"}
-            onClick={() => setLayout((l) => (l === "list" ? "grid" : "list"))}
-          >
-            <Icon name={layout === "list" ? "grid" : "list"} size={18} />
-          </button>
           <button className="btn sm ghost" title="Rescan this folder from disk" aria-label="Rescan this folder from disk" onClick={async () => {
             try {
               const r = await api.scanSpace(spaceId);
@@ -647,6 +649,43 @@ export function Browser({
           }}>
             <Icon name="refresh" size={18} />
           </button>
+          <div className="view-toggle" role="group" aria-label="Layout">
+            <button
+              className={layout === "list" ? "active" : ""}
+              title="List view" aria-label="List view" aria-pressed={layout === "list"}
+              onClick={() => setLayout("list")}
+            >
+              <Icon name="list" size={16} />
+            </button>
+            <button
+              className={layout === "grid" ? "active" : ""}
+              title="Grid view" aria-label="Grid view" aria-pressed={layout === "grid"}
+              onClick={() => setLayout("grid")}
+            >
+              <Icon name="grid" size={16} />
+            </button>
+          </div>
+          {canWrite && (
+            <>
+              <button className="btn sm" onClick={() => setNewFolderOpen(true)}><Icon name="plus" size={16} /> New folder</button>
+              <div className="dropdown upload-dropdown" data-upload-menu>
+                <button className="btn sm primary" onClick={() => setUploadMenuOpen((v) => !v)}
+                  aria-haspopup="menu" aria-expanded={uploadMenuOpen}>
+                  <Icon name="upload" size={16} /> Upload ▾
+                </button>
+                {uploadMenuOpen && (
+                  <div className="dropdown-menu" role="menu">
+                    <button role="menuitem" onClick={() => { setUploadMenuOpen(false); fileInput.current?.click(); }}>
+                      <Icon name="upload" size={16} /> Upload files
+                    </button>
+                    <button role="menuitem" onClick={() => { setUploadMenuOpen(false); folderInput.current?.click(); }}>
+                      <Icon name="upload" size={16} /> Upload folder
+                    </button>
+                  </div>
+                )}
+              </div>
+            </>
+          )}
         </div>
       </div>
 

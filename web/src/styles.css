@@ -122,6 +122,21 @@ a:hover { text-decoration: underline; }
   letter-spacing: 0.06em;
   color: var(--text-faint);
 }
+.sidebar-label.toggle {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  width: 100%;
+  border: 0;
+  background: transparent;
+  cursor: pointer;
+}
+.sidebar-label.toggle .chev { transition: transform 0.15s; font-size: 9px; }
+.sidebar-label.toggle[aria-expanded="true"] .chev { transform: rotate(90deg); }
+
+/* A per-space colour dot, derived from the space id so it stays stable
+   without needing a stored colour column. */
+.space-dot { width: 8px; height: 8px; border-radius: 50%; flex: none; }
 
 .nav-item {
   display: flex;
@@ -143,11 +158,17 @@ a:hover { text-decoration: underline; }
   display: flex;
   align-items: center;
   gap: 9px;
+  width: 100%;
   padding: 8px;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: transparent;
   color: var(--text-muted);
   min-width: 0;
+  cursor: pointer;
 }
-.account-summary .grow { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.account-summary:hover { background: var(--bg-hover); }
+.account-summary .grow { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; text-align: left; }
 .storage-summary { padding: 10px 16px 12px; color: var(--text-muted); }
 .storage-summary-row { display: flex; justify-content: space-between; gap: 8px; font-size: 12px; font-weight: 600; }
 .storage-meter { height: 6px; margin: 7px 0 6px; overflow: hidden; border-radius: 999px; background: var(--bg-active); }
@@ -302,6 +323,67 @@ a:hover { text-decoration: underline; }
   margin-left: auto;
   min-width: 0;
 }
+
+/* Segmented list/grid switch, replacing a single icon button that toggled
+   between the two -- both options are visible at once, matching how a
+   view mode reads elsewhere in the design. */
+.view-toggle {
+  display: flex;
+  gap: 2px;
+  padding: 2px;
+  border-radius: var(--radius-sm);
+  background: var(--bg-hover);
+  flex: none;
+}
+.view-toggle button {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 30px;
+  height: 30px;
+  border: 0;
+  border-radius: calc(var(--radius-sm) - 2px);
+  background: transparent;
+  color: var(--text-muted);
+  cursor: pointer;
+}
+.view-toggle button.active { background: var(--bg-raised); color: var(--text); box-shadow: var(--shadow); }
+
+/* Shared popover style for the upload split-button and the account menu --
+   same visual language as .file-action-menu, but anchored relative to its
+   trigger instead of a computed viewport position. */
+.dropdown { position: relative; }
+.dropdown-menu {
+  position: absolute;
+  z-index: 60;
+  min-width: 190px;
+  padding: 5px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--bg-raised);
+  box-shadow: var(--shadow);
+  text-align: left;
+}
+.dropdown-menu button {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  width: 100%;
+  padding: 8px 9px;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--text);
+  cursor: pointer;
+  font-size: 13px;
+  text-align: left;
+  white-space: nowrap;
+}
+.dropdown-menu button:hover, .dropdown-menu button:focus-visible { background: var(--bg-hover); outline: none; }
+.dropdown-menu button.danger { color: var(--danger); }
+.dropdown-menu hr { border: 0; border-top: 1px solid var(--border); margin: 4px 0; }
+.upload-dropdown .dropdown-menu { top: calc(100% + 6px); right: 0; }
+.account-menu-wrap .dropdown-menu { bottom: calc(100% + 6px); left: 0; width: 200px; }
 
 /* ---------------------------------------------------------------- file list */
 
@@ -726,6 +808,7 @@ a:hover { text-decoration: underline; }
   .main > .toolbar .spacer { display: none; }
   .main > .toolbar .search-shell { min-width: 0; max-width: none; }
   .browser-actions .btn { min-height: 40px; }
+  .view-toggle button { width: 40px; height: 40px; }
   .files .col-actions { width: 52px; padding-left: 4px; padding-right: 8px; }
   .files th, .files td { padding-left: 8px; padding-right: 8px; }
   .files td { height: 48px; }

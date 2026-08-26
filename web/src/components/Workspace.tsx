@@ -9,7 +9,7 @@ import { SettingsView } from "./SettingsView";
 import { SpaceSettings } from "./SpaceSettings";
 import { Modal } from "./Modal";
 import { Notifications } from "./Notifications";
-import { Icon } from "./Icon";
+import { colorForSpace, Icon } from "./Icon";
 
 type View =
   | { kind: "files"; spaceId: string; path: string }
@@ -55,6 +55,8 @@ export function Workspace({ user, onSignOut }: { user: User; onSignOut: () => vo
   const [search, setSearch] = useState("");
   const [spaceSettingsFor, setSpaceSettingsFor] = useState<Space | null>(null);
   const [storage, setStorage] = useState<StorageSummary | null>(null);
+  const [sharedExpanded, setSharedExpanded] = useState(true);
+  const [accountMenuOpen, setAccountMenuOpen] = useState(false);
 
   const loadStorage = useCallback(() => {
     api.meQuota().then(setStorage).catch(() => setStorage(null));
@@ -98,6 +100,22 @@ export function Workspace({ user, onSignOut }: { user: User; onSignOut: () => vo
     window.addEventListener("keydown", closeOnEscape);
     return () => window.removeEventListener("keydown", closeOnEscape);
   }, [sidebarOpen]);
+
+  useEffect(() => {
+    if (!accountMenuOpen) return;
+    const closeOnOutside = (ev: MouseEvent) => {
+      if (!(ev.target as Element).closest("[data-account-menu]")) setAccountMenuOpen(false);
+    };
+    const closeOnEscape = (ev: KeyboardEvent) => {
+      if (ev.key === "Escape") setAccountMenuOpen(false);
+    };
+    document.addEventListener("mousedown", closeOnOutside);
+    window.addEventListener("keydown", closeOnEscape);
+    return () => {
+      document.removeEventListener("mousedown", closeOnOutside);
+      window.removeEventListener("keydown", closeOnEscape);
+    };
+  }, [accountMenuOpen]);
 
   async function createSpace() {
     const name = newSpaceName.trim();
@@ -147,7 +165,7 @@ export function Workspace({ user, onSignOut }: { user: User; onSignOut: () => vo
                 className={`nav-item${view?.kind === "files" && activeSpaceId === sp.id ? " active" : ""}`}
                 onClick={() => go({ kind: "files", spaceId: sp.id, path: "" })}
               >
-                <Icon name={sp.isPersonal ? "folder" : "people"} />
+                <span className="space-dot" aria-hidden="true" style={{ background: colorForSpace(sp.id) }} />
                 <span className="grow">{sp.name}</span>
               </button>
               <button
@@ -168,8 +186,16 @@ export function Workspace({ user, onSignOut }: { user: User; onSignOut: () => vo
 
         {grants.length > 0 && (
           <div className="sidebar-section">
-            <div className="sidebar-label">Shared with me</div>
-            {grants.map((g) => (
+            <button
+              className="sidebar-label toggle"
+              aria-expanded={sharedExpanded}
+              onClick={() => setSharedExpanded((v) => !v)}
+            >
+              <span className="grow">Shared with me</span>
+              <span className="chev" aria-hidden="true">▸</span>
+              <span className="hint">{grants.length}</span>
+            </button>
+            {sharedExpanded && grants.map((g) => (
               <button
                 key={g.id}
                 className="nav-item"
@@ -183,9 +209,9 @@ export function Workspace({ user, onSignOut }: { user: User; onSignOut: () => vo
           </div>
         )}
 
-        <div className="sidebar-section">
-          <div className="sidebar-label">More</div>
-          {activeSpaceId && (
+        {activeSpaceId && (
+          <div className="sidebar-section">
+            <div className="sidebar-label">More</div>
             <button
               className={`nav-item${view?.kind === "trash" ? " active" : ""}`}
               onClick={() => go({ kind: "trash", spaceId: activeSpaceId })}
@@ -193,38 +219,40 @@ export function Workspace({ user, onSignOut }: { user: User; onSignOut: () => vo
               <Icon name="trash" />
               <span className="grow">Trash</span>
             </button>
-          )}
-          <button
-            className={`nav-item${view?.kind === "settings" ? " active" : ""}`}
-            onClick={() => go({ kind: "settings" })}
-          >
-            <Icon name="account" />
-            <span className="grow">Settings &amp; sharing</span>
-          </button>
-          {user.isAdmin && (
-            <button
-              className={`nav-item${view?.kind === "admin" ? " active" : ""}`}
-              onClick={() => go({ kind: "admin" })}
-            >
-              <Icon name="admin" />
-              <span className="grow">Administration</span>
-            </button>
-          )}
-        </div>
+          </div>
+        )}
 
         <div className="spacer" />
         {storage && (storage.quotaBytes > 0 || storage.freeBytes > 0 || storage.usageBytes > 0) && (
           <StorageUsage storage={storage} />
         )}
         <div className="sidebar-section">
-          <div className="account-summary">
-            <span className="avatar" aria-hidden="true">{(user.displayName || user.email).slice(0, 1).toUpperCase()}</span>
-            <span className="grow" title={user.email}>{user.displayName || user.email}</span>
+          <div className="dropdown account-menu-wrap" data-account-menu>
+            <button className="account-summary"
+              onClick={() => setAccountMenuOpen((v) => !v)}
+              aria-haspopup="menu" aria-expanded={accountMenuOpen}
+            >
+              <span className="avatar" aria-hidden="true">{(user.displayName || user.email).slice(0, 1).toUpperCase()}</span>
+              <span className="grow" title={user.email}>{user.displayName || user.email}</span>
+              <Icon name="more" size={16} />
+            </button>
+            {accountMenuOpen && (
+              <div className="dropdown-menu" role="menu">
+                <button role="menuitem" onClick={() => { setAccountMenuOpen(false); go({ kind: "settings" }); }}>
+                  <Icon name="account" size={17} /> Settings &amp; sharing
+                </button>
+                {user.isAdmin && (
+                  <button role="menuitem" onClick={() => { setAccountMenuOpen(false); go({ kind: "admin" }); }}>
+                    <Icon name="admin" size={17} /> Administration
+                  </button>
+                )}
+                <hr />
+                <button role="menuitem" className="danger" onClick={onSignOut}>
+                  <Icon name="signout" size={17} /> Sign out
+                </button>
+              </div>
+            )}
           </div>
-          <button className="nav-item" onClick={onSignOut}>
-            <Icon name="signout" />
-            <span className="grow">Sign out</span>
-          </button>
         </div>
       </aside>
       {sidebarOpen && (
