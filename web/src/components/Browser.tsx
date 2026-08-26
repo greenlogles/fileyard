@@ -14,7 +14,7 @@ import { Modal } from "./Modal";
 import { Viewer } from "./Viewer";
 import { ShareDialog } from "./ShareDialog";
 import { VersionHistory } from "./VersionHistory";
-import { Icon, type IconName } from "./Icon";
+import { FileBadge, Icon } from "./Icon";
 
 interface UploadTask {
   id: number;
@@ -25,13 +25,6 @@ interface UploadTask {
   targetPath: string;
   state: "queued" | "active" | "complete" | "failed" | "cancelled";
   error?: string;
-}
-
-function iconFor(e: Entry): IconName {
-  if (e.isDir) return "folder";
-  switch (e.preview) {
-    default: return "file";
-  }
 }
 
 // Page sizes offered in the footer. 100 is the default because rendering is
@@ -687,8 +680,10 @@ export function Browser({
                 <div className="tile-media">
                   {!e.isDir && e.thumb ? (
                     <img src={api.thumbURL(spaceId, e.path)} alt="" loading="lazy" />
+                  ) : e.isDir ? (
+                    <Icon name="folder" size={36} />
                   ) : (
-                    <Icon name={iconFor(e)} size={36} />
+                    <FileBadge name={e.name} />
                   )}
                 </div>
                 <div className="tile-name" title={e.name}>{e.name}</div>
@@ -768,8 +763,10 @@ export function Browser({
                   <td className="col-icon">
                     {!e.isDir && e.thumb ? (
                       <img className="thumb" src={api.thumbURL(spaceId, e.path)} alt="" loading="lazy" />
+                    ) : e.isDir ? (
+                      <span className="icon"><Icon name="folder" size={22} /></span>
                     ) : (
-                      <span className="icon"><Icon name={iconFor(e)} size={22} /></span>
+                      <FileBadge name={e.name} />
                     )}
                   </td>
                   <td>

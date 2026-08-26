@@ -3,52 +3,61 @@
    setting without a toggle to maintain. */
 
 :root {
+  --font-sans: "IBM Plex Sans", system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  --font-mono: "IBM Plex Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
+
   --bg: #ffffff;
-  --bg-canvas: #f8fafc;
-  --bg-subtle: #f1f5f9;
+  --bg-canvas: oklch(98.5% 0.002 90);
+  --bg-subtle: oklch(95% 0.003 90);
   --bg-raised: #ffffff;
-  --bg-hover: #eef1f5;
-  --bg-active: #e3e9f2;
-  --border: #dce3ea;
-  --border-strong: #bdc8d3;
-  --text: #17202a;
-  --text-muted: #526170;
-  --text-faint: #83909d;
-  --accent: #2563c7;
-  --accent-hover: #174ea6;
+  --bg-hover: oklch(93% 0.004 90);
+  --bg-active: oklch(93% 0.02 250);
+  --border: oklch(90% 0.004 90);
+  --border-strong: oklch(80% 0.005 90);
+  --text: oklch(22% 0.01 260);
+  --text-muted: oklch(48% 0.01 260);
+  --text-faint: oklch(55% 0.01 260);
+  --accent: oklch(53% 0.18 260);
+  --accent-hover: oklch(46% 0.18 260);
   --accent-fg: #ffffff;
-  --danger: #c8372d;
-  --danger-bg: #fdecea;
-  --warn: #9a6400;
-  --warn-bg: #fdf3e0;
-  --ok: #1a7f4b;
-  --shadow: 0 1px 2px rgba(16, 24, 40, 0.06), 0 4px 12px rgba(16, 24, 40, 0.08);
-  --radius: 12px;
+  --ink: oklch(30% 0.03 260);
+  --ink-hover: oklch(24% 0.03 260);
+  --ink-fg: #ffffff;
+  --danger: oklch(52% 0.19 25);
+  --danger-bg: oklch(96% 0.02 25);
+  --warn: oklch(55% 0.13 75);
+  --warn-bg: oklch(94% 0.05 85);
+  --ok: oklch(45% 0.14 145);
+  --shadow: 0 1px 2px oklch(20% 0.02 260 / 0.06), 0 4px 12px oklch(20% 0.02 260 / 0.1);
+  --radius: 14px;
   --radius-sm: 8px;
 }
 
 @media (prefers-color-scheme: dark) {
   :root {
-    --bg: #171d24;
-    --bg-canvas: #0f141a;
-    --bg-subtle: #202832;
-    --bg-raised: #202832;
-    --bg-hover: #29333e;
-    --bg-active: #18365d;
-    --border: #34404c;
-    --border-strong: #4a5866;
-    --text: #edf2f7;
-    --text-muted: #aab6c2;
-    --text-faint: #73808c;
-    --accent: #6ea0ff;
-    --accent-hover: #8ab4ff;
-    --accent-fg: #0d1117;
-    --danger: #f2705f;
-    --danger-bg: #3a1f1c;
-    --warn: #e0a640;
-    --warn-bg: #362a15;
-    --ok: #4fc98a;
-    --shadow: 0 1px 2px rgba(0, 0, 0, 0.4), 0 4px 14px rgba(0, 0, 0, 0.35);
+    --bg: oklch(24% 0.01 260);
+    --bg-canvas: oklch(18% 0.01 260);
+    --bg-subtle: oklch(27% 0.01 260);
+    --bg-raised: oklch(24% 0.01 260);
+    --bg-hover: oklch(31% 0.012 260);
+    --bg-active: oklch(34% 0.05 250);
+    --border: oklch(36% 0.012 260);
+    --border-strong: oklch(46% 0.014 260);
+    --text: oklch(93% 0.004 90);
+    --text-muted: oklch(72% 0.01 260);
+    --text-faint: oklch(58% 0.01 260);
+    --accent: oklch(75% 0.13 250);
+    --accent-hover: oklch(80% 0.12 250);
+    --accent-fg: oklch(15% 0.02 260);
+    --ink: oklch(88% 0.01 260);
+    --ink-hover: oklch(94% 0.006 260);
+    --ink-fg: oklch(18% 0.02 260);
+    --danger: oklch(68% 0.17 25);
+    --danger-bg: oklch(28% 0.05 25);
+    --warn: oklch(75% 0.13 85);
+    --warn-bg: oklch(30% 0.06 85);
+    --ok: oklch(70% 0.13 145);
+    --shadow: 0 1px 2px oklch(0% 0 0 / 0.4), 0 4px 14px oklch(0% 0 0 / 0.35);
   }
 }
 
@@ -60,7 +69,7 @@ body {
   margin: 0;
   background: var(--bg);
   color: var(--text);
-  font: 14px/1.5 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  font: 14px/1.5 var(--font-sans);
   -webkit-font-smoothing: antialiased;
 }
 
@@ -100,8 +109,8 @@ a:hover { text-decoration: underline; }
   align-items: center;
   justify-content: center;
   border-radius: 9px;
-  background: var(--accent);
-  color: var(--accent-fg);
+  background: var(--ink);
+  color: var(--ink-fg);
 }
 
 .sidebar-section { padding: 4px 8px 12px; }
@@ -243,12 +252,12 @@ a:hover { text-decoration: underline; }
 .btn:hover:not(:disabled) { background: var(--bg-hover); }
 .btn:disabled { opacity: 0.5; cursor: not-allowed; }
 .btn.primary {
-  background: var(--accent);
-  border-color: var(--accent);
-  color: var(--accent-fg);
+  background: var(--ink);
+  border-color: var(--ink);
+  color: var(--ink-fg);
   font-weight: 550;
 }
-.btn.primary:hover:not(:disabled) { background: var(--accent-hover); border-color: var(--accent-hover); }
+.btn.primary:hover:not(:disabled) { background: var(--ink-hover); border-color: var(--ink-hover); }
 .btn.danger { color: var(--danger); border-color: var(--border-strong); }
 .btn.danger:hover:not(:disabled) { background: var(--danger-bg); }
 .btn.ghost { border-color: transparent; background: transparent; }
@@ -377,6 +386,23 @@ a:hover { text-decoration: underline; }
   flex: none;
 }
 .icon { width: 28px; text-align: center; font-size: 17px; flex: none; }
+
+/* Colour-coded file-type badge, replacing a generic file glyph so a listing
+   is scannable by type at a glance -- PDF vs image vs archive vs code. */
+.file-badge {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  border-radius: 6px;
+  flex: none;
+  color: #fff;
+  font-family: var(--font-mono);
+  font-size: 8px;
+  font-weight: 700;
+}
+.tile-media .file-badge { width: 44px; height: 44px; border-radius: 8px; font-size: 11px; }
 
 .badge {
   display: inline-block;
@@ -508,7 +534,7 @@ a:hover { text-decoration: underline; }
   background: var(--bg);
   color: var(--text);
   border-radius: var(--radius);
-  font: 13px/1.6 ui-monospace, SFMono-Regular, Menlo, monospace;
+  font: 13px/1.6 var(--font-mono);
   white-space: pre;
 }
 .viewer-nav {
@@ -625,7 +651,7 @@ a:hover { text-decoration: underline; }
 .page h2 { font-size: 15px; margin: 26px 0 10px; }
 
 .copy-row { display: flex; gap: 6px; }
-.copy-row .input { flex: 1; width: 0; font-family: ui-monospace, monospace; font-size: 12px; }
+.copy-row .input { flex: 1; width: 0; font-family: var(--font-mono); font-size: 12px; }
 
 .spin {
   width: 15px; height: 15px;

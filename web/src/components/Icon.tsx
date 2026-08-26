@@ -39,3 +39,32 @@ export function Icon({ name, size = 20, ...props }: { name: IconName; size?: num
     </svg>
   );
 }
+
+const FILE_TYPE_COLORS: Record<string, string> = {
+  pdf: "oklch(56% 0.2 25)",
+  doc: "oklch(52% 0.15 255)", docx: "oklch(52% 0.15 255)",
+  xls: "oklch(58% 0.14 145)", xlsx: "oklch(58% 0.14 145)", csv: "oklch(58% 0.14 145)",
+  img: "oklch(55% 0.16 305)", jpg: "oklch(55% 0.16 305)", jpeg: "oklch(55% 0.16 305)",
+  png: "oklch(55% 0.16 305)", gif: "oklch(55% 0.16 305)", heic: "oklch(55% 0.16 305)",
+  webp: "oklch(55% 0.16 305)", raw: "oklch(55% 0.16 305)",
+  vid: "oklch(58% 0.19 350)", mp4: "oklch(58% 0.19 350)", mkv: "oklch(58% 0.19 350)", mov: "oklch(58% 0.19 350)",
+  zip: "oklch(65% 0.14 75)", gz: "oklch(65% 0.14 75)", tar: "oklch(65% 0.14 75)", "7z": "oklch(65% 0.14 75)",
+  md: "oklch(55% 0.02 260)", txt: "oklch(55% 0.02 260)",
+};
+const FILE_TYPE_FALLBACK = "oklch(58% 0.03 260)";
+
+/** Colour-coded 3-letter badge for a filename's extension, in place of a generic file glyph. */
+export function fileTypeBadge(name: string): { label: string; color: string } {
+  const ext = (name.split(".").pop() || "").toLowerCase();
+  const color = FILE_TYPE_COLORS[ext] || FILE_TYPE_FALLBACK;
+  return { label: ext.slice(0, 3).toUpperCase() || "FILE", color };
+}
+
+export function FileBadge({ name, className }: { name: string; className?: string }) {
+  const { label, color } = fileTypeBadge(name);
+  return (
+    <span className={className ? `file-badge ${className}` : "file-badge"} style={{ background: color }}>
+      {label}
+    </span>
+  );
+}
