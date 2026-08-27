@@ -137,17 +137,17 @@ export function App() {
 
   if (!user) {
     return (
-      <>
+      <div className="app-shell">
         <OriginBanner hint={originHint} />
         {needsSetup ? <Setup onReady={onAuthenticated} /> : <Login onSignedIn={onAuthenticated} sso={sso} />}
-      </>
+      </div>
     );
   }
 
   return (
-    <>
+    <div className="app-shell">
       <OriginBanner hint={originHint} />
       <Workspace user={user} onSignOut={onSignOut} />
-    </>
+    </div>
   );
 }

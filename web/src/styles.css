@@ -80,7 +80,17 @@ a:hover { text-decoration: underline; }
 
 /* ---------------------------------------------------------------- layout */
 
-.app { display: flex; height: 100%; overflow: hidden; }
+/* .app-shell stacks an optional banner above .app in a column that is
+   exactly the viewport height, so .app takes the *remaining* space
+   instead of claiming a full 100% underneath the banner and pushing its
+   own bottom -- the sidebar's account menu -- below the fold. */
+.app-shell { display: flex; flex-direction: column; height: 100%; overflow: hidden; }
+.app { display: flex; flex: 1; min-height: 0; overflow: hidden; }
+/* Login/Setup share .auth-page with the standalone invite-accept and public-share
+   pages, which aren't nested in .app-shell and need its own min-height: 100% to
+   center on a bare viewport. Inside .app-shell, override that so it fills what
+   the banner left rather than adding its own full 100% on top. */
+.app-shell .auth-page { flex: 1; min-height: 0; }
 
 .sidebar {
   width: 256px;
