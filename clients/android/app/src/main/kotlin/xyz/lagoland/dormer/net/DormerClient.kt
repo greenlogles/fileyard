@@ -213,6 +213,14 @@ class DormerClient(
         return response.optString("url").ifEmpty { throw IOException("the server returned no share URL") }
     }
 
+    /** Streams several paths as a single zip archive. The caller closes the body. */
+    fun zip(spaceId: String, paths: List<String>): ResponseBody {
+        val url = base.newBuilder().addPathSegments("api/spaces/$spaceId/zip").build()
+        val body = JSONObject().put("paths", JSONArray(paths))
+        val req = Request.Builder().url(url).post(body.toString().toRequestBody(JSON))
+        return call(req).body ?: throw IOException("empty response body")
+    }
+
     /** Opens a file for reading. The caller closes the body. */
     fun open(spaceId: String, path: String): ResponseBody {
         val url = base.newBuilder()

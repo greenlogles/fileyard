@@ -14,55 +14,83 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.CloudUpload
+import androidx.compose.material.icons.outlined.CreateNewFolder
+import androidx.compose.material.icons.outlined.Delete
+import androidx.compose.material.icons.outlined.DriveFolderUpload
 import androidx.compose.material.icons.outlined.Folder
 import androidx.compose.material.icons.automirrored.outlined.InsertDriveFile
+import androidx.compose.material.icons.outlined.Close
+import androidx.compose.material.icons.automirrored.outlined.ArrowBack
+import androidx.compose.material.icons.outlined.Download
+import androidx.compose.material.icons.outlined.Menu
 import androidx.compose.material.icons.outlined.MoreVert
 import androidx.compose.material.icons.outlined.People
 import androidx.compose.material.icons.outlined.Refresh
+import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material.icons.outlined.Settings
+import androidx.compose.material.icons.outlined.UploadFile
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Card
+import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DrawerValue
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.FloatingActionButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.ModalDrawerSheet
+import androidx.compose.material3.ModalNavigationDrawer
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.rememberDrawerState
+import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.launch
 import xyz.lagoland.dormer.net.Entry
 import xyz.lagoland.dormer.net.Space
 import xyz.lagoland.dormer.sync.Resolution
@@ -150,82 +178,25 @@ fun SignInScreen(vm: AppViewModel) {
     }
 }
 
+/**
+ * The moment before the first space is known -- either right after sign-in,
+ * or when spaces failed to load and there is nothing to browse into yet. The
+ * design has no separate space-picker screen; [AppViewModel.refresh] lands in
+ * [BrowseScreen] as soon as a space exists, so this is a spinner, not a home.
+ */
 @Composable
 fun HomeScreen(vm: AppViewModel) {
-    val prefs = vm.prefs
-
     Column(
-        Modifier
-            .fillMaxSize()
-            .padding(20.dp)
-            .verticalScroll(rememberScrollState()),
-        verticalArrangement = Arrangement.spacedBy(12.dp),
+        Modifier.fillMaxSize().padding(20.dp),
+        verticalArrangement = Arrangement.Center,
+        horizontalAlignment = Alignment.CenterHorizontally,
     ) {
-        Row(
-            Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Column(Modifier.weight(1f)) {
-                Text("Files", style = MaterialTheme.typography.headlineMedium)
-                Text(
-                    prefs.serverUrl,
-                    style = MaterialTheme.typography.bodySmall,
-                )
-                // Which build this is. Every CI run produces an APK that looks
-                // identical on the device otherwise, and a bug report against "the
-                // Android app" is not worth much without it.
-                Text(
-                    "Version ${xyz.lagoland.dormer.BuildConfig.VERSION_NAME}",
-                    style = MaterialTheme.typography.bodySmall,
-                )
-                vm.storageSummary?.let { StorageUsage(it) }
-            }
-            IconButton(onClick = { vm.openSettings() }) {
-                Icon(Icons.Outlined.Settings, contentDescription = "Backup settings")
-            }
-        }
-
-        Text("Spaces", style = MaterialTheme.typography.titleMedium)
-        vm.spaces.forEach { space ->
-            Card(
-                Modifier
-                    .fillMaxWidth()
-                    .clickable { vm.open(space, "") }
-            ) {
-                Row(
-                    Modifier.padding(16.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(16.dp),
-                ) {
-                    Icon(
-                        if (space.isPersonal) Icons.Outlined.Folder else Icons.Outlined.People,
-                        contentDescription = null,
-                        tint = MaterialTheme.colorScheme.primary,
-                        modifier = Modifier.size(32.dp),
-                    )
-                    Column(Modifier.weight(1f)) {
-                        Text(space.name, style = MaterialTheme.typography.titleSmall)
-                        Text(
-                            if (space.isPersonal) "Personal space" else "${space.role.replaceFirstChar { it.uppercase() }} access",
-                            style = MaterialTheme.typography.bodySmall,
-                        )
-                    }
-                }
-            }
-        }
-
         if (vm.busy) CircularProgressIndicator()
-        vm.error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
-
-        Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-            OutlinedButton(onClick = { vm.refresh() }) {
+        vm.error?.let { Text(it, color = MaterialTheme.colorScheme.error, modifier = Modifier.padding(top = 12.dp)) }
+        if (!vm.busy) {
+            OutlinedButton(onClick = { vm.refresh() }, modifier = Modifier.padding(top = 12.dp)) {
                 Icon(Icons.Outlined.Refresh, contentDescription = null)
-                Text(" Refresh")
-            }
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                Text(prefs.username, style = MaterialTheme.typography.bodySmall, modifier = Modifier.weight(1f), maxLines = 2)
-                TextButton(onClick = { vm.signOut() }) { Text("Sign out") }
+                Text(" Retry")
             }
         }
     }
@@ -536,11 +507,27 @@ private fun ConflictDialog(conflict: SyncConflict, comparison: ConflictCompariso
     )
 }
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun BrowseScreen(vm: AppViewModel, space: Space, path: String, thumbs: ThumbLoader, onUpload: () -> Unit) {
+fun BrowseScreen(
+    vm: AppViewModel,
+    space: Space,
+    path: String,
+    thumbs: ThumbLoader,
+    onUploadFiles: () -> Unit,
+    onUploadFolder: () -> Unit,
+) {
     val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val drawerState = rememberDrawerState(DrawerValue.Closed)
+
     var actionEntry by remember { mutableStateOf<Entry?>(null) }
     var action by remember { mutableStateOf("") }
+    var searchOpen by remember { mutableStateOf(false) }
+    var accountMenuOpen by remember { mutableStateOf(false) }
+    var fabOpen by remember { mutableStateOf(false) }
+    var newFolderActive by remember { mutableStateOf(false) }
+    var newFolderName by remember { mutableStateOf("") }
 
     vm.openRequest?.let { request ->
         LaunchedEffect(request.uri) {
@@ -568,46 +555,100 @@ fun BrowseScreen(vm: AppViewModel, space: Space, path: String, thumbs: ThumbLoad
         }
     }
 
-    Box(Modifier.fillMaxSize()) {
-        Column(Modifier.fillMaxSize()) {
-            Column(Modifier.padding(horizontal = 16.dp, vertical = 12.dp)) {
-                Text(space.name, style = MaterialTheme.typography.titleMedium)
-                Text(
-                    if (path.isEmpty()) "Space root" else path,
-                    style = MaterialTheme.typography.bodySmall,
-                )
+    ModalNavigationDrawer(
+        drawerState = drawerState,
+        drawerContent = {
+            ModalDrawerSheet {
+                FilesDrawer(vm, currentSpaceId = space.id) {
+                    scope.launch { drawerState.close() }
+                }
             }
-            HorizontalDivider()
-            if (vm.busy) CircularProgressIndicator(Modifier.padding(16.dp))
-            vm.error?.let { Text(it, color = MaterialTheme.colorScheme.error, modifier = Modifier.padding(16.dp)) }
-            vm.notice?.let { Text(it, Modifier.padding(horizontal = 16.dp), style = MaterialTheme.typography.bodySmall) }
-
-            LazyColumn(Modifier.fillMaxSize()) {
-                items(vm.entries, key = { it.path }) { entry ->
-                    EntryRow(
-                        entry, space, thumbs,
-                        onOpen = { if (entry.isDir) vm.open(space, entry.path) else vm.openFile(space, entry) },
-                        onDownload = { vm.download(space, entry) },
-                        onRename = { actionEntry = entry; action = "rename" },
-                        onMove = { actionEntry = entry; action = "move" },
-                        onShare = { vm.share(space, entry) },
-                        onDelete = { actionEntry = entry; action = "delete" },
+        },
+    ) {
+        Box(Modifier.fillMaxSize()) {
+            Column(Modifier.fillMaxSize()) {
+                if (vm.selected.isNotEmpty()) {
+                    SelectionBar(
+                        count = vm.selected.size,
+                        onClear = vm::clearSelection,
+                        onDownload = { vm.bulkDownload(space) },
+                        onDelete = { vm.bulkDelete(space, path) },
+                    )
+                } else {
+                    BrowseTopBar(
+                        title = if (path.isEmpty()) space.name else path.substringAfterLast('/'),
+                        searchOpen = searchOpen,
+                        query = vm.searchQuery,
+                        onQueryChange = vm::search,
+                        onOpenSearch = { searchOpen = true },
+                        onCloseSearch = { searchOpen = false; vm.search("") },
+                        onOpenDrawer = { scope.launch { drawerState.open() } },
+                        initials = initialsOf(vm.prefs.username),
+                        onAvatarClick = { accountMenuOpen = true },
+                        accountMenuOpen = accountMenuOpen,
+                        onDismissAccountMenu = { accountMenuOpen = false },
+                        onSignOut = { accountMenuOpen = false; vm.signOut() },
                     )
                 }
-                if (vm.entries.isEmpty() && !vm.busy) {
-                    item {
-                        Text("Empty folder.", Modifier.padding(16.dp), style = MaterialTheme.typography.bodySmall)
+
+                if (path.isNotEmpty()) Breadcrumb(space, path, onNavigate = { p -> vm.open(space, p) })
+
+                if (vm.busy) CircularProgressIndicator(Modifier.padding(16.dp))
+                vm.error?.let { Text(it, color = MaterialTheme.colorScheme.error, modifier = Modifier.padding(16.dp)) }
+                vm.notice?.let { Text(it, Modifier.padding(horizontal = 16.dp), style = MaterialTheme.typography.bodySmall) }
+
+                val visible = vm.visibleEntries
+                LazyColumn(Modifier.fillMaxSize()) {
+                    items(visible, key = { it.path }) { entry ->
+                        EntryRow(
+                            entry, space, thumbs,
+                            selected = entry.path in vm.selected,
+                            onToggleSelect = { vm.toggleSelect(entry.path) },
+                            onOpen = { if (entry.isDir) vm.open(space, entry.path) else vm.openFile(space, entry) },
+                            onDownload = { vm.download(space, entry) },
+                            onRename = { actionEntry = entry; action = "rename" },
+                            onMove = { actionEntry = entry; action = "move" },
+                            onShare = { vm.share(space, entry) },
+                            onDelete = { actionEntry = entry; action = "delete" },
+                        )
+                    }
+                    if (visible.isEmpty() && !vm.busy) {
+                        item {
+                            Text(
+                                if (vm.searchQuery.isNotBlank()) "No files match \"${vm.searchQuery}\"" else "This folder is empty",
+                                Modifier.padding(24.dp),
+                                style = MaterialTheme.typography.bodySmall,
+                            )
+                        }
                     }
                 }
             }
-        }
 
-        FloatingActionButton(
-            onClick = onUpload,
-            modifier = Modifier
-                .align(Alignment.BottomEnd)
-                .padding(20.dp),
-        ) { Icon(Icons.Outlined.CloudUpload, contentDescription = "Upload file") }
+            UploadToasts(vm.uploads, Modifier.align(Alignment.BottomCenter).padding(bottom = 88.dp))
+
+            FloatingActionButton(
+                onClick = { fabOpen = true },
+                modifier = Modifier.align(Alignment.BottomEnd).padding(20.dp),
+            ) { Icon(Icons.Outlined.CloudUpload, contentDescription = "Add files") }
+        }
+    }
+
+    if (fabOpen) {
+        val sheetState = rememberModalBottomSheetState()
+        ModalBottomSheet(onDismissRequest = { fabOpen = false }, sheetState = sheetState) {
+            Column {
+                SheetAction(Icons.Outlined.UploadFile, "Upload files") { fabOpen = false; onUploadFiles() }
+                SheetAction(Icons.Outlined.DriveFolderUpload, "Upload folder") { fabOpen = false; onUploadFolder() }
+                SheetAction(Icons.Outlined.CreateNewFolder, "New folder") { fabOpen = false; newFolderName = ""; newFolderActive = true }
+            }
+        }
+    }
+
+    if (newFolderActive) {
+        NameDialog("New folder", "", "Folder name", onDismiss = { newFolderActive = false }) { name ->
+            vm.createFolder(space, path, name)
+            newFolderActive = false
+        }
     }
 
     val entry = actionEntry
@@ -637,10 +678,243 @@ fun BrowseScreen(vm: AppViewModel, space: Space, path: String, thumbs: ThumbLoad
 }
 
 @Composable
+private fun BrowseTopBar(
+    title: String,
+    searchOpen: Boolean,
+    query: String,
+    onQueryChange: (String) -> Unit,
+    onOpenSearch: () -> Unit,
+    onCloseSearch: () -> Unit,
+    onOpenDrawer: () -> Unit,
+    initials: String,
+    onAvatarClick: () -> Unit,
+    accountMenuOpen: Boolean,
+    onDismissAccountMenu: () -> Unit,
+    onSignOut: () -> Unit,
+) {
+    Row(
+        Modifier.fillMaxWidth().padding(horizontal = 4.dp, vertical = 6.dp).height(48.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        if (!searchOpen) {
+            IconButton(onClick = onOpenDrawer) { Icon(Icons.Outlined.Menu, contentDescription = "Spaces") }
+            Text(
+                title,
+                style = MaterialTheme.typography.titleLarge,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f).padding(horizontal = 4.dp),
+            )
+            IconButton(onClick = onOpenSearch) { Icon(Icons.Outlined.Search, contentDescription = "Search this space") }
+            Box {
+                Box(
+                    Modifier
+                        .size(32.dp)
+                        .clip(CircleShape)
+                        .background(MaterialTheme.colorScheme.primary)
+                        .clickable(onClick = onAvatarClick),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(initials, color = MaterialTheme.colorScheme.onPrimary, style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.SemiBold)
+                }
+                DropdownMenu(expanded = accountMenuOpen, onDismissRequest = onDismissAccountMenu) {
+                    DropdownMenuItem(text = { Text("Sign out") }, onClick = onSignOut)
+                }
+            }
+        } else {
+            IconButton(onClick = onCloseSearch) { Icon(Icons.AutoMirrored.Outlined.ArrowBack, contentDescription = "Close search") }
+            OutlinedTextField(
+                value = query,
+                onValueChange = onQueryChange,
+                placeholder = { Text("Search this space") },
+                singleLine = true,
+                modifier = Modifier.weight(1f),
+            )
+        }
+    }
+}
+
+@Composable
+private fun SelectionBar(count: Int, onClear: () -> Unit, onDownload: () -> Unit, onDelete: () -> Unit) {
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .background(MaterialTheme.colorScheme.primaryContainer)
+            .padding(horizontal = 12.dp, vertical = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        IconButton(onClick = onClear) { Icon(Icons.Outlined.Close, contentDescription = "Clear selection") }
+        Text("$count selected", style = MaterialTheme.typography.titleSmall, modifier = Modifier.weight(1f), color = MaterialTheme.colorScheme.onPrimaryContainer)
+        IconButton(onClick = onDownload) { Icon(Icons.Outlined.Download, contentDescription = "Download as zip") }
+        IconButton(onClick = onDelete) { Icon(Icons.Outlined.Delete, contentDescription = "Move to trash", tint = MaterialTheme.colorScheme.error) }
+    }
+}
+
+@Composable
+private fun Breadcrumb(space: Space, path: String, onNavigate: (String) -> Unit) {
+    val parts = path.split('/')
+    LazyRow(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+        item {
+            CrumbChip(space.name) { onNavigate("") }
+        }
+        var acc = ""
+        parts.forEachIndexed { i, part ->
+            acc = if (acc.isEmpty()) part else "$acc/$part"
+            val target = acc
+            val isLast = i == parts.size - 1
+            item {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text("/", color = MaterialTheme.colorScheme.outline, modifier = Modifier.padding(horizontal = 2.dp))
+                    if (isLast) {
+                        Text(part, style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold)
+                    } else {
+                        CrumbChip(part) { onNavigate(target) }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun CrumbChip(label: String, onClick: () -> Unit) {
+    Text(
+        label,
+        style = MaterialTheme.typography.labelLarge,
+        color = MaterialTheme.colorScheme.primary,
+        maxLines = 1,
+        overflow = TextOverflow.Ellipsis,
+        modifier = Modifier.widthIn(max = 140.dp).clickable(onClick = onClick),
+    )
+}
+
+@Composable
+private fun FilesDrawer(vm: AppViewModel, currentSpaceId: String, onNavigate: () -> Unit) {
+    Column(Modifier.fillMaxSize().padding(vertical = 8.dp)) {
+        Row(Modifier.padding(horizontal = 20.dp, vertical = 12.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            Icon(Icons.Outlined.Folder, contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(28.dp))
+            Text("Files", style = MaterialTheme.typography.titleLarge)
+        }
+        Text(
+            "SPACES",
+            style = MaterialTheme.typography.labelMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.padding(horizontal = 20.dp, vertical = 4.dp),
+        )
+        Column(Modifier.verticalScroll(rememberScrollState()).weight(1f)) {
+            vm.spaces.forEach { space ->
+                val active = space.id == currentSpaceId
+                Row(
+                    Modifier
+                        .fillMaxWidth()
+                        .background(if (active) MaterialTheme.colorScheme.primaryContainer else Color.Transparent)
+                        .clickable { vm.open(space, ""); onNavigate() }
+                        .padding(horizontal = 20.dp, vertical = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    Icon(
+                        if (space.isPersonal) Icons.Outlined.Folder else Icons.Outlined.People,
+                        contentDescription = null,
+                        tint = if (active) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.size(20.dp),
+                    )
+                    Column(Modifier.weight(1f)) {
+                        Text(
+                            space.name,
+                            style = MaterialTheme.typography.bodyLarge,
+                            fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal,
+                            color = if (active) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurface,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        if (!space.isPersonal) {
+                            Text(
+                                "${space.role.replaceFirstChar { it.uppercase() }} access",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                    }
+                }
+            }
+        }
+        HorizontalDivider()
+        Column(Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            vm.storageSummary?.let { StorageUsage(it) }
+            Text(vm.prefs.serverUrl, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Text(
+                "Version ${xyz.lagoland.dormer.BuildConfig.VERSION_NAME}",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                Text(vm.prefs.username, style = MaterialTheme.typography.bodySmall, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+                TextButton(onClick = { vm.signOut() }) { Text("Sign out") }
+            }
+        }
+    }
+}
+
+@Composable
+private fun SheetAction(icon: androidx.compose.ui.graphics.vector.ImageVector, label: String, onClick: () -> Unit) {
+    Row(
+        Modifier.fillMaxWidth().clickable(onClick = onClick).padding(horizontal = 20.dp, vertical = 14.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(16.dp),
+    ) {
+        Icon(icon, contentDescription = null)
+        Text(label, style = MaterialTheme.typography.bodyLarge)
+    }
+}
+
+@Composable
+private fun UploadToasts(uploads: List<UploadProgress>, modifier: Modifier = Modifier) {
+    if (uploads.isEmpty()) return
+    Column(modifier.fillMaxWidth().padding(horizontal = 12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        uploads.forEach { u ->
+            Surface(shape = RoundedCornerShape(10.dp), tonalElevation = 4.dp, modifier = Modifier.fillMaxWidth()) {
+                Column(Modifier.padding(10.dp)) {
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                        Text(u.name, style = MaterialTheme.typography.labelMedium, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
+                        Text(if (u.done) "Done" else "${u.progress}%", style = MaterialTheme.typography.labelSmall)
+                    }
+                    LinearProgressIndicator(progress = { u.progress / 100f }, modifier = Modifier.fillMaxWidth().padding(top = 6.dp))
+                }
+            }
+        }
+    }
+}
+
+private fun initialsOf(name: String): String {
+    val parts = name.trim().split(Regex("\\s+")).filter { it.isNotEmpty() }
+    if (parts.isEmpty()) return "?"
+    return if (parts.size == 1) parts[0].take(2).uppercase() else (parts[0].take(1) + parts.last().take(1)).uppercase()
+}
+
+/** A colored, extension-derived tile for a file with no thumbnail -- mirrors [xyz.lagoland.dormer.backup.Naming]'s sense of what a file "is", but for display only. */
+private fun iconFor(name: String): Pair<String, Color> {
+    val ext = name.substringAfterLast('.', "").lowercase()
+    return when (ext) {
+        "pdf" -> "PDF" to Color(0xFFC0392B)
+        "doc", "docx" -> "DOC" to Color(0xFF2E5FA3)
+        "xlsx", "csv" -> "XLS" to Color(0xFF3E8853)
+        "jpg", "jpeg", "png", "heic", "webp" -> "IMG" to Color(0xFF8E4BA8)
+        "mp4", "mkv", "mov" -> "VID" to Color(0xFFC23374)
+        "zip", "gz", "tar" -> "ZIP" to Color(0xFFB07A22)
+        "md", "txt" -> "TXT" to Color(0xFF64748B)
+        else -> (ext.take(3).uppercase().ifEmpty { "FILE" }) to Color(0xFF6B7A89)
+    }
+}
+
+@Composable
 private fun EntryRow(
     entry: Entry,
     space: Space,
     thumbs: ThumbLoader,
+    selected: Boolean,
+    onToggleSelect: () -> Unit,
     onOpen: () -> Unit,
     onDownload: () -> Unit,
     onRename: () -> Unit,
@@ -652,15 +926,17 @@ private fun EntryRow(
     Row(
         Modifier
             .fillMaxWidth()
+            .background(if (selected) MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.35f) else Color.Transparent)
             .clickable(onClick = onOpen)
-            .padding(12.dp),
+            .padding(horizontal = 8.dp, vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(12.dp),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
+        Checkbox(checked = selected, onCheckedChange = { onToggleSelect() })
         Box(
             Modifier
-                .size(48.dp)
-                .background(MaterialTheme.colorScheme.surfaceVariant),
+                .size(44.dp)
+                .background(MaterialTheme.colorScheme.surfaceVariant, RoundedCornerShape(8.dp)),
             contentAlignment = Alignment.Center,
         ) {
             if (entry.isDir) {
@@ -668,7 +944,7 @@ private fun EntryRow(
                     Icons.Outlined.Folder,
                     contentDescription = null,
                     tint = MaterialTheme.colorScheme.primary,
-                    modifier = Modifier.size(28.dp),
+                    modifier = Modifier.size(26.dp),
                 )
             } else {
                 val image: ImageBitmap? by produceState<ImageBitmap?>(null, entry.path) {
@@ -678,15 +954,20 @@ private fun EntryRow(
                 if (bitmap != null) {
                     Image(bitmap, entry.name, Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
                 } else {
-                    Icon(Icons.AutoMirrored.Outlined.InsertDriveFile, contentDescription = null)
+                    val (label, color) = iconFor(entry.name)
+                    Box(Modifier.fillMaxSize().background(color, RoundedCornerShape(8.dp)), contentAlignment = Alignment.Center) {
+                        Text(label, color = Color.White, style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold)
+                    }
                 }
             }
         }
         Column(Modifier.weight(1f)) {
-            Text(entry.name, style = MaterialTheme.typography.bodyLarge)
-            if (!entry.isDir) {
-                Text(humanSize(entry.size), style = MaterialTheme.typography.bodySmall)
-            }
+            Text(entry.name, style = MaterialTheme.typography.bodyLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(
+                if (entry.isDir) "Folder" else humanSize(entry.size),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
         }
         Box {
             IconButton(onClick = { menu = true }) {

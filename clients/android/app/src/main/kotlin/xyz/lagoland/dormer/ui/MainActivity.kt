@@ -69,8 +69,12 @@ private fun App() {
     ) { /* A refusal is not fatal: the backup reports what it could not read. */ }
 
     val filePicker = rememberLauncherForActivityResult(
-        ActivityResultContracts.OpenDocument()
-    ) { uri -> if (uri != null) vm.uploadFile(uri) }
+        ActivityResultContracts.OpenMultipleDocuments()
+    ) { uris -> if (uris.isNotEmpty()) vm.uploadFiles(uris) }
+
+    val folderUploadPicker = rememberLauncherForActivityResult(
+        ActivityResultContracts.OpenDocumentTree()
+    ) { uri -> if (uri != null) vm.uploadFolder(uri) }
 
     val vaultPicker = rememberLauncherForActivityResult(
         ActivityResultContracts.OpenDocumentTree()
@@ -135,8 +139,14 @@ private fun App() {
                     // be constructed before there is a server address, and on first
                     // launch there is not one.
                     val thumbs = remember(vm.prefs.serverUrl, vm.prefs.token) { ThumbLoader(vm.client()) }
-                    BackHandler { vm.up() }
-                    BrowseScreen(vm, screen.space, screen.path, thumbs) { filePicker.launch(arrayOf("*/*")) }
+                    // Disabled at the space root: there is nothing above it to go
+                    // "up" to, so back falls through to the system's own behavior.
+                    BackHandler(enabled = screen.path.isNotEmpty()) { vm.up() }
+                    BrowseScreen(
+                        vm, screen.space, screen.path, thumbs,
+                        onUploadFiles = { filePicker.launch(arrayOf("*/*")) },
+                        onUploadFolder = { folderUploadPicker.launch(null) },
+                    )
                 }
             }
         }
