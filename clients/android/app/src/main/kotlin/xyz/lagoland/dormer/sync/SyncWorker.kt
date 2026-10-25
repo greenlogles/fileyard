@@ -89,9 +89,14 @@ class SyncWorker(context: Context, params: WorkerParameters) : CoroutineWorker(c
             .setSmallIcon(android.R.drawable.stat_notify_sync)
             .setOngoing(true)
             .addAction(
-                android.R.drawable.ic_menu_close_clear_cancel,
-                "Cancel",
-                WorkManager.getInstance(applicationContext).createCancelPendingIntent(id),
+                android.app.Notification.Action.Builder(
+                    android.graphics.drawable.Icon.createWithResource(
+                        applicationContext,
+                        android.R.drawable.ic_menu_close_clear_cancel,
+                    ),
+                    "Cancel",
+                    WorkManager.getInstance(applicationContext).createCancelPendingIntent(id),
+                ).build(),
             )
         if (total > 0) builder.setProgress(total, progress, false)
         return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
