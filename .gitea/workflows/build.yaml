@@ -1,9 +1,9 @@
 # Build pipeline for Gitea Actions.
 #
 # Eight jobs. Three test the code -- against SQLite, against Postgres, and
-# against a real MinIO -- and five build it: server binaries, desktop clients,
-# an Android debug APK, the container image, and a release when a tag is
-# pushed.
+# against a real S3 server (SeaweedFS) -- and five build it: server binaries,
+# desktop clients, an Android debug APK, the container image, and a release
+# when a tag is pushed.
 #
 # All three test jobs gate the image push, because publishing a `latest` that
 # fails its own suite is worse than publishing nothing. The binaries job is
@@ -123,10 +123,11 @@ jobs:
   # silently without one -- so without this job they would never run at all.
   test-s3:
     runs-on: ubuntu-latest
-    # Started as a step rather than under `services:`, because MinIO needs the
-    # command `server /data` and a service container has no way to set one --
-    # the schema allows image, env, ports, volumes and options, but not the
-    # command. This is also the exact invocation used during development.
+    # Started as a step rather than under `services:`, because the server needs
+    # a command (`server -s3 ...`) and a service container has no way to set
+    # one -- the schema allows image, env, ports, volumes and options, but not
+    # the command. MinIO was used here until its images left quay.io and Docker
+    # Hub, which fails as "unauthorized" rather than "not found".
     steps:
       - uses: actions/checkout@v4
 
@@ -140,16 +141,16 @@ jobs:
           mkdir -p internal/webui/dist
           touch internal/webui/dist/index.html
 
-      # Reaching MinIO from this job depends on how the runner executes it,
+      # Reaching the server from this job depends on how the runner executes it,
       # and guessing wrong fails in the worst way: the tests skip silently and
       # the job passes having verified nothing.
       #
       # When the job itself runs in a container -- which act_runner does -- a
       # published port lands on the *host* and is unreachable from here. That is
       # what broke the first run. Sharing the job's own network namespace puts
-      # MinIO on this container's localhost instead, so the endpoint is the same
-      # 127.0.0.1:9000 either way and no port has to be free.
-      - name: Start MinIO
+      # the server on this container's localhost instead, so the endpoint is the same
+      # 127.0.0.1:8333 either way and no port has to be free.
+      - name: Start S3 server
         run: |
           set -e
           if docker inspect "$(hostname)" >/dev/null 2>&1; then
@@ -157,29 +158,34 @@ jobs:
             net_args="--network container:$(hostname)"
           else
             echo "host runner: publishing the port"
-            net_args="-p 127.0.0.1:9000:9000"
+            net_args="-p 127.0.0.1:8333:8333"
           fi
 
+          # Every test makes its own bucket, and SeaweedFS gives each bucket
+          # its own volumes. The defaults preallocate against a 30 GB limit
+          # and run out of slots after a handful of tests, which surfaces as
+          # InternalError on PUT -- hence the small limit and unbounded count.
           # shellcheck disable=SC2086
-          docker run -d --name dormer-minio $net_args \
-            -e MINIO_ROOT_USER=dormertest \
-            -e MINIO_ROOT_PASSWORD=dormertest123 \
-            quay.io/minio/minio:latest server /data
+          docker run -d --name dormer-s3 $net_args \
+            -e AWS_ACCESS_KEY_ID=dormertest \
+            -e AWS_SECRET_ACCESS_KEY=dormertest123 \
+            chrislusf/seaweedfs:latest server -s3 -dir=/data \
+            -volume.max=0 -master.volumeSizeLimitMB=64
 
           for i in $(seq 1 30); do
-            if curl -sf http://127.0.0.1:9000/minio/health/live >/dev/null; then
-              echo "minio is accepting connections"
+            if curl -s -o /dev/null http://127.0.0.1:8333/; then
+              echo "s3 is accepting connections"
               exit 0
             fi
             sleep 2
           done
-          echo "minio did not come up within 60s" >&2
-          docker logs dormer-minio >&2 || true
+          echo "s3 server did not come up within 60s" >&2
+          docker logs dormer-s3 >&2 || true
           exit 1
 
-      - name: Test against MinIO
+      - name: Test against S3
         env:
-          DORMER_TEST_S3_ENDPOINT: http://127.0.0.1:9000
+          DORMER_TEST_S3_ENDPOINT: http://127.0.0.1:8333
           DORMER_TEST_S3_KEY: dormertest
           DORMER_TEST_S3_SECRET: dormertest123
         run: |
@@ -206,9 +212,9 @@ jobs:
             exit 1
           fi
 
-      - name: Stop MinIO
+      - name: Stop S3 server
         if: always()
-        run: docker rm -f dormer-minio || true
+        run: docker rm -f dormer-s3 || true
 
   binaries:
     # Deliberately not gated on `test`: cross-compiling catches a different

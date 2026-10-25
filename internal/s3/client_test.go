@@ -18,9 +18,10 @@ import (
 // matches what the server computes byte for byte or every request fails, and no
 // amount of self-consistent unit testing detects a shared misunderstanding.
 //
-//	docker run -d --rm --name minio -p 19000:9000 \
-//	  -e MINIO_ROOT_USER=dormertest -e MINIO_ROOT_PASSWORD=dormertest123 \
-//	  quay.io/minio/minio:latest server /data
+//	docker run -d --rm --name s3 -p 127.0.0.1:19000:8333 \
+//	  -e AWS_ACCESS_KEY_ID=dormertest -e AWS_SECRET_ACCESS_KEY=dormertest123 \
+//	  chrislusf/seaweedfs:latest server -s3 -dir=/data \
+//	  -volume.max=0 -master.volumeSizeLimitMB=64
 //	DORMER_TEST_S3_ENDPOINT=http://127.0.0.1:19000 \
 //	  DORMER_TEST_S3_KEY=dormertest DORMER_TEST_S3_SECRET=dormertest123 go test ./internal/s3/
 func testClient(t *testing.T) *Client {
