@@ -83,6 +83,10 @@ export function Browser({
   const [actionMenu, setActionMenu] = useState<{ entry: Entry; top: number; right: number } | null>(null);
   const [notice, setNotice] = useState("");
   const [uploadMenuOpen, setUploadMenuOpen] = useState(false);
+  // Fixed rather than absolute: below 1100px the action row scrolls
+  // horizontally, and overflow-x:auto clips an absolutely placed menu to
+  // nothing, so on a phone the button appeared to do nothing.
+  const [uploadMenuPos, setUploadMenuPos] = useState<{ top: number; right: number } | null>(null);
 
   const fileInput = useRef<HTMLInputElement>(null);
   const folderInput = useRef<HTMLInputElement>(null);
@@ -131,11 +135,16 @@ export function Browser({
     const closeOnEscape = (ev: KeyboardEvent) => {
       if (ev.key === "Escape") setUploadMenuOpen(false);
     };
+    const close = () => setUploadMenuOpen(false);
     document.addEventListener("pointerdown", closeOutside);
     document.addEventListener("keydown", closeOnEscape);
+    document.addEventListener("scroll", close, true);
+    window.addEventListener("resize", close);
     return () => {
       document.removeEventListener("pointerdown", closeOutside);
       document.removeEventListener("keydown", closeOnEscape);
+      document.removeEventListener("scroll", close, true);
+      window.removeEventListener("resize", close);
     };
   }, [uploadMenuOpen]);
 
@@ -669,12 +678,17 @@ export function Browser({
             <>
               <button className="btn sm" onClick={() => setNewFolderOpen(true)}><Icon name="plus" size={16} /> New folder</button>
               <div className="dropdown upload-dropdown" data-upload-menu>
-                <button className="btn sm primary" onClick={() => setUploadMenuOpen((v) => !v)}
+                <button className="btn sm primary" onClick={(ev) => {
+                  const r = ev.currentTarget.getBoundingClientRect();
+                  setUploadMenuPos({ top: r.bottom + 6, right: Math.max(8, window.innerWidth - r.right) });
+                  setUploadMenuOpen((v) => !v);
+                }}
                   aria-haspopup="menu" aria-expanded={uploadMenuOpen}>
                   <Icon name="upload" size={16} /> Upload ▾
                 </button>
                 {uploadMenuOpen && (
-                  <div className="dropdown-menu" role="menu">
+                  <div className="dropdown-menu" role="menu"
+                    style={uploadMenuPos ? { position: "fixed", top: uploadMenuPos.top, right: uploadMenuPos.right } : undefined}>
                     <button role="menuitem" onClick={() => { setUploadMenuOpen(false); fileInput.current?.click(); }}>
                       <Icon name="upload" size={16} /> Upload files
                     </button>
