@@ -51,6 +51,8 @@ const (
 	ActionSpaceCreated   Action = "space.created"
 	ActionSpaceDeleted   Action = "space.deleted"
 	ActionSettingChanged Action = "settings.changed"
+	ActionMCPConnected   Action = "mcp.connected"
+	ActionMCPRevoked     Action = "mcp.revoked"
 )
 
 // Entry is one recorded event.

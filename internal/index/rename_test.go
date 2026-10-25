@@ -345,6 +345,34 @@ func TestUpsertKeepsAnExistingID(t *testing.T) {
 	}
 }
 
+func TestUpsertRefreshesFileTypeAndSearchMetadata(t *testing.T) {
+	f := newFixture(t)
+	ctx := context.Background()
+	writeAt(t, f.backend.Root(), "item.txt", "one")
+	if _, err := f.scanner.ScanSpace(ctx, f.spaceID); err != nil {
+		t.Fatal(err)
+	}
+	original, err := f.scanner.Get(ctx, f.spaceID, "item.txt")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	now := time.Now().Add(time.Second)
+	if err := f.scanner.Upsert(ctx, Entry{
+		SpaceID: f.spaceID, Path: "item.txt", Parent: "", Name: "item.txt",
+		IsDir: true, ModTime: now, ETag: MakeETag(0, now),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	got, err := f.scanner.Get(ctx, f.spaceID, "item.txt")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.ID != original.ID || !got.IsDir || got.Ext != "" {
+		t.Fatalf("refreshed entry = %+v; want same ID and directory metadata", got)
+	}
+}
+
 // Every change carries the identity of the file it describes, not just its path.
 func TestEveryChangeCarriesAFileID(t *testing.T) {
 	f := newFixture(t)

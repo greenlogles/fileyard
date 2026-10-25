@@ -114,6 +114,58 @@ func TestWriteWithAMatchingETagSucceeds(t *testing.T) {
 	}
 }
 
+func TestWriteNewNeverReplacesAnExistingFile(t *testing.T) {
+	svc, _, spaceID, _ := newTrashFixture(t)
+	ctx := context.Background()
+	writeVia(t, svc, spaceID, "doc.txt", "original")
+
+	if _, err := svc.WriteNew(ctx, spaceID, "doc.txt", strings.NewReader("replacement")); !errors.Is(err, ErrExists) {
+		t.Fatalf("WriteNew error = %v, want ErrExists", err)
+	}
+	if got := readVia(t, svc, spaceID, "doc.txt"); got != "original" {
+		t.Fatalf("WriteNew replaced existing content with %q", got)
+	}
+}
+
+func TestConditionalMoveAndCopyRefuseStaleOrOccupiedTargets(t *testing.T) {
+	for _, operation := range []struct {
+		name string
+		run  func(*Service, context.Context, string, string, string, string) (*Entry, error)
+	}{
+		{name: "move", run: (*Service).MoveIfMatch},
+		{name: "copy", run: (*Service).CopyIfMatch},
+	} {
+		t.Run(operation.name, func(t *testing.T) {
+			svc, _, spaceID, _ := newTrashFixture(t)
+			ctx := context.Background()
+			writeVia(t, svc, spaceID, "source.txt", "first")
+			stale, err := svc.Stat(ctx, spaceID, "source.txt")
+			if err != nil {
+				t.Fatal(err)
+			}
+			writeVia(t, svc, spaceID, "source.txt", "changed")
+			if _, err := operation.run(svc, ctx, spaceID, "source.txt", "target.txt", stale.ETag); !errors.Is(err, ErrConflict) {
+				t.Fatalf("stale ETag error = %v, want ErrConflict", err)
+			}
+
+			current, err := svc.Stat(ctx, spaceID, "source.txt")
+			if err != nil {
+				t.Fatal(err)
+			}
+			writeVia(t, svc, spaceID, "target.txt", "keep me")
+			if _, err := operation.run(svc, ctx, spaceID, "source.txt", "target.txt", current.ETag); !errors.Is(err, ErrExists) {
+				t.Fatalf("occupied target error = %v, want ErrExists", err)
+			}
+			if got := readVia(t, svc, spaceID, "source.txt"); got != "changed" {
+				t.Fatalf("refused operation changed source to %q", got)
+			}
+			if got := readVia(t, svc, spaceID, "target.txt"); got != "keep me" {
+				t.Fatalf("refused operation replaced target with %q", got)
+			}
+		})
+	}
+}
+
 // The refusal has to carry enough for the client to decide in one round trip.
 func TestAConflictReportsTheServersCurrentState(t *testing.T) {
 	svc, _, spaceID, _ := newTrashFixture(t)

@@ -19,6 +19,7 @@ import (
 	"github.com/greenlogles/dormer/internal/dav"
 	"github.com/greenlogles/dormer/internal/files"
 	"github.com/greenlogles/dormer/internal/index"
+	"github.com/greenlogles/dormer/internal/mcpauth"
 	"github.com/greenlogles/dormer/internal/notify"
 	"github.com/greenlogles/dormer/internal/oidc"
 	"github.com/greenlogles/dormer/internal/quota"
@@ -58,6 +59,8 @@ type Server struct {
 	quota     *quota.Service
 	oidc      *oidc.Provider
 	oidcLink  *oidc.Linker
+	mcpAuth   *mcpauth.Service
+	mcp       http.Handler
 	dav       http.Handler
 	ui        http.Handler
 }
@@ -83,6 +86,8 @@ type Deps struct {
 	Quota     *quota.Service
 	OIDC      *oidc.Provider
 	OIDCLink  *oidc.Linker
+	MCPAuth   *mcpauth.Service
+	MCP       http.Handler
 	DAV       http.Handler
 	UI        http.Handler
 }
@@ -94,8 +99,9 @@ func New(d Deps) *Server {
 		idx: d.Index, links: d.Links, thumbs: d.Thumbs,
 		notify: d.Notify, twofa: d.TwoFA, audit: d.Audit, watcher: d.Watcher, settings: d.Settings,
 		oidc: d.OIDC, oidcLink: d.OIDCLink, versions: d.Versions, selfcheck: d.SelfCheck,
-		quota: d.Quota,
-		dav:   d.DAV, ui: d.UI,
+		quota:   d.Quota,
+		mcpAuth: d.MCPAuth, mcp: d.MCP,
+		dav: d.DAV, ui: d.UI,
 	}
 }
 
@@ -118,6 +124,33 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /api/auth/invite/{token}", s.handleAcceptInvite)
 	mux.HandleFunc("GET /api/auth/setup", s.handleSetupStatus)
 	mux.HandleFunc("POST /api/auth/setup", s.handleSetup)
+	if s.mcpAuth != nil && s.mcp != nil {
+		mux.HandleFunc("GET /.well-known/oauth-protected-resource", s.handleMCPProtectedResourceMetadata)
+		mux.HandleFunc("GET /.well-known/oauth-protected-resource/mcp", s.handleMCPProtectedResourceMetadata)
+		mux.HandleFunc("GET /.well-known/oauth-authorization-server", s.handleMCPAuthorizationServerMetadata)
+		mux.HandleFunc("POST /oauth/register", s.handleMCPRegister)
+		mux.HandleFunc("GET /oauth/authorize", s.handleMCPAuthorize)
+		mux.HandleFunc("POST /oauth/authorize", s.handleMCPAuthorize)
+		mux.HandleFunc("POST /oauth/token", s.handleMCPToken)
+		mux.HandleFunc("POST /oauth/revoke", s.handleMCPRevokeToken)
+		mux.Handle("/mcp", s.mcp)
+	} else {
+		// These paths are reserved even while MCP is disabled. Without explicit
+		// handlers the UI catch-all below would return index.html with status 200,
+		// making clients report a protocol error instead of "not configured".
+		for _, pattern := range []string{
+			"/.well-known/oauth-protected-resource",
+			"/.well-known/oauth-protected-resource/mcp",
+			"/.well-known/oauth-authorization-server",
+			"/oauth/register",
+			"/oauth/authorize",
+			"/oauth/token",
+			"/oauth/revoke",
+			"/mcp",
+		} {
+			mux.HandleFunc(pattern, http.NotFound)
+		}
+	}
 
 	// Public share links. Authenticated by token, never by session.
 	mux.HandleFunc("POST /api/public/{token}", s.handlePublicInfo)
@@ -145,6 +178,13 @@ func (s *Server) Handler() http.Handler {
 	authed.HandleFunc("GET /api/me/tokens", s.handleListAppTokens)
 	authed.HandleFunc("POST /api/me/tokens", s.handleCreateAppToken)
 	authed.HandleFunc("DELETE /api/me/tokens/{tokenId}", s.handleRevokeAppToken)
+	// Keep previously issued connections visible and revocable even while the
+	// public MCP endpoint is disabled. Their tokens are inert in that state, but
+	// an operator may later re-enable it.
+	if s.mcpAuth != nil {
+		authed.HandleFunc("GET /api/me/mcp-connections", s.handleListMCPConnections)
+		authed.HandleFunc("DELETE /api/me/mcp-connections/{connectionId}", s.handleRevokeMCPConnection)
+	}
 
 	authed.HandleFunc("GET /api/spaces", s.handleListSpaces)
 	authed.HandleFunc("POST /api/spaces", s.handleCreateSpace)
@@ -483,6 +523,11 @@ type statusRecorder struct {
 	status  int
 	written int64
 }
+
+// Unwrap lets http.ResponseController reach optional transport capabilities on
+// the real writer. Streamable HTTP uses Flush for SSE responses; hiding it in
+// logging middleware makes an otherwise valid MCP request hang until close.
+func (r *statusRecorder) Unwrap() http.ResponseWriter { return r.ResponseWriter }
 
 func (r *statusRecorder) WriteHeader(code int) {
 	r.status = code

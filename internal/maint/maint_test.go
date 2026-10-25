@@ -3,6 +3,7 @@ package maint
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -122,6 +123,40 @@ func TestImportRejectsWrongVersion(t *testing.T) {
 	bad := `{"version": 999, "users": []}`
 	if _, err := Import(ctx, d, strings.NewReader(bad)); err == nil {
 		t.Fatal("a future dump version was accepted")
+	}
+}
+
+func TestImportAcceptsVersionOneAndRestoresLegacyTokenScope(t *testing.T) {
+	ctx := context.Background()
+	src := dbtest.Open(t)
+	seed(t, src)
+	var current bytes.Buffer
+	if _, err := Export(ctx, src, &current); err != nil {
+		t.Fatal(err)
+	}
+	var old map[string]any
+	if err := json.Unmarshal(current.Bytes(), &old); err != nil {
+		t.Fatal(err)
+	}
+	old["version"] = float64(1)
+	for _, raw := range old["appTokens"].([]any) {
+		delete(raw.(map[string]any), "scopes")
+	}
+	body, err := json.Marshal(old)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	dst := dbtest.Open(t)
+	if _, err := Import(ctx, dst, bytes.NewReader(body)); err != nil {
+		t.Fatalf("import version 1: %v", err)
+	}
+	var scopes string
+	if err := dst.QueryRowContext(ctx, `SELECT scopes FROM app_tokens WHERE id = ?`, "t1").Scan(&scopes); err != nil {
+		t.Fatal(err)
+	}
+	if scopes != "legacy:full" {
+		t.Fatalf("restored scope = %q, want legacy:full", scopes)
 	}
 }
 

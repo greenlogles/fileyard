@@ -704,6 +704,23 @@ someone's delete and tell nobody. The 412 says `"deleted": true` for that case.
 What the server never does is merge, pick a winner, or resolve silently.
 Versioning and OIDC are built.
 
+**Remote MCP is built and opt-in.** `/mcp` uses stateless Streamable HTTP and a
+dedicated OAuth authorization-code flow with PKCE; dynamic client registration
+and Client ID Metadata Documents cover Claude, ChatGPT, and other conforming
+clients without pre-provisioned secrets. MCP credentials are deliberately
+distinct from `dmr_` app tokens. Consent records read or write access per space
+(and preserves any live folder cap), while every tool call intersects that cap
+with the user's current Dormer role.
+
+The read surface combines live directory listings with a rebuildable, bounded
+content index: full-text/document extraction, filename/extension/date filters,
+image and common-video metadata, and ZIP/TAR manifests. It never runs extraction
+on the filesystem scanner's hot path. The write surface creates folders and
+UTF-8 text/code files, conditionally replaces content, conditionally moves or
+copies paths, and moves deletions to recoverable trash. Existing-path changes
+require an ETag and create/copy destinations must be absent; permanent deletion
+is intentionally not exposed.
+
 ### Backlog
 
 Raised and not yet built. Ordered roughly by how much they change the shape of

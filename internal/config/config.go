@@ -5,6 +5,7 @@ package config
 import (
 	"flag"
 	"fmt"
+	"net/url"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -151,6 +152,20 @@ type Config struct {
 	// rendered page, so both are gated together.
 	APIDocs string
 
+	// MCP exposes the optional remote Model Context Protocol endpoint and its
+	// embedded OAuth authorization server. It is off by default: enabling it
+	// makes BaseURL a security boundary and therefore requires a public HTTPS
+	// origin rather than a Host header inferred from each request.
+	MCP bool
+	// MCPWorkers bounds document/media analysis. Extraction handles input an
+	// account can upload, so both concurrency and input size are explicit.
+	MCPWorkers int
+	// MCPMaxAnalyzeBytes skips content extraction above this size. File metadata
+	// and ordinary downloads remain available. Zero means no size cap.
+	MCPMaxAnalyzeBytes int64
+	// MCPMaxTextBytes caps extracted or AI-created text per file.
+	MCPMaxTextBytes int64
+
 	// Bootstrap admin, applied only when the user table is empty.
 	AdminEmail    string
 	AdminPassword string
@@ -228,6 +243,10 @@ func Default() Config {
 		Watch:               WatchAuto,
 		RescanInterval:      time.Hour,
 		APIDocs:             "auth",
+		MCP:                 false,
+		MCPWorkers:          min(runtime.GOMAXPROCS(0), 2),
+		MCPMaxAnalyzeBytes:  64 << 20,
+		MCPMaxTextBytes:     1 << 20,
 		HashBackfill:        true,
 		HashBackfillPause:   5 * time.Second,
 		HashBackfillMaxSize: 0,
@@ -292,6 +311,10 @@ func LoadWith(args []string, register func(*flag.FlagSet)) (Config, error) {
 	envBool("DORMER_VERSIONING", &c.Versioning)
 	envInt("DORMER_VERSION_KEEP", &c.VersionKeep)
 	envDur("DORMER_VERSION_RETENTION", &c.VersionRetention)
+	envBool("DORMER_MCP", &c.MCP)
+	envInt("DORMER_MCP_WORKERS", &c.MCPWorkers)
+	envInt64("DORMER_MCP_MAX_ANALYZE_BYTES", &c.MCPMaxAnalyzeBytes)
+	envInt64("DORMER_MCP_MAX_TEXT_BYTES", &c.MCPMaxTextBytes)
 
 	fs := flag.NewFlagSet(strings.ToLower(AppName), flag.ContinueOnError)
 	fs.StringVar(&c.Addr, "addr", c.Addr, "listen address")
@@ -327,6 +350,10 @@ func LoadWith(args []string, register func(*flag.FlagSet)) (Config, error) {
 	fs.IntVar(&c.VersionKeep, "version-keep", c.VersionKeep, "versions kept per file, 0 for unlimited")
 	fs.DurationVar(&c.VersionRetention, "version-retention", c.VersionRetention, "discard versions older than this, 0 to keep by count only")
 	fs.Int64Var(&c.MaxUploadBytes, "max-upload-bytes", c.MaxUploadBytes, "per-file upload cap, 0 for unlimited")
+	fs.BoolVar(&c.MCP, "mcp", c.MCP, "expose the OAuth-protected remote MCP endpoint")
+	fs.IntVar(&c.MCPWorkers, "mcp-workers", c.MCPWorkers, "concurrent MCP metadata and text extraction workers")
+	fs.Int64Var(&c.MCPMaxAnalyzeBytes, "mcp-max-analyze-bytes", c.MCPMaxAnalyzeBytes, "largest file analyzed for MCP search, 0 for unlimited")
+	fs.Int64Var(&c.MCPMaxTextBytes, "mcp-max-text-bytes", c.MCPMaxTextBytes, "maximum extracted or MCP-created text bytes per file")
 
 	if register != nil {
 		register(fs)
@@ -380,6 +407,7 @@ func (c Config) Editable(name string) bool {
 }
 
 func (c *Config) validate() error {
+	c.BaseURL = strings.TrimSuffix(strings.TrimSpace(c.BaseURL), "/")
 	if c.Data == "" {
 		return fmt.Errorf("data directory must not be empty")
 	}
@@ -453,6 +481,22 @@ func (c *Config) validate() error {
 	if _, ok := apidocs.ParseMode(c.APIDocs); !ok {
 		return fmt.Errorf("unknown api-docs %q: want auth, admin, or off", c.APIDocs)
 	}
+	if c.MCP {
+		base, err := url.Parse(c.BaseURL)
+		if err != nil || !strings.EqualFold(base.Scheme, "https") || base.Host == "" ||
+			base.User != nil || (base.Path != "" && base.Path != "/") || base.RawQuery != "" || base.Fragment != "" {
+			return fmt.Errorf("mcp requires base-url to be an https origin without a path, query, or fragment")
+		}
+		if c.MCPWorkers < 1 {
+			return fmt.Errorf("mcp-workers must be at least 1, got %d", c.MCPWorkers)
+		}
+		if c.MCPMaxAnalyzeBytes < 0 {
+			return fmt.Errorf("mcp-max-analyze-bytes cannot be negative, got %d", c.MCPMaxAnalyzeBytes)
+		}
+		if c.MCPMaxTextBytes < 1 {
+			return fmt.Errorf("mcp-max-text-bytes must be positive, got %d", c.MCPMaxTextBytes)
+		}
+	}
 
 	if c.HashBackfillPause < 0 {
 		return fmt.Errorf("hash-backfill-pause cannot be negative, got %s", c.HashBackfillPause)
@@ -476,8 +520,6 @@ func (c *Config) validate() error {
 	if (c.AdminEmail == "") != (c.AdminPassword == "") {
 		return fmt.Errorf("admin email and password must be set together")
 	}
-	c.BaseURL = strings.TrimSuffix(c.BaseURL, "/")
-
 	return nil
 }
 

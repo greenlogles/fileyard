@@ -98,6 +98,12 @@ services:
       # Public origin, used for invite and share links. Set it when running
       # behind a reverse proxy, or those links point at the container.
       DORMER_BASE_URL: ${DORMER_BASE_URL:-}
+      # Remote MCP for Claude/ChatGPT. It stays off unless explicitly enabled,
+      # and requires DORMER_BASE_URL to be a public HTTPS origin.
+      DORMER_MCP: ${DORMER_MCP:-false}
+      DORMER_MCP_WORKERS: ${DORMER_MCP_WORKERS:-}
+      DORMER_MCP_MAX_ANALYZE_BYTES: ${DORMER_MCP_MAX_ANALYZE_BYTES:-}
+      DORMER_MCP_MAX_TEXT_BYTES: ${DORMER_MCP_MAX_TEXT_BYTES:-}
       # bootstrap the first admin on an empty database
       DORMER_ADMIN_EMAIL: ${DORMER_ADMIN_EMAIL:-}
       DORMER_ADMIN_PASSWORD: ${DORMER_ADMIN_PASSWORD:-}

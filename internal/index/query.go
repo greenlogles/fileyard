@@ -34,6 +34,14 @@ func (s *Scanner) Get(ctx context.Context, spaceID, filePath string) (*Entry, er
 	return scanEntry(row)
 }
 
+// GetByID resolves the stable file identity carried by MCP search results.
+// Authorization still happens against the resolved (space, path); knowing an
+// opaque ID alone never grants access.
+func (s *Scanner) GetByID(ctx context.Context, fileID string) (*Entry, error) {
+	row := s.db.QueryRowContext(ctx, selectEntry+` WHERE id = ?`, fileID)
+	return scanEntry(row)
+}
+
 // List returns the indexed children of a directory, directories first.
 func (s *Scanner) List(ctx context.Context, spaceID, dir string) ([]Entry, error) {
 	clean, err := vfs.CleanPath(dir)

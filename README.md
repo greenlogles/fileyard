@@ -157,6 +157,10 @@ Every flag has a `DORMER_`-prefixed environment variable.
 | `--addr` | `DORMER_ADDR` | `:8080` | Listen address |
 | `--data` | `DORMER_DATA` | `./data` | Holds `spaces/` and `dormer.db` |
 | `--base-url` | `DORMER_BASE_URL` | derived | External origin for share and invite links |
+| `--mcp` | `DORMER_MCP` | `false` | Expose the OAuth-protected remote MCP endpoint. Requires an HTTPS base URL |
+| `--mcp-workers` | `DORMER_MCP_WORKERS` | `min(NumCPU,2)` | Bounded document and media analysis workers |
+| `--mcp-max-analyze-bytes` | `DORMER_MCP_MAX_ANALYZE_BYTES` | `67108864` | Skip content/format analysis above this size; `0` is unlimited |
+| `--mcp-max-text-bytes` | `DORMER_MCP_MAX_TEXT_BYTES` | `1048576` | Maximum extracted or AI-created text per file |
 | `--trash-retention` | `DORMER_TRASH_RETENTION` | `720h` | How long deleted files survive |
 | `--max-upload-bytes` | `DORMER_MAX_UPLOAD_BYTES` | `0` | Per-file cap, 0 for unlimited |
 | `--watch` | `DORMER_WATCH` | `auto` | Filesystem watcher. `auto` disables it on NFS/SMB/FUSE, where inotify misses other machines' changes |
@@ -176,12 +180,53 @@ Every flag has a `DORMER_`-prefixed environment variable.
 | — | `DORMER_SMTP_HOST` / `_PORT` / `_USER` / `_PASS` / `_FROM` | — | Optional. Sends notification and invite emails. Nothing breaks when unset — invites fall back to a link you copy yourself |
 
 Behind a reverse proxy, set `--base-url` so share links are correct, and do not
-impose a request timeout on `/api/spaces/*/zip` or file downloads — they are
-legitimately long-lived.
+buffer or impose a request timeout on `/mcp`, `/api/spaces/*/zip`, or file
+downloads — streaming MCP responses and large transfers are legitimately
+long-lived. Preserve the original `Host` header (the normal proxy default), as
+MCP rejects requests for an origin other than the configured base URL.
 
 SMTP is set with the flags above, not from the web UI — but once it's set,
 **Administration → Email** sends a one-off test message so you find out
 whether it actually delivers before an invite silently goes nowhere.
+
+## Claude and ChatGPT over MCP
+
+The remote MCP endpoint is disabled by default. Give Dormer a stable public
+HTTPS origin and opt in:
+
+```bash
+DORMER_BASE_URL=https://files.example.com DORMER_MCP=true dormer --data /srv/files
+```
+
+Add `https://files.example.com/mcp` as the remote MCP server in Claude or
+ChatGPT. The client discovers Dormer's OAuth endpoints, opens a browser for
+sign-in and consent, and receives a dedicated MCP token. Dormer supports both
+dynamic client registration and OAuth Client ID Metadata Documents, with
+authorization code + PKCE. Existing `dmr_` app tokens are deliberately not
+accepted at `/mcp`.
+
+Consent is per space and optionally per folder, with separate read and write
+access. Every MCP call rechecks the user's current Dormer membership, so
+removing a member or narrowing a grant takes effect without waiting for a token
+to expire. Connected clients can be reviewed and revoked under **Settings → AI
+connections**.
+
+Read tools can search by full text, extension, RE2 filename expression, created
+or modified time, and sorting. “Created” uses an embedded capture/document date
+when present and otherwise the date Dormer first indexed the file. Tools inspect
+JPEG/PNG/GIF/WebP/BMP/TIFF dimensions and EXIF dates,
+MP4/MOV/M4A/WebM/MKV duration, resolution, and codecs, plus ZIP/TAR/TGZ
+contents; and extract text from
+PDF, DOCX, XLSX, PPTX, OpenDocument, EPUB, HTML, and plain-text files. There is
+no OCR. Analysis is a rebuildable background index, so a newly added document
+may take a moment to become full-text searchable.
+
+Write consent enables folder creation, UTF-8 text/code-file creation and
+replacement (for recognized text extensions), copy, move, rename, and
+recoverable deletion to trash. Replacements, moves,
+copies, and trash operations require the file's current ETag, and destinations
+must not already exist; the MCP server never silently overwrites a conflicting
+file and exposes no permanent-delete tool.
 
 ## File history
 

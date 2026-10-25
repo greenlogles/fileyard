@@ -25,6 +25,7 @@ const (
 	oidcStateCookie    = "dormer_oidc_state"
 	oidcNonceCookie    = "dormer_oidc_nonce"
 	oidcVerifierCookie = "dormer_oidc_verifier"
+	oidcReturnCookie   = "dormer_oidc_return"
 	// oidcFlowTTL bounds an abandoned sign-in.
 	oidcFlowTTL = 10 * time.Minute
 )
@@ -55,6 +56,15 @@ func (s *Server) handleOIDCStart(w http.ResponseWriter, r *http.Request) {
 	s.setFlowCookie(w, r, oidcStateCookie, state)
 	s.setFlowCookie(w, r, oidcNonceCookie, nonce)
 	s.setFlowCookie(w, r, oidcVerifierCookie, verifier)
+	// Preserve an MCP consent request across an optional SSO round trip. Only
+	// this exact internal endpoint is accepted, so the cookie cannot become an
+	// open redirect even if someone crafts the login-page query string.
+	returnTo := r.URL.Query().Get("return")
+	if strings.HasPrefix(returnTo, "/oauth/authorize?") {
+		s.setFlowCookie(w, r, oidcReturnCookie, returnTo)
+	} else {
+		s.takeFlowCookie(w, r, oidcReturnCookie)
+	}
 	http.Redirect(w, r, authURL, http.StatusFound)
 }
 
@@ -69,6 +79,7 @@ func (s *Server) handleOIDCCallback(w http.ResponseWriter, r *http.Request) {
 	state := s.takeFlowCookie(w, r, oidcStateCookie)
 	nonce := s.takeFlowCookie(w, r, oidcNonceCookie)
 	verifier := s.takeFlowCookie(w, r, oidcVerifierCookie)
+	returnTo := s.takeFlowCookie(w, r, oidcReturnCookie)
 
 	if e := r.URL.Query().Get("error"); e != "" {
 		desc := r.URL.Query().Get("error_description")
@@ -153,7 +164,10 @@ func (s *Server) handleOIDCCallback(w http.ResponseWriter, r *http.Request) {
 		UserID: user.ID, Action: audit.ActionLoginSuccess, IP: s.clientIP(r),
 		Detail: "single sign-on",
 	})
-	http.Redirect(w, r, "/", http.StatusFound)
+	if !strings.HasPrefix(returnTo, "/oauth/authorize?") {
+		returnTo = "/"
+	}
+	http.Redirect(w, r, returnTo, http.StatusFound)
 }
 
 // oidcFail returns the browser to the login page carrying a message, since the

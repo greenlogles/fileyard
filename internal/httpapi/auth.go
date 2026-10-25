@@ -184,6 +184,11 @@ func (s *Server) handleChangePassword(w http.ResponseWriter, r *http.Request) {
 	if err := s.auth.RevokeAllAppTokens(r.Context(), u.ID); err != nil {
 		s.log.Warn("could not revoke app tokens after password change", "user", u.ID, "error", err)
 	}
+	if s.mcpAuth != nil {
+		if err := s.mcpAuth.RevokeAllForUser(r.Context(), u.ID); err != nil {
+			s.log.Warn("could not revoke MCP connections after password change", "user", u.ID, "error", err)
+		}
+	}
 	s.audit.Record(r.Context(), audit.Entry{
 		UserID: u.ID, Action: audit.ActionPasswordChange, IP: s.clientIP(r),
 	})

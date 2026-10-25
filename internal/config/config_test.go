@@ -126,3 +126,37 @@ func TestRescanIntervalFloor(t *testing.T) {
 		t.Fatal("Load accepted a rescan interval below the 1m floor")
 	}
 }
+
+func TestMCPRequiresHTTPSBaseURL(t *testing.T) {
+	for _, args := range [][]string{
+		{"--mcp"},
+		{"--mcp", "--base-url", "http://files.example.test"},
+		{"--mcp", "--base-url", "https://"},
+		{"--mcp", "--base-url", "https://files.example.test/unserved-prefix"},
+	} {
+		if _, err := Load(args); err == nil {
+			t.Fatalf("Load(%q) enabled MCP without an HTTPS base URL", args)
+		}
+	}
+
+	c, err := Load([]string{"--mcp", "--base-url", "https://files.example.test/"})
+	if err != nil {
+		t.Fatalf("Load with HTTPS base URL: %v", err)
+	}
+	if c.BaseURL != "https://files.example.test" {
+		t.Fatalf("BaseURL = %q, want trailing slash removed", c.BaseURL)
+	}
+}
+
+func TestMCPExtractionLimits(t *testing.T) {
+	tests := [][]string{
+		{"--mcp", "--base-url", "https://files.example.test", "--mcp-workers", "0"},
+		{"--mcp", "--base-url", "https://files.example.test", "--mcp-max-analyze-bytes", "-1"},
+		{"--mcp", "--base-url", "https://files.example.test", "--mcp-max-text-bytes", "0"},
+	}
+	for _, args := range tests {
+		if _, err := Load(args); err == nil {
+			t.Errorf("Load(%q) accepted an unsafe MCP extraction limit", args)
+		}
+	}
+}

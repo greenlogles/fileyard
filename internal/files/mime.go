@@ -46,11 +46,11 @@ var mimeByExt = map[string]string{
 	"ods":  "application/vnd.oasis.opendocument.spreadsheet",
 
 	// text and code
-	"txt": "text/plain", "md": "text/markdown", "log": "text/plain",
+	"txt": "text/plain", "md": "text/markdown", "markdown": "text/markdown", "log": "text/plain",
 	"csv": "text/csv", "tsv": "text/tab-separated-values",
-	"json": "application/json", "xml": "application/xml", "yaml": "application/yaml",
+	"json": "application/json", "jsonl": "application/x-ndjson", "xml": "application/xml", "yaml": "application/yaml",
 	"yml": "application/yaml", "toml": "application/toml", "ini": "text/plain",
-	"html": "text/html", "htm": "text/html", "css": "text/css",
+	"html": "text/html", "htm": "text/html", "xhtml": "application/xhtml+xml", "rtf": "application/rtf", "css": "text/css",
 	"js": "text/javascript", "ts": "text/typescript", "tsx": "text/typescript",
 	"jsx": "text/javascript", "go": "text/x-go", "py": "text/x-python",
 	"rs": "text/x-rust", "c": "text/x-c", "h": "text/x-c", "cpp": "text/x-c++",
@@ -117,16 +117,18 @@ var directPlayVideo = map[string]bool{
 	"mp4": true, "m4v": true, "webm": true, "ogv": true,
 }
 
-
-
 var previewableText = map[string]bool{
-	"txt": true, "md": true, "log": true, "csv": true, "tsv": true,
-	"json": true, "xml": true, "yaml": true, "yml": true, "toml": true,
-	"ini": true, "conf": true, "html": true, "htm": true, "css": true,
+	"txt": true, "md": true, "markdown": true, "log": true, "csv": true, "tsv": true,
+	"json": true, "jsonl": true, "xml": true, "yaml": true, "yml": true, "toml": true,
+	"ini": true, "conf": true, "html": true, "htm": true, "xhtml": true, "rtf": true, "css": true,
 	"js": true, "ts": true, "tsx": true, "jsx": true, "go": true,
 	"py": true, "rs": true, "c": true, "h": true, "cpp": true,
 	"java": true, "rb": true, "php": true, "sh": true, "sql": true,
 }
+
+// IsText reports whether an extension denotes a text or source-code format
+// Dormer can safely preview and accept from text-only automation surfaces.
+func IsText(ext string) bool { return previewableText[ext] }
 
 var previewableAudio = map[string]bool{
 	"mp3": true, "m4a": true, "aac": true, "ogg": true,

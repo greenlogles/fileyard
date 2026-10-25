@@ -19,12 +19,15 @@ import (
 	"github.com/greenlogles/dormer/internal/audit"
 	"github.com/greenlogles/dormer/internal/auth"
 	"github.com/greenlogles/dormer/internal/config"
+	"github.com/greenlogles/dormer/internal/content"
 	"github.com/greenlogles/dormer/internal/dav"
 	"github.com/greenlogles/dormer/internal/db"
 	"github.com/greenlogles/dormer/internal/files"
 	"github.com/greenlogles/dormer/internal/httpapi"
 	"github.com/greenlogles/dormer/internal/index"
 	"github.com/greenlogles/dormer/internal/mail"
+	"github.com/greenlogles/dormer/internal/mcpauth"
+	"github.com/greenlogles/dormer/internal/mcpserver"
 	"github.com/greenlogles/dormer/internal/notify"
 	"github.com/greenlogles/dormer/internal/oidc"
 	"github.com/greenlogles/dormer/internal/quota"
@@ -170,6 +173,22 @@ func run(args []string) error {
 			"allow_signup", cfg.OIDCAllowSignup)
 	}
 
+	// Keep the authority service available even while the endpoint is disabled.
+	// A password change must revoke credentials issued during an earlier period
+	// when MCP was enabled, or those credentials would become live again the
+	// next time the operator turns it on.
+	mcpAuthSvc := mcpauth.New(database, authSvc, spaceSvc, cfg.BaseURL)
+	var mcpHandler http.Handler
+	if cfg.MCP {
+		contentSvc := content.New(database, fileSvc, idx, content.Config{
+			Workers: cfg.MCPWorkers, MaxFileBytes: cfg.MCPMaxAnalyzeBytes, MaxTextBytes: cfg.MCPMaxTextBytes,
+		}, log)
+		mcpHandler = mcpserver.New(mcpAuthSvc, fileSvc, trashSvc, idx, contentSvc,
+			cfg.BaseURL, cfg.MCPMaxTextBytes, version, log)
+		go contentSvc.Run(ctx)
+		log.Info("remote MCP enabled", "endpoint", cfg.BaseURL+"/mcp", "workers", cfg.MCPWorkers)
+	}
+
 	davHandler := dav.NewHandler(authSvc, spaceSvc, log).WithQuota(idx, quotaSvc)
 
 	if err := bootstrapAdmin(ctx, cfg, authSvc, spaceSvc, log); err != nil {
@@ -191,7 +210,7 @@ func run(args []string) error {
 	watcher := startWatcher(ctx, cfg, idx, spaceSvc, log)
 	go runRescan(ctx, cfg, idx, settingsStore, log)
 	go runJanitor(ctx, cfg, authSvc, trashSvc, uploadSvc, linkSvc, notifier,
-		twoFA, auditLog, versionSvc, spaceSvc, idx, log)
+		twoFA, auditLog, versionSvc, spaceSvc, idx, mcpAuthSvc, log)
 	// Its own goroutine rather than a janitor step: a sweep of a large library
 	// runs for hours, and the janitor's other work must not wait behind it.
 	go runHashBackfill(ctx, cfg, idx, fileSvc, log)
@@ -208,6 +227,8 @@ func run(args []string) error {
 		Quota:     quotaSvc,
 		OIDC:      oidcProvider,
 		OIDCLink:  oidcLinker,
+		MCPAuth:   mcpAuthSvc,
+		MCP:       mcpHandler,
 		DAV:       davHandler, UI: webui.Handler(),
 	})
 
@@ -285,7 +306,7 @@ func runJanitor(ctx context.Context, cfg config.Config, authSvc *auth.Service,
 	linkSvc *share.Service, notifier *notify.Service,
 	twoFA *twofa.Service, auditLog *audit.Logger,
 	versionSvc *fileversion.Service, spaceSvc *space.Service,
-	idx *index.Scanner, log *slog.Logger) {
+	idx *index.Scanner, mcpAuthSvc *mcpauth.Service, log *slog.Logger) {
 
 	// Once at startup, then hourly. A homelab server is often powered off
 	// overnight, so waiting a full interval before the first sweep would mean it
@@ -320,6 +341,9 @@ func runJanitor(ctx context.Context, cfg config.Config, authSvc *auth.Service,
 		}
 		if err := twoFA.PurgeExpired(ctx); err != nil {
 			log.Warn("purge expired login challenges failed", "error", err)
+		}
+		if err := mcpAuthSvc.PurgeExpired(ctx); err != nil {
+			log.Warn("purge expired MCP OAuth state failed", "error", err)
 		}
 		// The change journal is a catch-up aid, not a history. A client offline
 		// longer than this resyncs, which the feed tells it to do; keeping every

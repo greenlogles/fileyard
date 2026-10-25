@@ -158,7 +158,7 @@ func (s *Scanner) ScanSpace(ctx context.Context, spaceID string) (*ScanResult, e
 		case !ok:
 			e.ID = auth.NewID()
 			toInsert = append(toInsert, e)
-		case prev.ETag != e.ETag:
+		case prev.ETag != e.ETag || prev.IsDir != e.IsDir:
 			e.ID = prev.ID
 			toUpdate = append(toUpdate, e)
 		}
@@ -319,8 +319,8 @@ func insertEntries(ctx context.Context, tx *db.Tx, entries []Entry) error {
 		return nil
 	}
 	stmt, err := tx.PrepareContext(ctx, `
-		INSERT INTO files (id, space_id, path, parent, name, name_lower, ext, size, mtime, is_dir, etag, indexed_at, search_text)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+		INSERT INTO files (id, space_id, path, parent, name, name_lower, ext, size, mtime, is_dir, etag, indexed_at, search_text, first_indexed_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT (space_id, path) DO UPDATE SET
 			size = excluded.size, mtime = excluded.mtime, etag = excluded.etag,
 			indexed_at = excluded.indexed_at, search_text = excluded.search_text`)
@@ -333,7 +333,7 @@ func insertEntries(ctx context.Context, tx *db.Tx, entries []Entry) error {
 	for _, e := range entries {
 		if _, err := stmt.ExecContext(ctx, e.ID, e.SpaceID, e.Path, e.Parent, e.Name,
 			strings.ToLower(e.Name), e.Ext, e.Size, e.ModTime.UnixMilli(),
-			boolInt(e.IsDir), e.ETag, now, FoldSearchText(e.Name, e.Path)); err != nil {
+			boolInt(e.IsDir), e.ETag, now, FoldSearchText(e.Name, e.Path), now); err != nil {
 			return fmt.Errorf("insert %q: %w", e.Path, err)
 		}
 	}
@@ -345,7 +345,9 @@ func updateEntries(ctx context.Context, tx *db.Tx, entries []Entry) error {
 		return nil
 	}
 	stmt, err := tx.PrepareContext(ctx, `
-		UPDATE files SET size = ?, mtime = ?, etag = ?, indexed_at = ? WHERE id = ?`)
+		UPDATE files SET parent = ?, name = ?, name_lower = ?, ext = ?, size = ?,
+		                 mtime = ?, is_dir = ?, etag = ?, indexed_at = ?, search_text = ?
+		WHERE id = ?`)
 	if err != nil {
 		return fmt.Errorf("prepare update: %w", err)
 	}
@@ -353,7 +355,9 @@ func updateEntries(ctx context.Context, tx *db.Tx, entries []Entry) error {
 
 	now := db.Now()
 	for _, e := range entries {
-		if _, err := stmt.ExecContext(ctx, e.Size, e.ModTime.UnixMilli(), e.ETag, now, e.ID); err != nil {
+		if _, err := stmt.ExecContext(ctx, e.Parent, e.Name, strings.ToLower(e.Name), e.Ext,
+			e.Size, e.ModTime.UnixMilli(), boolInt(e.IsDir), e.ETag, now,
+			FoldSearchText(e.Name, e.Path), e.ID); err != nil {
 			return fmt.Errorf("update %q: %w", e.Path, err)
 		}
 	}

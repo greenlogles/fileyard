@@ -112,6 +112,16 @@ export interface AppToken {
   scopes: string[];
 }
 
+export interface MCPConnection {
+  id: string;
+  clientId: string;
+  name: string;
+  scope: string;
+  createdAt: string;
+  lastUsedAt?: string;
+  grants: Array<{ spaceId: string; spaceName: string; path: string; access: "read" | "write" }>;
+}
+
 export interface Notification {
   id: string;
   kind: "share_grant" | "share_space" | "drop_upload" | "invite_accepted";
@@ -266,6 +276,10 @@ export const api = {
     request<{ token: AppToken; username: string; davURL: string; note: string }>(
       "POST", "/api/me/tokens", { name, days, scopes }),
   revokeAppToken: (id: string) => request<void>(`DELETE`, `/api/me/tokens/${id}`),
+  listMCPConnections: () =>
+    request<{ enabled: boolean; connections: MCPConnection[] | null }>("GET", "/api/me/mcp-connections"),
+  revokeMCPConnection: (id: string) =>
+    request<void>("DELETE", `/api/me/mcp-connections/${id}`),
   lookupInvite: (token: string) =>
     request<{ email: string; isAdmin: boolean; expiresAt: string }>("GET", `/api/auth/invite/${token}`),
   acceptInvite: (token: string, email: string, password: string, displayName: string) =>

@@ -11,7 +11,7 @@ import (
 )
 
 // DumpVersion is bumped when the shape changes incompatibly.
-const DumpVersion = 1
+const DumpVersion = 2
 
 // Dump is everything that cannot be recovered from the files on disk.
 //
@@ -27,15 +27,19 @@ type Dump struct {
 	CreatedAt time.Time `json:"createdAt"`
 	Driver    string    `json:"driver"`
 
-	Users         []map[string]any `json:"users"`
-	Spaces        []map[string]any `json:"spaces"`
-	SpaceMembers  []map[string]any `json:"spaceMembers"`
-	Grants        []map[string]any `json:"grants"`
-	PublicLinks   []map[string]any `json:"publicLinks"`
-	Invites       []map[string]any `json:"invites"`
-	AppTokens     []map[string]any `json:"appTokens"`
-	Trash         []map[string]any `json:"trash"`
-	Notifications []map[string]any `json:"notifications"`
+	Users          []map[string]any `json:"users"`
+	Spaces         []map[string]any `json:"spaces"`
+	SpaceMembers   []map[string]any `json:"spaceMembers"`
+	Grants         []map[string]any `json:"grants"`
+	PublicLinks    []map[string]any `json:"publicLinks"`
+	Invites        []map[string]any `json:"invites"`
+	AppTokens      []map[string]any `json:"appTokens"`
+	Trash          []map[string]any `json:"trash"`
+	Notifications  []map[string]any `json:"notifications"`
+	MCPClients     []map[string]any `json:"mcpClients"`
+	MCPConnections []map[string]any `json:"mcpConnections"`
+	MCPGrants      []map[string]any `json:"mcpGrants"`
+	MCPTokens      []map[string]any `json:"mcpTokens"`
 }
 
 // tableSpec pairs a table with the columns to move. Columns are listed
@@ -61,12 +65,20 @@ func tableSpecs() []tableSpec {
 			func(d *Dump) *[]map[string]any { return &d.PublicLinks }},
 		{"invites", []string{"id", "token_hash", "email", "is_admin", "created_by", "created_at", "expires_at", "accepted_at", "accepted_by"},
 			func(d *Dump) *[]map[string]any { return &d.Invites }},
-		{"app_tokens", []string{"id", "user_id", "name", "token_hash", "created_at", "last_used_at", "expires_at"},
+		{"app_tokens", []string{"id", "user_id", "name", "token_hash", "created_at", "last_used_at", "expires_at", "scopes"},
 			func(d *Dump) *[]map[string]any { return &d.AppTokens }},
 		{"trash", []string{"id", "space_id", "orig_path", "name", "size", "is_dir", "deleted_by", "deleted_at", "purge_after"},
 			func(d *Dump) *[]map[string]any { return &d.Trash }},
 		{"notifications", []string{"id", "user_id", "kind", "actor_id", "actor_name", "space_id", "space_name", "path", "detail", "read_at", "created_at"},
 			func(d *Dump) *[]map[string]any { return &d.Notifications }},
+		{"mcp_clients", []string{"client_id", "client_name", "redirect_uris", "token_endpoint_auth_method", "metadata_url", "created_at"},
+			func(d *Dump) *[]map[string]any { return &d.MCPClients }},
+		{"mcp_connections", []string{"id", "user_id", "client_id", "name", "oauth_scope", "created_at", "last_used_at", "revoked_at"},
+			func(d *Dump) *[]map[string]any { return &d.MCPConnections }},
+		{"mcp_connection_grants", []string{"connection_id", "space_id", "path", "access"},
+			func(d *Dump) *[]map[string]any { return &d.MCPGrants }},
+		{"mcp_tokens", []string{"id", "token_hash", "connection_id", "kind", "family_id", "scope", "resource", "created_at", "expires_at", "last_used_at", "revoked_at", "replaced_by"},
+			func(d *Dump) *[]map[string]any { return &d.MCPTokens }},
 	}
 }
 
@@ -154,8 +166,19 @@ func Import(ctx context.Context, d *db.DB, r io.Reader) (*ImportResult, error) {
 	if err := dec.Decode(&dump); err != nil {
 		return nil, fmt.Errorf("read dump: %w", err)
 	}
-	if dump.Version != DumpVersion {
-		return nil, fmt.Errorf("dump is version %d, this build understands version %d",
+	switch dump.Version {
+	case 1:
+		// Version 1 accidentally omitted app-token scopes. Every token issued
+		// before scopes existed had the legacy full-access behavior, which is
+		// also the schema default, so restore that meaning explicitly.
+		for _, token := range dump.AppTokens {
+			if _, ok := token["scopes"]; !ok {
+				token["scopes"] = "legacy:full"
+			}
+		}
+	case DumpVersion:
+	default:
+		return nil, fmt.Errorf("dump is version %d, this build understands versions 1 through %d",
 			dump.Version, DumpVersion)
 	}
 

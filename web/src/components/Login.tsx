@@ -21,6 +21,10 @@ export function Login({
   // A failed single sign-on round trip comes back as a query parameter,
   // because the user is mid-navigation and there is no JSON response to read.
   const [ssoError] = useState(() => new URLSearchParams(location.search).get("ssoError") || "");
+  const oauthReturn = new URLSearchParams(location.search).get("oauth_return");
+  const ssoHref = oauthReturn?.startsWith("/oauth/authorize?")
+    ? `/api/auth/oidc/start?return=${encodeURIComponent(oauthReturn)}`
+    : "/api/auth/oidc/start";
 
   async function submit(e: FormEvent) {
     e.preventDefault();
@@ -120,7 +124,7 @@ export function Login({
 
         {sso?.enabled && (
           <>
-            <a className="btn primary" href="/api/auth/oidc/start"
+            <a className="btn primary" href={ssoHref}
               style={{ width: "100%", justifyContent: "center", marginBottom: 14 }}>
               Sign in with {sso.name || "single sign-on"}
             </a>

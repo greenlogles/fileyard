@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState, type FormEvent } from "react";
-import { api, formatBytes, formatDate, type AppToken, type Grant, type ShareLink, type User } from "../api";
+import { api, formatBytes, formatDate, type AppToken, type Grant, type MCPConnection, type ShareLink, type User } from "../api";
 import { TwoFactorSettings } from "./TwoFactorSettings";
 
 // Account-level settings, including the one place that answers "what have I
@@ -16,6 +16,9 @@ export function SettingsView({ user, onSignOut }: { user: User; onSignOut: () =>
   const [tokenDays, setTokenDays] = useState("");
   const [tokenScopes, setTokenScopes] = useState(["files:read", "files:write"]);
   const [fresh, setFresh] = useState<{ token: string; username: string; davURL: string } | null>(null);
+  const [mcpConnections, setMCPConnections] = useState<MCPConnection[]>([]);
+  const [mcpAvailable, setMCPAvailable] = useState(false);
+  const [mcpEnabled, setMCPEnabled] = useState(false);
 
   const [current, setCurrent] = useState("");
   const [next, setNext] = useState("");
@@ -42,6 +45,17 @@ export function SettingsView({ user, onSignOut }: { user: User; onSignOut: () =>
       setQuota(await api.meQuota());
     } catch {
       setQuota(null);
+    }
+    try {
+      const result = await api.listMCPConnections();
+      const connections = result.connections ?? [];
+      setMCPConnections(connections);
+      setMCPEnabled(result.enabled);
+      setMCPAvailable(result.enabled || connections.length > 0);
+    } catch {
+      setMCPConnections([]);
+      setMCPEnabled(false);
+      setMCPAvailable(false);
     }
   }, []);
 
@@ -120,8 +134,8 @@ export function SettingsView({ user, onSignOut }: { user: User; onSignOut: () =>
             {busy ? <span className="spin" /> : "Change password"}
           </button>
           <p className="hint" style={{ marginTop: 8 }}>
-            This signs you out everywhere and revokes every device token, which is
-            the point of changing it after a suspected compromise.
+            This signs you out everywhere and revokes every device token and AI
+            connection, which is the point of changing it after a suspected compromise.
           </p>
         </form>
 
@@ -232,6 +246,47 @@ export function SettingsView({ user, onSignOut }: { user: User; onSignOut: () =>
               ))}
             </tbody>
           </table>
+        )}
+
+        {mcpAvailable && (
+          <>
+            <h2>AI connections</h2>
+            <p className="hint" style={{ marginBottom: 10 }}>
+              Claude, ChatGPT, and other MCP clients connect through OAuth. Each connection can reach only
+              the spaces and access level you approved, and current folder permissions are checked again on every call.
+            </p>
+            {!mcpEnabled && (
+              <p className="hint">Remote MCP is currently disabled. Saved connections are inactive and can still be revoked here.</p>
+            )}
+            {mcpConnections.length === 0 ? (
+              <p className="hint">No AI clients are connected.</p>
+            ) : (
+              <table className="table">
+                <thead><tr><th>Client</th><th>Access</th><th>Connected</th><th>Last used</th><th></th></tr></thead>
+                <tbody>{mcpConnections.map((connection) => (
+                  <tr key={connection.id}>
+                    <td>{connection.name}<div className="hint">{connection.clientId}</div></td>
+                    <td>{connection.grants.map((grant) => (
+                      <div key={`${grant.spaceId}:${grant.path}`}>
+                        {grant.spaceName}{grant.path ? ` / ${grant.path}` : ""} <span className="badge">{grant.access}</span>
+                      </div>
+                    ))}</td>
+                    <td>{formatDate(connection.createdAt)}</td>
+                    <td>{connection.lastUsedAt ? formatDate(connection.lastUsedAt) : <span className="hint">never</span>}</td>
+                    <td style={{ textAlign: "right" }}><button className="btn sm danger" onClick={async () => {
+                      try {
+                        await api.revokeMCPConnection(connection.id);
+                        setNotice(`"${connection.name}" can no longer access your files.`);
+                        await load();
+                      } catch (err: any) {
+                        setError(err.message || "Could not revoke AI connection");
+                      }
+                    }}>Revoke</button></td>
+                  </tr>
+                ))}</tbody>
+              </table>
+            )}
+          </>
         )}
 
         <h2>Folders you have shared</h2>

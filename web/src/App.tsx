@@ -80,6 +80,11 @@ export function App() {
       const me = await api.me();
       setCSRF(me.csrfToken);
       setUser(me.user);
+      const oauthReturn = new URLSearchParams(window.location.search).get("oauth_return");
+      if (oauthReturn?.startsWith("/oauth/authorize?")) {
+        window.location.replace(oauthReturn);
+        return;
+      }
     } catch {
       // Not signed in. Find out whether this is a fresh install, so a first-run
       // user sees a setup form rather than a login form they cannot satisfy.
@@ -103,6 +108,11 @@ export function App() {
     setCSRF(csrf);
     setUser(u);
     setNeedsSetup(false);
+    const oauthReturn = new URLSearchParams(window.location.search).get("oauth_return");
+    if (oauthReturn?.startsWith("/oauth/authorize?")) {
+      window.location.replace(oauthReturn);
+      return;
+    }
     // Preserve an internal workspace URL entered before authentication so a
     // refresh or shared bookmark returns to the same space/folder. Invite
     // completion is the exception: that one-time route should not linger.

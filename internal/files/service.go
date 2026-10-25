@@ -57,7 +57,8 @@ type QuotaChecker interface {
 	CheckAdd(ctx context.Context, ownerID string, addBytes int64) error
 }
 
-// WithQuota enables enforcement on Write and on resumable uploads.
+// WithQuota enables enforcement on writes and copies. Resumable uploads use
+// the same checker from their own service before publication.
 func (s *Service) WithQuota(q QuotaChecker) *Service {
 	s.quota = q
 	return s
@@ -133,6 +134,23 @@ func (s *Service) lock(spaceID, p string) func() {
 	return mu.Unlock
 }
 
+// lockPair takes path locks in lexical order. Two concurrent moves in opposite
+// directions must not deadlock by each taking its source before the other's.
+func (s *Service) lockPair(spaceID, a, b string) func() {
+	if a == b {
+		return s.lock(spaceID, a)
+	}
+	if a > b {
+		a, b = b, a
+	}
+	unlockA := s.lock(spaceID, a)
+	unlockB := s.lock(spaceID, b)
+	return func() {
+		unlockB()
+		unlockA()
+	}
+}
+
 // Entry is what the API returns for a file or folder.
 type Entry struct {
 	Path     string    `json:"path"`
@@ -150,8 +168,8 @@ type Entry struct {
 	// its own list of thumbnailable formats has a second copy of a decision
 	// this server owns, and the two drift the moment a format is added here --
 	// which is exactly what happened to HEIC and RAW.
-	Thumb    bool      `json:"thumb,omitempty"`
-	Warning  string    `json:"warning,omitempty"` // portability warning, never blocking
+	Thumb   bool   `json:"thumb,omitempty"`
+	Warning string `json:"warning,omitempty"` // portability warning, never blocking
 }
 
 // DefaultPageSize bounds a single listing response. A directory with 50k
@@ -311,6 +329,17 @@ func (s *Service) Open(ctx context.Context, spaceID, filePath string, offset, le
 // saw and the write is refused if the file changed underneath. Pass "" to
 // overwrite unconditionally.
 func (s *Service) Write(ctx context.Context, spaceID, filePath string, r io.Reader, expectedETag string) (*Entry, error) {
+	return s.write(ctx, spaceID, filePath, r, expectedETag, false)
+}
+
+// WriteNew stores a new file and refuses to replace anything already at the
+// destination. It exists for automation surfaces such as MCP, where an absent
+// If-Match must never silently mean "overwrite whatever is there".
+func (s *Service) WriteNew(ctx context.Context, spaceID, filePath string, r io.Reader) (*Entry, error) {
+	return s.write(ctx, spaceID, filePath, r, "", true)
+}
+
+func (s *Service) write(ctx context.Context, spaceID, filePath string, r io.Reader, expectedETag string, requireAbsent bool) (*Entry, error) {
 	clean, err := vfs.CleanPath(filePath)
 	if err != nil {
 		return nil, err
@@ -337,6 +366,9 @@ func (s *Service) Write(ctx context.Context, spaceID, filePath string, r io.Read
 	var existingSize int64
 	if exists {
 		existingSize = existingFI.Size
+	}
+	if requireAbsent && exists {
+		return nil, fmt.Errorf("%w: %q", ErrExists, clean)
 	}
 
 	if expectedETag != "" {
@@ -419,6 +451,20 @@ func (s *Service) Mkdir(ctx context.Context, spaceID, dirPath string) (*Entry, e
 
 // Move renames or relocates a file or folder within one space.
 func (s *Service) Move(ctx context.Context, spaceID, from, to string) (*Entry, error) {
+	return s.move(ctx, spaceID, from, to, "", false)
+}
+
+// MoveIfMatch moves a path only if the source still has expectedETag and the
+// destination is absent. This prevents an agent acting on stale search output
+// from overwriting a newer file.
+func (s *Service) MoveIfMatch(ctx context.Context, spaceID, from, to, expectedETag string) (*Entry, error) {
+	if expectedETag == "" {
+		return nil, fmt.Errorf("%w: source etag is required", ErrConflict)
+	}
+	return s.move(ctx, spaceID, from, to, expectedETag, true)
+}
+
+func (s *Service) move(ctx context.Context, spaceID, from, to, expectedETag string, requireAbsent bool) (*Entry, error) {
 	cleanFrom, err := vfs.CleanPath(from)
 	if err != nil {
 		return nil, err
@@ -427,12 +473,25 @@ func (s *Service) Move(ctx context.Context, spaceID, from, to string) (*Entry, e
 	if err != nil {
 		return nil, err
 	}
-	defer s.lock(spaceID, cleanFrom)()
-	defer s.lock(spaceID, cleanTo)()
+	defer s.lockPair(spaceID, cleanFrom, cleanTo)()
 
 	backend, err := s.spaces.Backend(ctx, spaceID)
 	if err != nil {
 		return nil, err
+	}
+	source, err := backend.Stat(ctx, cleanFrom)
+	if err != nil {
+		return nil, mapStorageErr(err)
+	}
+	if expectedETag != "" && makeETag(source) != expectedETag {
+		return nil, s.newConflict(ctx, spaceID, cleanFrom, source, true)
+	}
+	if requireAbsent {
+		if _, err := backend.Stat(ctx, cleanTo); err == nil {
+			return nil, fmt.Errorf("%w: %q", ErrExists, cleanTo)
+		} else if !errors.Is(err, storage.ErrNotFound) {
+			return nil, mapStorageErr(err)
+		}
 	}
 	if err := backend.Rename(ctx, cleanFrom, cleanTo); err != nil {
 		return nil, mapStorageErr(err)
@@ -456,6 +515,19 @@ func (s *Service) Move(ctx context.Context, spaceID, from, to string) (*Entry, e
 
 // Copy duplicates a file. Directories are copied recursively.
 func (s *Service) Copy(ctx context.Context, spaceID, from, to string) (*Entry, error) {
+	return s.copy(ctx, spaceID, from, to, "", false)
+}
+
+// CopyIfMatch copies a source version to an unused destination. Like
+// MoveIfMatch, both conditions are mandatory for MCP's safe-write contract.
+func (s *Service) CopyIfMatch(ctx context.Context, spaceID, from, to, expectedETag string) (*Entry, error) {
+	if expectedETag == "" {
+		return nil, fmt.Errorf("%w: source etag is required", ErrConflict)
+	}
+	return s.copy(ctx, spaceID, from, to, expectedETag, true)
+}
+
+func (s *Service) copy(ctx context.Context, spaceID, from, to, expectedETag string, requireAbsent bool) (*Entry, error) {
 	backend, err := s.spaces.Backend(ctx, spaceID)
 	if err != nil {
 		return nil, err
@@ -472,10 +544,38 @@ func (s *Service) Copy(ctx context.Context, spaceID, from, to string) (*Entry, e
 	if cleanTo == cleanFrom || strings.HasPrefix(cleanTo, cleanFrom+"/") {
 		return nil, fmt.Errorf("cannot copy %q into itself", cleanFrom)
 	}
+	defer s.lockPair(spaceID, cleanFrom, cleanTo)()
 
 	fi, err := backend.Stat(ctx, cleanFrom)
 	if err != nil {
 		return nil, mapStorageErr(err)
+	}
+	if expectedETag != "" && makeETag(fi) != expectedETag {
+		return nil, s.newConflict(ctx, spaceID, cleanFrom, fi, true)
+	}
+	if requireAbsent {
+		if _, err := backend.Stat(ctx, cleanTo); err == nil {
+			return nil, fmt.Errorf("%w: %q", ErrExists, cleanTo)
+		} else if !errors.Is(err, storage.ErrNotFound) {
+			return nil, mapStorageErr(err)
+		}
+	}
+	if s.quota != nil {
+		copyBytes := fi.Size
+		if fi.IsDir {
+			copyBytes = 0
+			if err := backend.Walk(ctx, cleanFrom, func(entry storage.FileInfo) error {
+				if entry.IsRegular() {
+					copyBytes += entry.Size
+				}
+				return nil
+			}); err != nil {
+				return nil, fmt.Errorf("size copy tree %q: %w", cleanFrom, err)
+			}
+		}
+		if err := s.checkQuota(ctx, spaceID, copyBytes); err != nil {
+			return nil, err
+		}
 	}
 
 	if !fi.IsDir {
@@ -485,8 +585,14 @@ func (s *Service) Copy(ctx context.Context, spaceID, from, to string) (*Entry, e
 		return s.reindex(ctx, spaceID, cleanTo)
 	}
 
-	if err := backend.Mkdir(ctx, cleanTo); err != nil && !errors.Is(err, storage.ErrExists) {
-		return nil, mapStorageErr(err)
+	if err := backend.Mkdir(ctx, cleanTo); err != nil {
+		// Ordinary interactive copies retain their historical merge behavior.
+		// The conditional automation path promised an unused destination, so a
+		// directory that appeared after the preflight check is a conflict rather
+		// than somewhere to begin copying children into.
+		if requireAbsent || !errors.Is(err, storage.ErrExists) {
+			return nil, mapStorageErr(err)
+		}
 	}
 	err = backend.Walk(ctx, cleanFrom, func(entry storage.FileInfo) error {
 		rel := strings.TrimPrefix(entry.Path, cleanFrom+"/")
