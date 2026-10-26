@@ -52,6 +52,7 @@ export function App() {
   const [route, setRoute] = useState<Route>(currentRoute);
   const [user, setUser] = useState<User | null>(null);
   const [needsSetup, setNeedsSetup] = useState(false);
+  const [setupEnabled, setSetupEnabled] = useState(false);
   const [originHint, setOriginHint] = useState("");
   const [sso, setSso] = useState<{ enabled: boolean; name?: string } | undefined>(undefined);
   const [loading, setLoading] = useState(true);
@@ -91,6 +92,7 @@ export function App() {
       try {
         const status = await api.setupStatus();
         setNeedsSetup(status.needsSetup);
+        setSetupEnabled(status.setupEnabled);
       } catch {
         setNeedsSetup(false);
       }
@@ -149,7 +151,7 @@ export function App() {
     return (
       <div className="app-shell">
         <OriginBanner hint={originHint} />
-        {needsSetup ? <Setup onReady={onAuthenticated} /> : <Login onSignedIn={onAuthenticated} sso={sso} />}
+        {needsSetup ? <Setup onReady={onAuthenticated} enabled={setupEnabled} /> : <Login onSignedIn={onAuthenticated} sso={sso} />}
       </div>
     );
   }

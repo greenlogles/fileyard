@@ -12,6 +12,7 @@ import (
 
 	"github.com/greenlogles/dormer/internal/auth"
 	"github.com/greenlogles/dormer/internal/db"
+	"github.com/greenlogles/dormer/internal/space"
 	"github.com/greenlogles/dormer/internal/storage"
 	"github.com/greenlogles/dormer/internal/vfs"
 )
@@ -65,6 +66,9 @@ func (u *UploadService) Create(ctx context.Context, spaceID, filePath, userID st
 	if u.files.maxUpload > 0 && size > u.files.maxUpload {
 		return nil, fmt.Errorf("%w: declared %d bytes", ErrTooLarge, size)
 	}
+	if _, err := u.files.spaces.Require(ctx, userID, spaceID, clean, space.RoleEditor); err != nil {
+		return nil, err
+	}
 
 	backend, err := u.files.spaces.Backend(ctx, spaceID)
 	if err != nil {
@@ -88,11 +92,7 @@ func (u *UploadService) Create(ctx context.Context, spaceID, filePath, userID st
 
 	id := auth.NewID()
 	tempName := "upload-" + id
-	tempPath := stagePath(backend, tempName)
-	if err := os.MkdirAll(filepath.Dir(tempPath), 0o750); err != nil {
-		return nil, fmt.Errorf("create staging dir: %w", err)
-	}
-	f, err := os.OpenFile(tempPath, os.O_CREATE|os.O_WRONLY|os.O_EXCL, 0o640)
+	f, err := createStage(backend, tempName)
 	if err != nil {
 		return nil, fmt.Errorf("create staging file: %w", err)
 	}
@@ -104,7 +104,7 @@ func (u *UploadService) Create(ctx context.Context, spaceID, filePath, userID st
 		VALUES (?, ?, ?, ?, 0, ?, ?, ?, ?, ?)`,
 		id, spaceID, clean, size, tempName, userID, now, now, now+UploadTTL.Milliseconds())
 	if err != nil {
-		os.Remove(tempPath)
+		removeStage(backend, tempName)
 		return nil, fmt.Errorf("record upload session: %w", err)
 	}
 
@@ -153,9 +153,11 @@ func (u *UploadService) WriteChunk(ctx context.Context, uploadID, userID string,
 	if err != nil {
 		return nil, err
 	}
-	tempPath := stagePath(backend, "upload-"+uploadID)
+	if _, err := u.files.spaces.Require(ctx, userID, up.SpaceID, up.Path, space.RoleEditor); err != nil {
+		return nil, err
+	}
 
-	f, err := os.OpenFile(tempPath, os.O_WRONLY, 0o640)
+	f, err := openStage(backend, "upload-"+up.ID, os.O_WRONLY)
 	if err != nil {
 		if os.IsNotExist(err) {
 			u.db.ExecContext(ctx, `DELETE FROM uploads WHERE id = ?`, uploadID)
@@ -165,21 +167,32 @@ func (u *UploadService) WriteChunk(ctx context.Context, uploadID, userID string,
 	}
 	defer f.Close()
 
+	// The database offset is authoritative after a crash or a failed progress
+	// update. Discard any bytes that were written but never committed there.
+	if err := f.Truncate(offset); err != nil {
+		return nil, fmt.Errorf("reset staged upload: %w", err)
+	}
 	if _, err := f.Seek(offset, io.SeekStart); err != nil {
 		return nil, fmt.Errorf("seek staged upload: %w", err)
 	}
 
-	// Cap the read so a client cannot exceed the size it declared.
-	var src io.Reader = r
-	if up.Size > 0 {
-		remaining := up.Size - offset
-		src = io.LimitReader(r, remaining+1)
+	// Always enforce the declared size, including zero. A zero-byte upload is
+	// valid, but it is not an unspecified-length upload.
+	remaining := up.Size - offset
+	if remaining < 0 {
+		return nil, fmt.Errorf("%w: server offset exceeds the declared size", ErrTooLarge)
 	}
-	n, err := io.Copy(f, src)
+	n, err := io.Copy(f, io.LimitReader(r, remaining+1))
 	if err != nil {
+		_ = f.Truncate(offset)
 		return nil, fmt.Errorf("write chunk: %w", err)
 	}
-	if up.Size > 0 && offset+n > up.Size {
+	if n > remaining {
+		// io.Copy had to write one probe byte to detect the overflow. Roll it
+		// back so a later completion can never publish bytes absent from the DB.
+		if err := f.Truncate(offset); err != nil {
+			return nil, fmt.Errorf("discard oversized chunk: %w", err)
+		}
 		return nil, fmt.Errorf("%w: exceeds the declared size", ErrTooLarge)
 	}
 
@@ -199,7 +212,7 @@ func (u *UploadService) Complete(ctx context.Context, uploadID, userID string) (
 	if err != nil {
 		return nil, err
 	}
-	if up.Size > 0 && up.Received != up.Size {
+	if up.Received != up.Size {
 		return nil, fmt.Errorf("upload is incomplete: %d of %d bytes", up.Received, up.Size)
 	}
 
@@ -207,13 +220,24 @@ func (u *UploadService) Complete(ctx context.Context, uploadID, userID string) (
 	if err != nil {
 		return nil, err
 	}
-	tempPath := stagePath(backend, "upload-"+uploadID)
+	if _, err := u.files.spaces.Require(ctx, userID, up.SpaceID, up.Path, space.RoleEditor); err != nil {
+		return nil, err
+	}
 
 	defer u.files.lock(up.SpaceID, up.Path)()
 
-	f, err := os.Open(tempPath)
+	f, err := openStage(backend, "upload-"+up.ID, os.O_RDONLY)
 	if err != nil {
 		return nil, fmt.Errorf("open completed upload: %w", err)
+	}
+	fi, err := f.Stat()
+	if err != nil {
+		f.Close()
+		return nil, fmt.Errorf("stat completed upload: %w", err)
+	}
+	if fi.Size() != up.Size {
+		f.Close()
+		return nil, fmt.Errorf("staged upload size is %d, expected %d", fi.Size(), up.Size)
 	}
 	// Sync before publishing: the same durability requirement as any other
 	// write, since the rename below makes these bytes the user's file.
@@ -223,7 +247,21 @@ func (u *UploadService) Complete(ctx context.Context, uploadID, userID string) (
 	}
 	f.Close()
 
-	if err := publishStaged(ctx, backend, tempPath, up.Path); err != nil {
+	// Recheck at publish time: another upload may have consumed the available
+	// quota since this session was created.
+	if u.files.quota != nil {
+		var existingSize int64
+		if current, err := backend.Stat(ctx, up.Path); err == nil {
+			existingSize = current.Size
+		} else if !errors.Is(err, storage.ErrNotFound) {
+			return nil, mapStorageErr(err)
+		}
+		if err := u.files.checkQuota(ctx, up.SpaceID, up.Size-existingSize); err != nil {
+			return nil, err
+		}
+	}
+
+	if err := publishStaged(ctx, backend, "upload-"+up.ID, up.Path); err != nil {
 		return nil, fmt.Errorf("publish upload to %q: %w", up.Path, err)
 	}
 
@@ -243,7 +281,7 @@ func (u *UploadService) Abort(ctx context.Context, uploadID, userID string) erro
 	if err != nil {
 		return err
 	}
-	os.Remove(stagePath(backend, "upload-"+uploadID))
+	removeStage(backend, "upload-"+up.ID)
 	_, err = u.db.ExecContext(ctx, `DELETE FROM uploads WHERE id = ?`, uploadID)
 	return err
 }
@@ -271,7 +309,7 @@ func (u *UploadService) PurgeExpired(ctx context.Context) (int, error) {
 	purged := 0
 	for _, t := range targets {
 		if backend, err := u.files.spaces.Backend(ctx, t.spaceID); err == nil {
-			os.Remove(stagePath(backend, "upload-"+t.id))
+			removeStage(backend, "upload-"+t.id)
 		}
 		if _, err := u.db.ExecContext(ctx, `DELETE FROM uploads WHERE id = ?`, t.id); err == nil {
 			purged++
@@ -289,6 +327,54 @@ func stagePath(backend storage.Backend, name string) string {
 	return filepath.Join(backend.LocalScratch(), "tmp", name)
 }
 
+func rootedStagePath(name string) string {
+	return filepath.Join(vfs.SidecarDir, "tmp", name)
+}
+
+func createStage(backend storage.Backend, name string) (*os.File, error) {
+	if tree, ok := backend.(storage.RootedLocalTree); ok {
+		root, err := tree.OpenRoot()
+		if err != nil {
+			return nil, err
+		}
+		defer root.Close()
+		if err := root.MkdirAll(filepath.Join(vfs.SidecarDir, "tmp"), 0o750); err != nil {
+			return nil, err
+		}
+		return root.OpenFile(rootedStagePath(name), os.O_CREATE|os.O_WRONLY|os.O_EXCL, 0o640)
+	}
+	tempPath := stagePath(backend, name)
+	if err := os.MkdirAll(filepath.Dir(tempPath), 0o750); err != nil {
+		return nil, err
+	}
+	return os.OpenFile(tempPath, os.O_CREATE|os.O_WRONLY|os.O_EXCL, 0o640)
+}
+
+func openStage(backend storage.Backend, name string, flag int) (*os.File, error) {
+	if tree, ok := backend.(storage.RootedLocalTree); ok {
+		root, err := tree.OpenRoot()
+		if err != nil {
+			return nil, err
+		}
+		f, err := root.OpenFile(rootedStagePath(name), flag, 0o640)
+		root.Close()
+		return f, err
+	}
+	return os.OpenFile(stagePath(backend, name), flag, 0o640)
+}
+
+func removeStage(backend storage.Backend, name string) {
+	if tree, ok := backend.(storage.RootedLocalTree); ok {
+		root, err := tree.OpenRoot()
+		if err == nil {
+			_ = root.Remove(rootedStagePath(name))
+			_ = root.Close()
+		}
+		return
+	}
+	_ = os.Remove(stagePath(backend, name))
+}
+
 // publishStaged moves a completed staging file to its final path.
 //
 // The two branches are a performance decision, not an accident. On a real tree
@@ -296,15 +382,25 @@ func stagePath(backend storage.Backend, name string) string {
 // publishes it instantly however large it is; streaming it through the backend
 // instead would copy every byte a second time. An object store has no rename,
 // so there the bytes genuinely have to be uploaded.
-func publishStaged(ctx context.Context, backend storage.Backend, tempPath, destPath string) error {
-	if tree, ok := backend.(storage.LocalTree); ok {
-		dst := filepath.Join(tree.Root(), filepath.FromSlash(destPath))
-		if err := os.MkdirAll(filepath.Dir(dst), 0o750); err != nil {
+func publishStaged(ctx context.Context, backend storage.Backend, tempName, destPath string) error {
+	if tree, ok := backend.(storage.RootedLocalTree); ok {
+		clean, err := vfs.CleanPath(destPath)
+		if err != nil {
+			return err
+		}
+		root, err := tree.OpenRoot()
+		if err != nil {
+			return err
+		}
+		defer root.Close()
+		dst := filepath.FromSlash(clean)
+		if err := root.MkdirAll(filepath.Dir(dst), 0o750); err != nil {
 			return fmt.Errorf("create destination directory: %w", err)
 		}
-		return os.Rename(tempPath, dst)
+		return root.Rename(rootedStagePath(tempName), dst)
 	}
 
+	tempPath := stagePath(backend, tempName)
 	f, err := os.Open(tempPath)
 	if err != nil {
 		return err

@@ -2,9 +2,12 @@ package storage
 
 import (
 	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"sort"
@@ -20,11 +23,15 @@ type Local struct {
 	root string // absolute, symlink-resolved
 }
 
-var _ Backend = (*Local)(nil)
+var (
+	_ Backend         = (*Local)(nil)
+	_ RootedLocalTree = (*Local)(nil)
+)
 
-// NewLocal prepares root, creating it and its sidecar if absent. root is
-// resolved through symlinks once, at construction, so the containment check in
-// resolve compares against a stable real path.
+// NewLocal prepares root, creating it and its sidecar if absent. The root
+// itself may be a symlink into a mounted array, so it is resolved once here.
+// Every operation below then uses os.Root: unlike a check followed by os.Open,
+// it remains confined when an in-tree symlink is changed concurrently.
 func NewLocal(root string) (*Local, error) {
 	abs, err := filepath.Abs(root)
 	if err != nil {
@@ -33,92 +40,80 @@ func NewLocal(root string) (*Local, error) {
 	if err := os.MkdirAll(abs, 0o750); err != nil {
 		return nil, fmt.Errorf("create root %q: %w", abs, err)
 	}
-	// EvalSymlinks after MkdirAll: the root itself is commonly a symlink into a
-	// mounted array, which is legitimate and must not be treated as an escape.
 	real, err := filepath.EvalSymlinks(abs)
 	if err != nil {
 		return nil, fmt.Errorf("resolve symlinks for %q: %w", abs, err)
 	}
+	l := &Local{root: real}
+	r, err := l.OpenRoot()
+	if err != nil {
+		return nil, fmt.Errorf("open storage root: %w", err)
+	}
+	defer r.Close()
 	for _, sub := range []string{"tmp", "trash", "thumbs"} {
-		if err := os.MkdirAll(filepath.Join(real, vfs.SidecarDir, sub), 0o750); err != nil {
-			return nil, fmt.Errorf("create sidecar %s: %w", sub, err)
+		if err := r.MkdirAll(filepath.Join(vfs.SidecarDir, sub), 0o750); err != nil {
+			return nil, fmt.Errorf("create sidecar %s: %w", sub, mapRootError(err, sub))
 		}
 	}
-	return &Local{root: real}, nil
+	return l, nil
 }
 
 func (l *Local) Root() string { return l.root }
 
-// Capabilities: the local backend publishes with rename(2), so the old file is
-// still intact and linkable at the instant the replacement is ready. That is
-// the whole requirement for keeping history, and it costs no data copy.
-func (l *Local) Capabilities() Caps { return CapVersioning }
+// OpenRoot returns a fresh, independently closeable capability for the space.
+func (l *Local) OpenRoot() (*os.Root, error) { return os.OpenRoot(l.root) }
 
-// Unsupported has nothing to report: this backend supports every capability
-// defined so far.
+func (l *Local) Capabilities() Caps      { return CapVersioning }
 func (l *Local) Unsupported(Caps) string { return "" }
 
-// resolve maps a virtual path to a real one, refusing anything that escapes the
-// root. CleanPath already makes lexical escape impossible, but a symlink placed
-// inside the tree — by rsync, by SMB, or by a user with shell access — can still
-// point outside it, and following that would serve /etc/shadow to whoever asks.
-func (l *Local) resolve(p string) (string, error) {
-	clean, err := vfs.CleanPath(p)
+func cleanRootPath(p string) (clean, name string, err error) {
+	clean, err = vfs.CleanPath(p)
 	if err != nil {
-		return "", err
+		return "", "", err
 	}
-	full := l.root
-	if clean != "" {
-		full = filepath.Join(l.root, filepath.FromSlash(clean))
-	}
-
-	// EvalSymlinks fails on a path that does not exist yet, which is the normal
-	// case for Create and Mkdir. Fall back to checking the nearest existing
-	// ancestor, so a new file under a symlinked directory is still validated.
-	real, err := filepath.EvalSymlinks(full)
-	if err != nil {
-		if !os.IsNotExist(err) {
-			return "", fmt.Errorf("resolve %q: %w", clean, err)
-		}
-		parent := filepath.Dir(full)
-		realParent, perr := filepath.EvalSymlinks(parent)
-		if perr != nil {
-			// Parent is missing too. Lexical containment is all that can be
-			// checked; CleanPath has already guaranteed it.
-			if os.IsNotExist(perr) {
-				return full, nil
-			}
-			return "", fmt.Errorf("resolve parent of %q: %w", clean, perr)
-		}
-		if !contains(l.root, realParent) {
-			return "", fmt.Errorf("%w: %q", ErrEscape, clean)
-		}
-		return filepath.Join(realParent, filepath.Base(full)), nil
-	}
-
-	if !contains(l.root, real) {
-		return "", fmt.Errorf("%w: %q", ErrEscape, clean)
-	}
-	return real, nil
+	return clean, rootPath(clean), nil
 }
 
-// contains reports whether child is root or lies beneath it. The separator check
-// prevents "/data/spaces/alice-evil" from matching root "/data/spaces/alice".
-func contains(root, child string) bool {
-	if child == root {
-		return true
+func rootPath(clean string) string {
+	if clean == "" {
+		return "."
 	}
-	return strings.HasPrefix(child, root+string(os.PathSeparator))
+	return filepath.FromSlash(clean)
+}
+
+// os.Root deliberately keeps its escape sentinel private. Preserve the
+// storage contract by translating that stable error text at this boundary.
+func mapRootError(err error, clean string) error {
+	if err == nil {
+		return nil
+	}
+	for cur := err; cur != nil; {
+		if cur.Error() == "path escapes from parent" {
+			return fmt.Errorf("%w: %q", ErrEscape, clean)
+		}
+		var pe *os.PathError
+		if errors.As(cur, &pe) && pe.Err != nil && pe.Err != cur {
+			cur = pe.Err
+			continue
+		}
+		break
+	}
+	return err
 }
 
 func (l *Local) Stat(ctx context.Context, p string) (FileInfo, error) {
-	real, err := l.resolve(p)
+	clean, name, err := cleanRootPath(p)
 	if err != nil {
 		return FileInfo{}, err
 	}
-	clean, _ := vfs.CleanPath(p)
-	fi, err := os.Lstat(real)
+	r, err := l.OpenRoot()
 	if err != nil {
+		return FileInfo{}, err
+	}
+	defer r.Close()
+	fi, err := r.Stat(name)
+	if err != nil {
+		err = mapRootError(err, clean)
 		if os.IsNotExist(err) {
 			return FileInfo{}, fmt.Errorf("%w: %q", ErrNotFound, clean)
 		}
@@ -128,21 +123,26 @@ func (l *Local) Stat(ctx context.Context, p string) (FileInfo, error) {
 }
 
 func (l *Local) List(ctx context.Context, p string) ([]FileInfo, error) {
-	real, err := l.resolve(p)
+	clean, name, err := cleanRootPath(p)
 	if err != nil {
 		return nil, err
 	}
-	clean, _ := vfs.CleanPath(p)
-
-	entries, err := os.ReadDir(real)
+	r, err := l.OpenRoot()
 	if err != nil {
+		return nil, err
+	}
+	defer r.Close()
+	dir, err := r.Open(name)
+	if err != nil {
+		err = mapRootError(err, clean)
 		if os.IsNotExist(err) {
 			return nil, fmt.Errorf("%w: %q", ErrNotFound, clean)
 		}
-		var pe *os.PathError
-		if errors.As(err, &pe) && errors.Is(pe.Err, os.ErrInvalid) {
-			return nil, fmt.Errorf("%w: %q", ErrNotDir, clean)
-		}
+		return nil, fmt.Errorf("read dir %q: %w", clean, err)
+	}
+	entries, err := dir.ReadDir(-1)
+	dir.Close()
+	if err != nil {
 		return nil, fmt.Errorf("read dir %q: %w", clean, err)
 	}
 
@@ -152,19 +152,18 @@ func (l *Local) List(ctx context.Context, p string) ([]FileInfo, error) {
 		if clean != "" {
 			childPath = clean + "/" + e.Name()
 		}
-		// Filtered here, at the lowest level, so no handler can leak it.
 		if vfs.IsHidden(childPath) {
 			continue
 		}
 		fi, err := e.Info()
 		if err != nil {
-			continue // raced with a delete; the scanner will reconcile
+			continue
 		}
 		out = append(out, toFileInfo(childPath, fi))
 	}
 	sort.Slice(out, func(i, j int) bool {
 		if out[i].IsDir != out[j].IsDir {
-			return out[i].IsDir // directories first
+			return out[i].IsDir
 		}
 		return strings.ToLower(out[i].Name) < strings.ToLower(out[j].Name)
 	})
@@ -172,14 +171,18 @@ func (l *Local) List(ctx context.Context, p string) ([]FileInfo, error) {
 }
 
 func (l *Local) Open(ctx context.Context, p string, offset, length int64) (io.ReadCloser, error) {
-	real, err := l.resolve(p)
+	clean, name, err := cleanRootPath(p)
 	if err != nil {
 		return nil, err
 	}
-	clean, _ := vfs.CleanPath(p)
-
-	f, err := os.Open(real)
+	r, err := l.OpenRoot()
 	if err != nil {
+		return nil, err
+	}
+	f, err := r.Open(name)
+	r.Close()
+	if err != nil {
+		err = mapRootError(err, clean)
 		if os.IsNotExist(err) {
 			return nil, fmt.Errorf("%w: %q", ErrNotFound, clean)
 		}
@@ -194,7 +197,6 @@ func (l *Local) Open(ctx context.Context, p string, offset, length int64) (io.Re
 		f.Close()
 		return nil, fmt.Errorf("%w: %q", ErrIsDir, clean)
 	}
-	// A FIFO or device would block or stream forever and wedge the goroutine.
 	if !fi.Mode().IsRegular() {
 		f.Close()
 		return nil, fmt.Errorf("%w: %q is not a regular file", ErrNotFound, clean)
@@ -218,48 +220,64 @@ type limitedFile struct {
 
 func (l *limitedFile) Close() error { return l.closer.Close() }
 
+// CreateRootTemp creates an unpredictable file beneath dir without ever
+// resolving a path outside root. It is shared with WebDAV, whose temporary
+// files have the same atomic-publish requirement as API writes.
+func CreateRootTemp(root *os.Root, dir, prefix string, perm os.FileMode) (*os.File, string, error) {
+	if err := root.MkdirAll(dir, 0o750); err != nil {
+		return nil, "", err
+	}
+	for range 100 {
+		var b [16]byte
+		if _, err := rand.Read(b[:]); err != nil {
+			return nil, "", err
+		}
+		name := filepath.Join(dir, prefix+hex.EncodeToString(b[:]))
+		f, err := root.OpenFile(name, os.O_RDWR|os.O_CREATE|os.O_EXCL, perm)
+		if errors.Is(err, os.ErrExist) {
+			continue
+		}
+		return f, name, err
+	}
+	return nil, "", errors.New("could not allocate a unique temporary file")
+}
+
 func (l *Local) Create(ctx context.Context, p string) (AtomicWriter, error) {
-	real, err := l.resolve(p)
+	clean, name, err := cleanRootPath(p)
 	if err != nil {
 		return nil, err
 	}
-	clean, _ := vfs.CleanPath(p)
 	if clean == "" {
 		return nil, fmt.Errorf("%w: cannot write to the space root", ErrIsDir)
 	}
-
-	if err := os.MkdirAll(filepath.Dir(real), 0o750); err != nil {
-		return nil, fmt.Errorf("create parent of %q: %w", clean, err)
-	}
-	// Stage inside the sidecar, on the same filesystem, so the publish is a
-	// rename(2) and never a cross-device copy.
-	tmpDir := filepath.Join(l.root, vfs.SidecarDir, "tmp")
-	if err := os.MkdirAll(tmpDir, 0o750); err != nil {
-		return nil, fmt.Errorf("create staging dir: %w", err)
-	}
-	tmp, err := os.CreateTemp(tmpDir, "upload-*")
+	r, err := l.OpenRoot()
 	if err != nil {
-		return nil, fmt.Errorf("stage %q: %w", clean, err)
+		return nil, err
 	}
-	return &atomicFile{tmp: tmp, dest: real, path: clean}, nil
+	if err := r.MkdirAll(filepath.Dir(name), 0o750); err != nil {
+		r.Close()
+		return nil, fmt.Errorf("create parent of %q: %w", clean, mapRootError(err, clean))
+	}
+	tmp, tmpName, err := CreateRootTemp(r, filepath.Join(vfs.SidecarDir, "tmp"), "upload-", 0o640)
+	if err != nil {
+		r.Close()
+		return nil, fmt.Errorf("stage %q: %w", clean, mapRootError(err, clean))
+	}
+	return &atomicFile{root: r, tmp: tmp, tmpName: tmpName, destName: name, path: clean}, nil
 }
 
 type atomicFile struct {
-	tmp     *os.File
-	dest    string
-	path    string
-	aborted bool
-	closed  bool
-	// prePublish runs immediately before the rename, with the old file still
-	// intact at dest and the replacement fully written. Versioning uses that
-	// window; nothing else should need it.
-	prePublish func(dest string) error
+	root       *os.Root
+	tmp        *os.File
+	tmpName    string
+	destName   string
+	path       string
+	aborted    bool
+	closed     bool
+	prePublish func() error
 }
 
-// PrePublish registers a hook to run just before the destination is replaced.
-// A hook that returns an error does not fail the write -- the caller decides
-// what a failure means -- so it must report its own problems.
-func (a *atomicFile) PrePublish(fn func(dest string) error) { a.prePublish = fn }
+func (a *atomicFile) PrePublish(fn func() error) { a.prePublish = fn }
 
 func (a *atomicFile) Write(p []byte) (int, error) {
 	if a.aborted || a.closed {
@@ -268,36 +286,35 @@ func (a *atomicFile) Write(p []byte) (int, error) {
 	return a.tmp.Write(p)
 }
 
+func (a *atomicFile) discard() {
+	_ = a.tmp.Close()
+	_ = a.root.Remove(a.tmpName)
+	_ = a.root.Close()
+}
+
 func (a *atomicFile) Close() error {
 	if a.aborted || a.closed {
 		return nil
 	}
 	a.closed = true
-	// fsync before rename. Without it a crash can publish a correctly-named file
-	// with unwritten contents, which is worse than no file at all.
 	if err := a.tmp.Sync(); err != nil {
-		a.tmp.Close()
-		os.Remove(a.tmp.Name())
+		a.discard()
 		return fmt.Errorf("sync %q: %w", a.path, err)
 	}
 	if err := a.tmp.Close(); err != nil {
-		os.Remove(a.tmp.Name())
+		_ = a.root.Remove(a.tmpName)
+		_ = a.root.Close()
 		return fmt.Errorf("close staged %q: %w", a.path, err)
 	}
-	if err := os.Chmod(a.tmp.Name(), 0o640); err != nil {
-		os.Remove(a.tmp.Name())
-		return fmt.Errorf("chmod staged %q: %w", a.path, err)
-	}
 	if a.prePublish != nil {
-		// Deliberately ignoring the error: the user's write must land whether
-		// or not a version could be kept beside it.
-		_ = a.prePublish(a.dest)
+		_ = a.prePublish()
 	}
-	if err := os.Rename(a.tmp.Name(), a.dest); err != nil {
-		os.Remove(a.tmp.Name())
-		return fmt.Errorf("publish %q: %w", a.path, err)
+	if err := a.root.Rename(a.tmpName, a.destName); err != nil {
+		_ = a.root.Remove(a.tmpName)
+		_ = a.root.Close()
+		return fmt.Errorf("publish %q: %w", a.path, mapRootError(err, a.path))
 	}
-	return nil
+	return a.root.Close()
 }
 
 func (a *atomicFile) Abort() error {
@@ -305,55 +322,69 @@ func (a *atomicFile) Abort() error {
 		return nil
 	}
 	a.aborted = true
-	a.tmp.Close()
-	return os.Remove(a.tmp.Name())
-}
-
-func (l *Local) Mkdir(ctx context.Context, p string) error {
-	real, err := l.resolve(p)
+	_ = a.tmp.Close()
+	err := a.root.Remove(a.tmpName)
+	closeErr := a.root.Close()
 	if err != nil {
 		return err
 	}
-	clean, _ := vfs.CleanPath(p)
+	return closeErr
+}
+
+func (l *Local) Mkdir(ctx context.Context, p string) error {
+	clean, name, err := cleanRootPath(p)
+	if err != nil {
+		return err
+	}
 	if clean == "" {
-		return nil // root always exists
+		return nil
 	}
-	if _, err := os.Lstat(real); err == nil {
+	r, err := l.OpenRoot()
+	if err != nil {
+		return err
+	}
+	defer r.Close()
+	if _, err := r.Stat(name); err == nil {
 		return fmt.Errorf("%w: %q", ErrExists, clean)
+	} else if !os.IsNotExist(mapRootError(err, clean)) {
+		return mapRootError(err, clean)
 	}
-	if err := os.MkdirAll(real, 0o750); err != nil {
-		return fmt.Errorf("mkdir %q: %w", clean, err)
+	if err := r.MkdirAll(name, 0o750); err != nil {
+		return fmt.Errorf("mkdir %q: %w", clean, mapRootError(err, clean))
 	}
 	return nil
 }
 
 func (l *Local) Rename(ctx context.Context, oldPath, newPath string) error {
-	oldReal, err := l.resolve(oldPath)
+	oldClean, oldName, err := cleanRootPath(oldPath)
 	if err != nil {
 		return err
 	}
-	newReal, err := l.resolve(newPath)
+	newClean, newName, err := cleanRootPath(newPath)
 	if err != nil {
 		return err
 	}
-	oldClean, _ := vfs.CleanPath(oldPath)
-	newClean, _ := vfs.CleanPath(newPath)
 	if newClean == "" {
 		return fmt.Errorf("%w: cannot replace the space root", ErrIsDir)
 	}
-
-	// Refuse to move a directory into itself: rename(2) returns EINVAL, but the
-	// error is opaque, and the UI needs to explain what went wrong.
-	if contains(oldReal, newReal) {
+	if oldClean == newClean || strings.HasPrefix(newClean, oldClean+"/") {
 		return fmt.Errorf("cannot move %q into its own subtree", oldClean)
 	}
-	if _, err := os.Lstat(newReal); err == nil {
+	r, err := l.OpenRoot()
+	if err != nil {
+		return err
+	}
+	defer r.Close()
+	if _, err := r.Lstat(newName); err == nil {
 		return fmt.Errorf("%w: %q", ErrExists, newClean)
+	} else if !os.IsNotExist(err) {
+		return mapRootError(err, newClean)
 	}
-	if err := os.MkdirAll(filepath.Dir(newReal), 0o750); err != nil {
-		return fmt.Errorf("create parent of %q: %w", newClean, err)
+	if err := r.MkdirAll(filepath.Dir(newName), 0o750); err != nil {
+		return fmt.Errorf("create parent of %q: %w", newClean, mapRootError(err, newClean))
 	}
-	if err := os.Rename(oldReal, newReal); err != nil {
+	if err := r.Rename(oldName, newName); err != nil {
+		err = mapRootError(err, oldClean)
 		if os.IsNotExist(err) {
 			return fmt.Errorf("%w: %q", ErrNotFound, oldClean)
 		}
@@ -363,15 +394,20 @@ func (l *Local) Rename(ctx context.Context, oldPath, newPath string) error {
 }
 
 func (l *Local) Remove(ctx context.Context, p string) error {
-	real, err := l.resolve(p)
+	clean, name, err := cleanRootPath(p)
 	if err != nil {
 		return err
 	}
-	clean, _ := vfs.CleanPath(p)
 	if clean == "" {
 		return fmt.Errorf("%w: cannot remove the space root", ErrIsDir)
 	}
-	if err := os.Remove(real); err != nil {
+	r, err := l.OpenRoot()
+	if err != nil {
+		return err
+	}
+	defer r.Close()
+	if err := r.Remove(name); err != nil {
+		err = mapRootError(err, clean)
 		if os.IsNotExist(err) {
 			return fmt.Errorf("%w: %q", ErrNotFound, clean)
 		}
@@ -384,66 +420,62 @@ func (l *Local) Remove(ctx context.Context, p string) error {
 }
 
 func (l *Local) RemoveAll(ctx context.Context, p string) error {
-	real, err := l.resolve(p)
+	clean, name, err := cleanRootPath(p)
 	if err != nil {
 		return err
 	}
-	clean, _ := vfs.CleanPath(p)
 	if clean == "" {
 		return fmt.Errorf("%w: refusing to delete the space root", ErrIsDir)
 	}
-	if err := os.RemoveAll(real); err != nil {
-		return fmt.Errorf("remove tree %q: %w", clean, err)
+	r, err := l.OpenRoot()
+	if err != nil {
+		return err
+	}
+	defer r.Close()
+	if err := r.RemoveAll(name); err != nil {
+		return fmt.Errorf("remove tree %q: %w", clean, mapRootError(err, clean))
 	}
 	return nil
 }
 
 func (l *Local) Walk(ctx context.Context, root string, fn func(FileInfo) error) error {
-	realRoot, err := l.resolve(root)
+	cleanRoot, _, err := cleanRootPath(root)
 	if err != nil {
 		return err
 	}
-	cleanRoot, _ := vfs.CleanPath(root)
-
-	return filepath.WalkDir(realRoot, func(real string, d os.DirEntry, err error) error {
-		if err != nil {
-			// An unreadable subdirectory should not abort the whole scan; a
-			// single bad permission bit would otherwise make the index
-			// permanently incomplete.
+	r, err := l.OpenRoot()
+	if err != nil {
+		return err
+	}
+	defer r.Close()
+	start := cleanRoot
+	if start == "" {
+		start = "."
+	}
+	return fs.WalkDir(r.FS(), start, func(p string, d fs.DirEntry, walkErr error) error {
+		if walkErr != nil {
 			if d != nil && d.IsDir() {
-				return filepath.SkipDir
+				return fs.SkipDir
 			}
 			return nil
 		}
-		if ctx.Err() != nil {
-			return ctx.Err()
+		if err := ctx.Err(); err != nil {
+			return err
 		}
-
-		rel, rerr := filepath.Rel(realRoot, real)
-		if rerr != nil {
+		if p == start {
 			return nil
 		}
-		rel = filepath.ToSlash(rel)
-		if rel == "." {
-			return nil
-		}
-		virt := rel
-		if cleanRoot != "" {
-			virt = cleanRoot + "/" + rel
-		}
+		virt := filepath.ToSlash(p)
 		if vfs.IsHidden(virt) {
 			if d.IsDir() {
-				return filepath.SkipDir
+				return fs.SkipDir
 			}
 			return nil
 		}
-
-		fi, ierr := d.Info()
-		if ierr != nil {
-			return nil // raced with a delete
+		fi, err := d.Info()
+		if err != nil {
+			return nil
 		}
-		// Never descend through a symlinked directory: it can point outside the
-		// space, and a symlink loop would make the walk non-terminating.
 		if fi.Mode()&os.ModeSymlink != 0 {
 			return nil
 		}
@@ -453,11 +485,7 @@ func (l *Local) Walk(ctx context.Context, root string, fn func(FileInfo) error) 
 
 func toFileInfo(virtPath string, fi os.FileInfo) FileInfo {
 	return FileInfo{
-		Path:    virtPath,
-		Name:    filepath.Base(virtPath),
-		Size:    fi.Size(),
-		ModTime: fi.ModTime(),
-		IsDir:   fi.IsDir(),
-		Mode:    fi.Mode(),
+		Path: virtPath, Name: filepath.Base(virtPath), Size: fi.Size(),
+		ModTime: fi.ModTime(), IsDir: fi.IsDir(), Mode: fi.Mode(),
 	}
 }

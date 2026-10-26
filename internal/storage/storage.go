@@ -19,6 +19,7 @@ import (
 	"errors"
 	"io"
 	"io/fs"
+	"os"
 	"time"
 )
 
@@ -93,7 +94,7 @@ func (f FileInfo) IsRegular() bool { return f.Mode.IsRegular() }
 // PrePublisher is implemented by writers that can run a hook in the moment
 // between the replacement being fully written and the old file being replaced.
 type PrePublisher interface {
-	PrePublish(fn func(dest string) error)
+	PrePublish(fn func() error)
 }
 
 // LocalTree is implemented by a backend whose contents are a real directory
@@ -111,6 +112,16 @@ type PrePublisher interface {
 // silently work on one backend and not the other.
 type LocalTree interface {
 	Root() string
+}
+
+// RootedLocalTree is the security-sensitive form of LocalTree. OpenRoot
+// returns a capability whose operations cannot follow a symlink outside the
+// space, including when an attacker changes a path between validation and use.
+// Code that touches user-controlled paths must use this interface rather than
+// joining them to LocalTree.Root.
+type RootedLocalTree interface {
+	LocalTree
+	OpenRoot() (*os.Root, error)
 }
 
 type Backend interface {

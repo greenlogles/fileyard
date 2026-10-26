@@ -143,6 +143,14 @@ func TestSymlinkEscapeIsRefused(t *testing.T) {
 	if _, err := l.Create(ctx, "linkdir/planted.txt"); !errors.Is(err, ErrEscape) {
 		t.Errorf("Create through symlinked dir = %v, want ErrEscape", err)
 	}
+	// The nearest parent does not exist in this case. The old implementation
+	// stopped checking there, then MkdirAll followed linkdir outside the space.
+	if _, err := l.Create(ctx, "linkdir/new/parent/planted.txt"); !errors.Is(err, ErrEscape) {
+		t.Errorf("Create through symlink with missing parents = %v, want ErrEscape", err)
+	}
+	if _, err := os.Stat(filepath.Join(outside, "new")); !os.IsNotExist(err) {
+		t.Errorf("an escaped directory was created outside the space: %v", err)
+	}
 }
 
 // A symlink pointing at a legitimate target inside the space is not an escape.
@@ -150,7 +158,9 @@ func TestSymlinkInsideRootIsAllowed(t *testing.T) {
 	l, root := newTestLocal(t)
 	writeFile(t, l, "real/target.txt", "inside")
 
-	if err := os.Symlink(filepath.Join(root, "real", "target.txt"), filepath.Join(root, "alias.txt")); err != nil {
+	// Rooted filesystem APIs reject absolute symlinks even when they happen to
+	// point back inside the tree. Use the portable, unambiguous relative form.
+	if err := os.Symlink(filepath.Join("real", "target.txt"), filepath.Join(root, "alias.txt")); err != nil {
 		t.Skipf("symlinks unsupported here: %v", err)
 	}
 	if got := readAll(t, l, "alias.txt"); got != "inside" {

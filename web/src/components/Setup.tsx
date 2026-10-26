@@ -3,11 +3,12 @@ import { api, type User } from "../api";
 
 // First-run screen. The server only accepts this while the user table is empty,
 // so it cannot be used to mint an extra admin later.
-export function Setup({ onReady }: { onReady: (u: User, csrf: string) => void }) {
+export function Setup({ onReady, enabled }: { onReady: (u: User, csrf: string) => void; enabled: boolean }) {
   const [email, setEmail] = useState("");
   const [displayName, setDisplayName] = useState("");
   const [password, setPassword] = useState("");
   const [confirm, setConfirm] = useState("");
+  const [setupToken, setSetupToken] = useState("");
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
 
@@ -20,7 +21,7 @@ export function Setup({ onReady }: { onReady: (u: User, csrf: string) => void })
     setBusy(true);
     setError("");
     try {
-      const res = await api.setup(email, password, displayName);
+      const res = await api.setup(email, password, displayName, setupToken);
       onReady(res.user, res.csrfToken);
     } catch (err: any) {
       setError(err.message || "Setup failed");
@@ -35,8 +36,19 @@ export function Setup({ onReady }: { onReady: (u: User, csrf: string) => void })
         <h1>Welcome to Dormer</h1>
         <p className="sub">Create the administrator account for this server.</p>
 
+        {!enabled && <div className="banner warn" style={{ margin: "0 0 14px" }}>
+          Browser setup is locked. Set <code>DORMER_ADMIN_EMAIL</code> and <code>DORMER_ADMIN_PASSWORD</code>,
+          or set a strong <code>DORMER_SETUP_TOKEN</code>, then restart the server.
+        </div>}
+
         {error && <div className="banner error" style={{ margin: "0 0 14px" }}>{error}</div>}
 
+        <div className="field">
+          <label htmlFor="setup-token">Setup token</label>
+          <input id="setup-token" className="input" type="password" required disabled={!enabled}
+            value={setupToken} onChange={(e) => setSetupToken(e.target.value)} />
+          <span className="hint">The one-time token configured by the server operator.</span>
+        </div>
         <div className="field">
           <label htmlFor="email">Email</label>
           <input id="email" className="input" type="email" required autoFocus
@@ -59,7 +71,7 @@ export function Setup({ onReady }: { onReady: (u: User, csrf: string) => void })
             value={confirm} onChange={(e) => setConfirm(e.target.value)} />
         </div>
 
-        <button className="btn primary" type="submit" disabled={busy} style={{ width: "100%", justifyContent: "center" }}>
+        <button className="btn primary" type="submit" disabled={busy || !enabled} style={{ width: "100%", justifyContent: "center" }}>
           {busy ? <span className="spin" /> : "Create account"}
         </button>
       </form>

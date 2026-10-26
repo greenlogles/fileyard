@@ -13,7 +13,7 @@ promised, without PHP, 40 services, and a 4-second page load.
 | Decision | Choice | Consequence |
 |---|---|---|
 | On-disk layout | Plain mirrored files | Disk is browsable/rsync-able; DB is a rebuildable index |
-| Language | Go 1.25+ | Single static binary, UI embedded via `embed.FS` |
+| Language | Go 1.26.10+ | Single static binary, UI embedded via `embed.FS`; patched `os.Root` confinement |
 | Database | SQLite default, Postgres optional | Homelab installs need zero external services |
 | Frontend | React + TypeScript + Vite | Built at compile time, embedded in the binary |
 | Current client story | Web, WebDAV, desktop sync, Android | iOS and non-Windows virtual drives remain future work |
@@ -527,7 +527,8 @@ escape, grant boundaries, invite races, share-link limits under concurrency.
   is being small was the wrong trade; every target browser has a PDF viewer.
 - **Thumbnails cache as JPEG, not WebP** — see §3a. `x/image/webp` is
   decode-only.
-- **Go 1.25+, not 1.24** — `golang.org/x/image` v0.45.0 requires it.
+- **Go 1.26.10+** — `golang.org/x/image` requires Go 1.25, and the higher patch
+  floor includes the `os.Root` security fixes that enforce filesystem confinement.
 - **Postgres is supported.** Every migration is maintained for SQLite and
   Postgres, and CI's shared database suite exercises both dialects.
 - **The fsnotify watcher is built for latency.** It disables itself on network

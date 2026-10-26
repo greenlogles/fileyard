@@ -16,30 +16,12 @@ import (
 // golang.org/x/sys so this stays a stdlib-only tree.
 const ficlone = 0x40049409
 
-func cloneFile(src, dst string) error {
-	in, err := os.Open(src)
-	if err != nil {
-		return err
-	}
-	defer in.Close()
-
-	fi, err := in.Stat()
-	if err != nil {
-		return err
-	}
-	out, err := os.OpenFile(dst, os.O_WRONLY|os.O_CREATE|os.O_EXCL, fi.Mode().Perm())
-	if err != nil {
-		return err
-	}
-	defer out.Close()
-
+func cloneFile(in, out *os.File) error {
 	// FICLONE takes the source descriptor by value, not a pointer to it,
 	// despite the _IOW encoding of the request number.
 	_, _, errno := syscall.Syscall(syscall.SYS_IOCTL, out.Fd(), uintptr(ficlone), in.Fd())
 	if errno != 0 {
-		out.Close()
-		os.Remove(dst)
 		return errno
 	}
-	return out.Close()
+	return nil
 }

@@ -16,6 +16,8 @@ package thumb
 import (
 	"bytes"
 	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"image"
@@ -24,6 +26,7 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 
 	// Decoders registered for image.Decode. Pure Go, no cgo, so the binary stays
@@ -107,12 +110,32 @@ func CachePath(scratchDir, etag string, size Size) string {
 // uses it, to bound its structure walking.
 func (g *Generator) Get(ctx context.Context, cachePath string, size Size,
 	fileSize int64, openSource Source) (io.ReadCloser, error) {
+	return g.get(ctx, cachePath, size, fileSize, openSource,
+		func() (io.ReadCloser, error) { return os.Open(cachePath) },
+		func(img image.Image) error { return writeThumbnail(cachePath, img) })
+}
+
+// GetRooted is Get for a cache inside a confined filesystem root. cachePath is
+// relative to root. It is used for local spaces, where .yf is in a tree that
+// may also be modified over rsync or SMB; using ordinary os.Open there would
+// let a planted cache symlink expose a host file as a thumbnail.
+func (g *Generator) GetRooted(ctx context.Context, root *os.Root, cachePath string, size Size,
+	fileSize int64, openSource Source) (io.ReadCloser, error) {
+	key := root.Name() + "\x00" + cachePath
+	return g.get(ctx, key, size, fileSize, openSource,
+		func() (io.ReadCloser, error) { return openRootedThumbnail(root, cachePath) },
+		func(img image.Image) error { return writeRootedThumbnail(root, cachePath, img) })
+}
+
+func (g *Generator) get(ctx context.Context, cacheKey string, size Size,
+	fileSize int64, openSource Source, openCache func() (io.ReadCloser, error),
+	writeCache func(image.Image) error) (io.ReadCloser, error) {
 
 	if !size.Valid() {
 		return nil, fmt.Errorf("unsupported thumbnail size %d", int(size))
 	}
 
-	if f, err := os.Open(cachePath); err == nil {
+	if f, err := openCache(); err == nil {
 		return f, nil
 	}
 
@@ -121,7 +144,7 @@ func (g *Generator) Get(ctx context.Context, cachePath string, size Size,
 		err error
 	}
 	ch := make(chan result, 1)
-	actual, loaded := g.inflight.LoadOrStore(cachePath, ch)
+	actual, loaded := g.inflight.LoadOrStore(cacheKey, ch)
 	waitCh := actual.(chan result)
 
 	if loaded {
@@ -132,23 +155,23 @@ func (g *Generator) Get(ctx context.Context, cachePath string, size Size,
 			if r.err != nil {
 				return nil, r.err
 			}
-			return os.Open(cachePath)
+			return openCache()
 		case <-ctx.Done():
 			return nil, ctx.Err()
 		}
 	}
 
-	err := g.generate(ctx, cachePath, size, fileSize, openSource)
-	g.inflight.Delete(cachePath)
+	err := g.generate(ctx, size, fileSize, openSource, writeCache)
+	g.inflight.Delete(cacheKey)
 	waitCh <- result{err: err}
 	if err != nil {
 		return nil, err
 	}
-	return os.Open(cachePath)
+	return openCache()
 }
 
-func (g *Generator) generate(ctx context.Context, cachePath string, size Size,
-	fileSize int64, openSource Source) error {
+func (g *Generator) generate(ctx context.Context, size Size, fileSize int64,
+	openSource Source, writeCache func(image.Image) error) error {
 
 	select {
 	case g.sem <- struct{}{}:
@@ -163,7 +186,10 @@ func (g *Generator) generate(ctx context.Context, cachePath string, size Size,
 	}
 
 	thumbnail := Resize(img, int(size))
+	return writeCache(thumbnail)
+}
 
+func writeThumbnail(cachePath string, thumbnail image.Image) error {
 	if err := os.MkdirAll(filepath.Dir(cachePath), 0o750); err != nil {
 		return fmt.Errorf("create thumbnail cache dir: %w", err)
 	}
@@ -183,6 +209,106 @@ func (g *Generator) generate(ctx context.Context, cachePath string, size Size,
 		return fmt.Errorf("close staged thumbnail: %w", err)
 	}
 	if err := os.Rename(tmp.Name(), cachePath); err != nil {
+		return fmt.Errorf("publish thumbnail: %w", err)
+	}
+	return nil
+}
+
+func validateRootedCachePath(root *os.Root, cachePath string) error {
+	clean := filepath.Clean(cachePath)
+	if clean == "." || filepath.IsAbs(clean) || clean == ".." ||
+		strings.HasPrefix(clean, ".."+string(filepath.Separator)) {
+		return fmt.Errorf("unsafe thumbnail cache path %q", cachePath)
+	}
+
+	current := ""
+	parts := strings.Split(clean, string(filepath.Separator))
+	for i, part := range parts {
+		current = filepath.Join(current, part)
+		fi, err := root.Lstat(current)
+		if errors.Is(err, os.ErrNotExist) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		if fi.Mode()&os.ModeSymlink != 0 {
+			return fmt.Errorf("thumbnail cache path %q contains a symbolic link", cachePath)
+		}
+		if i < len(parts)-1 && !fi.IsDir() {
+			return fmt.Errorf("thumbnail cache parent %q is not a directory", current)
+		}
+	}
+	return nil
+}
+
+func openRootedThumbnail(root *os.Root, cachePath string) (io.ReadCloser, error) {
+	if err := validateRootedCachePath(root, cachePath); err != nil {
+		return nil, err
+	}
+	f, err := root.Open(cachePath)
+	if err != nil {
+		return nil, err
+	}
+	fi, err := f.Stat()
+	if err != nil || !fi.Mode().IsRegular() {
+		f.Close()
+		if err != nil {
+			return nil, err
+		}
+		return nil, fmt.Errorf("thumbnail cache entry is not a regular file")
+	}
+	return f, nil
+}
+
+func writeRootedThumbnail(root *os.Root, cachePath string, thumbnail image.Image) error {
+	if err := validateRootedCachePath(root, cachePath); err != nil {
+		return err
+	}
+	dir := filepath.Dir(cachePath)
+	if err := root.MkdirAll(dir, 0o750); err != nil {
+		return fmt.Errorf("create thumbnail cache dir: %w", err)
+	}
+	if err := validateRootedCachePath(root, dir); err != nil {
+		return err
+	}
+
+	var (
+		tmp     *os.File
+		tmpName string
+	)
+	for range 100 {
+		var random [16]byte
+		if _, err := rand.Read(random[:]); err != nil {
+			return fmt.Errorf("name thumbnail staging file: %w", err)
+		}
+		tmpName = filepath.Join(dir, ".tmp-"+hex.EncodeToString(random[:]))
+		var err error
+		tmp, err = root.OpenFile(tmpName, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o640)
+		if errors.Is(err, os.ErrExist) {
+			continue
+		}
+		if err != nil {
+			return fmt.Errorf("stage thumbnail: %w", err)
+		}
+		break
+	}
+	if tmp == nil {
+		return errors.New("could not allocate a thumbnail staging file")
+	}
+	defer root.Remove(tmpName)
+
+	if err := jpeg.Encode(tmp, thumbnail, &jpeg.Options{Quality: jpegQuality}); err != nil {
+		tmp.Close()
+		return fmt.Errorf("encode thumbnail: %w", err)
+	}
+	if err := tmp.Close(); err != nil {
+		return fmt.Errorf("close staged thumbnail: %w", err)
+	}
+	if err := validateRootedCachePath(root, dir); err != nil {
+		return err
+	}
+	if err := root.Rename(tmpName, cachePath); err != nil {
 		return fmt.Errorf("publish thumbnail: %w", err)
 	}
 	return nil

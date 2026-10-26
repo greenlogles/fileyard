@@ -78,15 +78,14 @@ func (l *Local) sidecarPath(rel string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	return filepath.Join(l.root, vfs.SidecarDir, filepath.FromSlash(clean)), nil
+	return filepath.Join(vfs.SidecarDir, filepath.FromSlash(clean)), nil
 }
 
 func (l *Local) SidecarMoveIn(ctx context.Context, userPath, sidecarRel string) error {
-	src, err := l.resolve(userPath)
+	clean, src, err := cleanRootPath(userPath)
 	if err != nil {
 		return err
 	}
-	clean, _ := vfs.CleanPath(userPath)
 	if clean == "" {
 		return fmt.Errorf("%w: cannot trash the space root", ErrIsDir)
 	}
@@ -94,10 +93,16 @@ func (l *Local) SidecarMoveIn(ctx context.Context, userPath, sidecarRel string) 
 	if err != nil {
 		return err
 	}
-	if err := os.MkdirAll(filepath.Dir(dst), 0o750); err != nil {
-		return fmt.Errorf("prepare sidecar for %q: %w", clean, err)
+	root, err := l.OpenRoot()
+	if err != nil {
+		return err
 	}
-	if err := os.Rename(src, dst); err != nil {
+	defer root.Close()
+	if err := root.MkdirAll(filepath.Dir(dst), 0o750); err != nil {
+		return fmt.Errorf("prepare sidecar for %q: %w", clean, mapRootError(err, clean))
+	}
+	if err := root.Rename(src, dst); err != nil {
+		err = mapRootError(err, clean)
 		if os.IsNotExist(err) {
 			return fmt.Errorf("%w: %q", ErrNotFound, clean)
 		}
@@ -111,21 +116,28 @@ func (l *Local) SidecarMoveOut(ctx context.Context, sidecarRel, userPath string)
 	if err != nil {
 		return err
 	}
-	dst, err := l.resolve(userPath)
+	clean, dst, err := cleanRootPath(userPath)
 	if err != nil {
 		return err
 	}
-	clean, _ := vfs.CleanPath(userPath)
 	if clean == "" {
 		return fmt.Errorf("%w: cannot restore over the space root", ErrIsDir)
 	}
-	if _, err := os.Lstat(dst); err == nil {
+	root, err := l.OpenRoot()
+	if err != nil {
+		return err
+	}
+	defer root.Close()
+	if _, err := root.Lstat(dst); err == nil {
 		return fmt.Errorf("%w: %q", ErrExists, clean)
+	} else if !os.IsNotExist(err) {
+		return mapRootError(err, clean)
 	}
-	if err := os.MkdirAll(filepath.Dir(dst), 0o750); err != nil {
-		return fmt.Errorf("create parent of %q: %w", clean, err)
+	if err := root.MkdirAll(filepath.Dir(dst), 0o750); err != nil {
+		return fmt.Errorf("create parent of %q: %w", clean, mapRootError(err, clean))
 	}
-	if err := os.Rename(src, dst); err != nil {
+	if err := root.Rename(src, dst); err != nil {
+		err = mapRootError(err, clean)
 		if os.IsNotExist(err) {
 			return fmt.Errorf("%w: %q", ErrNotFound, sidecarRel)
 		}
@@ -139,11 +151,22 @@ func (l *Local) SidecarList(ctx context.Context, sidecarRel string) ([]FileInfo,
 	if err != nil {
 		return nil, err
 	}
-	entries, err := os.ReadDir(dir)
+	root, err := l.OpenRoot()
 	if err != nil {
+		return nil, err
+	}
+	defer root.Close()
+	f, err := root.Open(dir)
+	if err != nil {
+		err = mapRootError(err, sidecarRel)
 		if os.IsNotExist(err) {
 			return nil, fmt.Errorf("%w: %q", ErrNotFound, sidecarRel)
 		}
+		return nil, fmt.Errorf("read sidecar %q: %w", sidecarRel, err)
+	}
+	entries, err := f.ReadDir(-1)
+	f.Close()
+	if err != nil {
 		return nil, fmt.Errorf("read sidecar %q: %w", sidecarRel, err)
 	}
 	out := make([]FileInfo, 0, len(entries))
@@ -166,8 +189,13 @@ func (l *Local) SidecarRemoveAll(ctx context.Context, sidecarRel string) error {
 	if err != nil {
 		return err
 	}
-	if err := os.RemoveAll(dir); err != nil {
-		return fmt.Errorf("remove sidecar %q: %w", sidecarRel, err)
+	root, err := l.OpenRoot()
+	if err != nil {
+		return err
+	}
+	defer root.Close()
+	if err := root.RemoveAll(dir); err != nil {
+		return fmt.Errorf("remove sidecar %q: %w", sidecarRel, mapRootError(err, sidecarRel))
 	}
 	return nil
 }

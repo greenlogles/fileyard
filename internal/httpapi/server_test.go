@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"strings"
 	"testing"
 
 	"github.com/greenlogles/dormer/internal/mcpauth"
@@ -34,6 +35,30 @@ func TestStatusRecorderPreservesFlush(t *testing.T) {
 	w := &statusRecorder{ResponseWriter: recorder, status: http.StatusOK}
 	if err := http.NewResponseController(w).Flush(); err != nil {
 		t.Fatalf("Flush through status recorder: %v", err)
+	}
+}
+
+func TestPrivateResponsesTellSharedProxiesNotToCache(t *testing.T) {
+	s := &Server{}
+	h := s.securityHeaders(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	}))
+
+	for _, target := range []string{
+		"/api/spaces/id/file", "/api/public/token/download", "/dav/space/file.txt",
+		"/mcp", "/oauth/authorize",
+	} {
+		t.Run(target, func(t *testing.T) {
+			recorder := httptest.NewRecorder()
+			h.ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, target, nil))
+			if got := recorder.Header().Get("Cache-Control"); got != "private, no-store" {
+				t.Fatalf("Cache-Control = %q, want private, no-store", got)
+			}
+			vary := strings.Join(recorder.Header().Values("Vary"), ",")
+			if !strings.Contains(vary, "Cookie") || !strings.Contains(vary, "Authorization") {
+				t.Fatalf("Vary = %q, want Cookie and Authorization", vary)
+			}
+		})
 	}
 }
 

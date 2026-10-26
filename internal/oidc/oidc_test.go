@@ -65,6 +65,8 @@ func TestCheckClaims(t *testing.T) {
 		{"issuer from a different provider", func(c map[string]any) { c["iss"] = "https://evil.example.com" }, "n1", "issuer"},
 		{"minted for another application", func(c map[string]any) { c["aud"] = "other-app" }, "n1", "different application"},
 		{"expired", func(c map[string]any) { c["exp"] = float64(time.Now().Add(-time.Minute).Unix()) }, "n1", "expired"},
+		{"no expiry", func(c map[string]any) { delete(c, "exp") }, "n1", "expiry"},
+		{"non-numeric expiry", func(c map[string]any) { c["exp"] = "tomorrow" }, "n1", "expiry"},
 		{"nonce from a different sign-in", func(c map[string]any) {}, "n2", "does not match"},
 		{"no nonce at all", func(c map[string]any) { delete(c, "nonce") }, "n1", "does not match"},
 		{"no audience", func(c map[string]any) { delete(c, "aud") }, "n1", "different application"},
@@ -93,6 +95,17 @@ func TestCheckClaimsIgnoresTrailingSlash(t *testing.T) {
 	}
 	if err := p.checkClaims(claims, "n"); err != nil {
 		t.Errorf("trailing slash treated as a mismatch: %v", err)
+	}
+}
+
+func TestOIDCEndpointsRequireHTTPS(t *testing.T) {
+	for _, raw := range []string{"http://auth.example.com", "https://", "https://user:pass@auth.example.com"} {
+		if err := requireHTTPSURL("issuer", raw); err == nil {
+			t.Errorf("requireHTTPSURL(%q) accepted an unsafe URL", raw)
+		}
+	}
+	if err := requireHTTPSURL("issuer", "https://auth.example.com/tenant"); err != nil {
+		t.Errorf("valid HTTPS issuer rejected: %v", err)
 	}
 }
 

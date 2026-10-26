@@ -106,13 +106,22 @@ func NewService(database *db.DB, policy Policy) *Service {
 	return &Service{db: database, policy: policy, caps: map[string]Method{}}
 }
 
-// Capture stores the current contents of realPath as a version.
+// Capture stores the current contents of filePath as a version. root confines
+// every operation to the space even if a user has planted or races a symlink.
 //
 // It is called with the live file still in place and the replacement staged, so
 // it must be quick and must not fail the write: a version that cannot be made
 // is logged by the caller, never a reason to refuse the user's upload.
-func (s *Service) Capture(ctx context.Context, spaceID, spaceRoot, filePath, realPath, userID string) (*Version, error) {
-	fi, err := os.Stat(realPath)
+func (s *Service) Capture(ctx context.Context, spaceID string, root *os.Root, filePath, userID string) (*Version, error) {
+	clean, err := vfs.CleanPath(filePath)
+	if err != nil {
+		return nil, err
+	}
+	if clean == "" {
+		return nil, fmt.Errorf("cannot version the space root")
+	}
+	src := filepath.FromSlash(clean)
+	fi, err := root.Lstat(src)
 	if err != nil {
 		if os.IsNotExist(err) {
 			// A new file, not an overwrite. Nothing to keep.
@@ -120,19 +129,19 @@ func (s *Service) Capture(ctx context.Context, spaceID, spaceRoot, filePath, rea
 		}
 		return nil, fmt.Errorf("stat %s: %w", filePath, err)
 	}
-	if fi.IsDir() {
+	if !fi.Mode().IsRegular() {
 		return nil, nil
 	}
 
-	dest, rel, err := s.versionPath(spaceRoot, filePath)
+	dest, rel, err := s.versionPath(clean)
 	if err != nil {
 		return nil, err
 	}
-	if err := os.MkdirAll(filepath.Dir(dest), 0o750); err != nil {
+	if err := root.MkdirAll(filepath.Dir(dest), 0o750); err != nil {
 		return nil, fmt.Errorf("create version directory: %w", err)
 	}
 
-	method, err := s.store(spaceID, realPath, dest)
+	method, err := s.store(spaceID, root, src, dest, fi.Mode().Perm())
 	if err != nil {
 		return nil, err
 	}
@@ -140,21 +149,21 @@ func (s *Service) Capture(ctx context.Context, spaceID, spaceRoot, filePath, rea
 	v := &Version{
 		ID:        auth.NewID(),
 		SpaceID:   spaceID,
-		Path:      filePath,
+		Path:      clean,
 		Size:      fi.Size(),
 		Method:    method,
 		CreatedAt: fi.ModTime(),
 		CreatedBy: userID,
 	}
 	if err := s.record(ctx, v, rel); err != nil {
-		os.Remove(dest)
+		root.Remove(dest)
 		return nil, err
 	}
 	return v, nil
 }
 
 // store puts the old content at dest, cheapest mechanism first.
-func (s *Service) store(spaceID, src, dest string) (Method, error) {
+func (s *Service) store(spaceID string, root *os.Root, src, dest string, perm os.FileMode) (Method, error) {
 	s.mu.Lock()
 	known := s.caps[spaceID]
 	s.mu.Unlock()
@@ -162,20 +171,20 @@ func (s *Service) store(spaceID, src, dest string) (Method, error) {
 	// A previously discovered fallback is reused rather than re-probing: the
 	// answer is a property of the filesystem and does not change under us.
 	if known == MethodCopy {
-		return MethodCopy, copyFile(src, dest)
+		return MethodCopy, copyFile(root, src, dest, perm)
 	}
 	if known != MethodClone {
-		if err := os.Link(src, dest); err == nil {
+		if err := root.Link(src, dest); err == nil {
 			return MethodLink, nil
 		}
 	}
 
-	if err := cloneFile(src, dest); err == nil {
+	if err := cloneRootFile(root, src, dest, perm); err == nil {
 		s.remember(spaceID, MethodClone)
 		return MethodClone, nil
 	}
 
-	if err := copyFile(src, dest); err != nil {
+	if err := copyFile(root, src, dest, perm); err != nil {
 		return "", err
 	}
 	s.remember(spaceID, MethodCopy)
@@ -191,7 +200,7 @@ func (s *Service) remember(spaceID string, m Method) {
 // versionPath mirrors the file's own path under the sidecar, so the history of
 // docs/report.pdf lives in .yf/versions/docs/report.pdf/. Keeping it browsable
 // matters: the disk has to make sense without the application.
-func (s *Service) versionPath(spaceRoot, filePath string) (full, rel string, err error) {
+func (s *Service) versionPath(filePath string) (full, rel string, err error) {
 	clean, err := vfs.CleanPath(filePath)
 	if err != nil {
 		return "", "", err
@@ -201,7 +210,7 @@ func (s *Service) versionPath(spaceRoot, filePath string) (full, rel string, err
 	}
 	stamp := time.Now().UTC().Format("20060102T150405.000Z")
 	rel = path.Join(DirName, clean, stamp)
-	return filepath.Join(spaceRoot, vfs.SidecarDir, filepath.FromSlash(rel)), rel, nil
+	return filepath.Join(vfs.SidecarDir, filepath.FromSlash(rel)), rel, nil
 }
 
 func (s *Service) record(ctx context.Context, v *Version, rel string) error {
@@ -236,22 +245,27 @@ func (s *Service) List(ctx context.Context, spaceID, filePath string) ([]Version
 }
 
 // Open returns the content of a version.
-func (s *Service) Open(ctx context.Context, spaceID, spaceRoot, versionID string) (*os.File, *Version, error) {
+func (s *Service) Open(ctx context.Context, spaceID string, root *os.Root, versionID string) (*os.File, *Version, error) {
 	v, rel, err := s.get(ctx, spaceID, versionID)
 	if err != nil {
 		return nil, nil, err
 	}
-	f, err := os.Open(filepath.Join(spaceRoot, vfs.SidecarDir, filepath.FromSlash(rel)))
+	f, err := root.Open(filepath.Join(vfs.SidecarDir, filepath.FromSlash(rel)))
 	if err != nil {
 		// The row outlived its file: report it as missing rather than as a
 		// server error, in keeping with how a broken share link behaves.
+		return nil, nil, ErrNotFound
+	}
+	fi, err := f.Stat()
+	if err != nil || !fi.Mode().IsRegular() {
+		f.Close()
 		return nil, nil, ErrNotFound
 	}
 	return f, v, nil
 }
 
 // Delete removes one version.
-func (s *Service) Delete(ctx context.Context, spaceID, spaceRoot, versionID string) error {
+func (s *Service) Delete(ctx context.Context, spaceID string, root *os.Root, versionID string) error {
 	_, rel, err := s.get(ctx, spaceID, versionID)
 	if err != nil {
 		return err
@@ -259,7 +273,7 @@ func (s *Service) Delete(ctx context.Context, spaceID, spaceRoot, versionID stri
 	// File first: a row without a file is a broken listing, while a file
 	// without a row is invisible clutter the pruner will not find. Neither is
 	// good, but the second loses no user-visible history.
-	os.Remove(filepath.Join(spaceRoot, vfs.SidecarDir, filepath.FromSlash(rel)))
+	root.Remove(filepath.Join(vfs.SidecarDir, filepath.FromSlash(rel)))
 	_, err = s.db.ExecContext(ctx, `DELETE FROM file_versions WHERE id = ?`, versionID)
 	if err != nil {
 		return fmt.Errorf("delete version: %w", err)
@@ -269,13 +283,13 @@ func (s *Service) Delete(ctx context.Context, spaceID, spaceRoot, versionID stri
 
 // DeleteForPath drops every version of a file, used when the file itself is
 // purged from the trash for good.
-func (s *Service) DeleteForPath(ctx context.Context, spaceID, spaceRoot, filePath string) error {
+func (s *Service) DeleteForPath(ctx context.Context, spaceID string, root *os.Root, filePath string) error {
 	versions, err := s.List(ctx, spaceID, filePath)
 	if err != nil {
 		return err
 	}
 	for _, v := range versions {
-		if err := s.Delete(ctx, spaceID, spaceRoot, v.ID); err != nil {
+		if err := s.Delete(ctx, spaceID, root, v.ID); err != nil {
 			return err
 		}
 	}
@@ -307,7 +321,7 @@ func (s *Service) get(ctx context.Context, spaceID, versionID string) (*Version,
 //
 // Runs from the janitor. Both limits apply: the count bounds a file saved every
 // few minutes by an editor, and the age bounds one edited once a year.
-func (s *Service) Prune(ctx context.Context, roots func(spaceID string) (string, bool)) (int, error) {
+func (s *Service) Prune(ctx context.Context, roots func(spaceID string) (*os.Root, bool)) (int, error) {
 	rows, err := s.db.QueryContext(ctx, `
 		SELECT id, space_id, path, rel_path, created_at
 		FROM file_versions ORDER BY space_id, path, created_at DESC`)
@@ -349,7 +363,12 @@ func (s *Service) Prune(ctx context.Context, roots func(spaceID string) (string,
 	removed := 0
 	for _, d := range drop {
 		if root, ok := roots(d.spaceID); ok {
-			os.Remove(filepath.Join(root, vfs.SidecarDir, filepath.FromSlash(d.rel)))
+			// Retention is a background path, but it is still operating on a
+			// tree users can modify out of band. Use the confined root so a
+			// replaced .yf/versions directory cannot turn a prune into deletion
+			// outside the space.
+			_ = root.Remove(filepath.Join(vfs.SidecarDir, filepath.FromSlash(d.rel)))
+			_ = root.Close()
 		}
 		if _, err := s.db.ExecContext(ctx, `DELETE FROM file_versions WHERE id = ?`, d.id); err != nil {
 			return removed, fmt.Errorf("prune version: %w", err)
@@ -384,31 +403,49 @@ func (s *Service) UsageBySpace(ctx context.Context) (map[string]int64, error) {
 	return out, rows.Err()
 }
 
-func copyFile(src, dst string) error {
-	in, err := os.Open(src)
+func cloneRootFile(root *os.Root, src, dst string, perm os.FileMode) error {
+	in, err := root.Open(src)
+	if err != nil {
+		return err
+	}
+	defer in.Close()
+	out, err := root.OpenFile(dst, os.O_WRONLY|os.O_CREATE|os.O_EXCL, perm)
+	if err != nil {
+		return err
+	}
+	err = cloneFile(in, out)
+	closeErr := out.Close()
+	if err != nil {
+		root.Remove(dst)
+		return err
+	}
+	if closeErr != nil {
+		root.Remove(dst)
+	}
+	return closeErr
+}
+
+func copyFile(root *os.Root, src, dst string, perm os.FileMode) error {
+	in, err := root.Open(src)
 	if err != nil {
 		return fmt.Errorf("open %s: %w", src, err)
 	}
 	defer in.Close()
 
-	fi, err := in.Stat()
-	if err != nil {
-		return err
-	}
-	out, err := os.OpenFile(dst, os.O_WRONLY|os.O_CREATE|os.O_EXCL, fi.Mode().Perm())
+	out, err := root.OpenFile(dst, os.O_WRONLY|os.O_CREATE|os.O_EXCL, perm)
 	if err != nil {
 		return fmt.Errorf("create %s: %w", dst, err)
 	}
 	if _, err := io.Copy(out, in); err != nil {
 		out.Close()
-		os.Remove(dst)
+		root.Remove(dst)
 		return fmt.Errorf("copy to %s: %w", dst, err)
 	}
 	// Synced because the live file is about to be replaced: losing both to a
 	// crash would defeat the point of keeping history at all.
 	if err := out.Sync(); err != nil {
 		out.Close()
-		os.Remove(dst)
+		root.Remove(dst)
 		return fmt.Errorf("sync %s: %w", dst, err)
 	}
 	return out.Close()

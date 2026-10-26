@@ -95,34 +95,30 @@ func (f *FileSystem) resolve(ctx context.Context, name string, need space.Role) 
 	return found, clean, nil
 }
 
-func (f *FileSystem) realPath(ctx context.Context, sp *space.Space, rel string) (string, error) {
-	root, err := f.spaceRoot(ctx, sp)
-	if err != nil {
-		return "", err
-	}
-	if rel == "" {
-		return root, nil
-	}
-	return filepath.Join(root, filepath.FromSlash(rel)), nil
-}
-
-// spaceRoot returns the space's real directory, or refuses.
+// spaceTree returns the space's confined local tree, or refuses.
 //
 // WebDAV works on real paths throughout: golang.org/x/net/webdav hands clients
 // a file handle they seek and rewrite in arbitrary order, which an object store
 // cannot serve without buffering whole objects per open. A space on S3 is
 // therefore not reachable over WebDAV, and says so instead of failing in some
 // less legible way partway through a transfer.
-func (f *FileSystem) spaceRoot(ctx context.Context, sp *space.Space) (string, error) {
+func (f *FileSystem) spaceTree(ctx context.Context, sp *space.Space) (storage.RootedLocalTree, error) {
 	backend, err := f.spaces.Backend(ctx, sp.ID)
 	if err != nil {
-		return "", err
+		return nil, err
 	}
-	tree, ok := backend.(storage.LocalTree)
+	tree, ok := backend.(storage.RootedLocalTree)
 	if !ok {
-		return "", os.ErrPermission
+		return nil, os.ErrPermission
 	}
-	return tree.Root(), nil
+	return tree, nil
+}
+
+func davPath(rel string) string {
+	if rel == "" {
+		return "."
+	}
+	return filepath.FromSlash(rel)
 }
 
 func (f *FileSystem) Stat(ctx context.Context, name string) (os.FileInfo, error) {
@@ -133,11 +129,16 @@ func (f *FileSystem) Stat(ctx context.Context, name string) (os.FileInfo, error)
 	if sp == nil {
 		return rootInfo{}, nil
 	}
-	real, err := f.realPath(ctx, sp, rel)
+	tree, err := f.spaceTree(ctx, sp)
 	if err != nil {
 		return nil, err
 	}
-	fi, err := os.Stat(real)
+	root, err := tree.OpenRoot()
+	if err != nil {
+		return nil, err
+	}
+	defer root.Close()
+	fi, err := root.Stat(davPath(rel))
 	if err != nil {
 		return nil, err
 	}
@@ -158,11 +159,16 @@ func (f *FileSystem) Mkdir(ctx context.Context, name string, perm os.FileMode) e
 		// Spaces are created in the app, not by mkdir at the WebDAV root.
 		return os.ErrPermission
 	}
-	real, err := f.realPath(ctx, sp, rel)
+	tree, err := f.spaceTree(ctx, sp)
 	if err != nil {
 		return err
 	}
-	return os.Mkdir(real, 0o750)
+	root, err := tree.OpenRoot()
+	if err != nil {
+		return err
+	}
+	defer root.Close()
+	return root.Mkdir(davPath(rel), 0o750)
 }
 
 func (f *FileSystem) RemoveAll(ctx context.Context, name string) error {
@@ -174,11 +180,16 @@ func (f *FileSystem) RemoveAll(ctx context.Context, name string) error {
 		// Deleting a whole space over WebDAV is too easy to do by accident.
 		return os.ErrPermission
 	}
-	real, err := f.realPath(ctx, sp, rel)
+	tree, err := f.spaceTree(ctx, sp)
 	if err != nil {
 		return err
 	}
-	return os.RemoveAll(real)
+	root, err := tree.OpenRoot()
+	if err != nil {
+		return err
+	}
+	defer root.Close()
+	return root.RemoveAll(davPath(rel))
 }
 
 func (f *FileSystem) Rename(ctx context.Context, oldName, newName string) error {
@@ -198,18 +209,20 @@ func (f *FileSystem) Rename(ctx context.Context, oldName, newName string) error 
 	if oldSp.ID != newSp.ID {
 		return os.ErrInvalid
 	}
-	oldReal, err := f.realPath(ctx, oldSp, oldRel)
+	tree, err := f.spaceTree(ctx, oldSp)
 	if err != nil {
 		return err
 	}
-	newReal, err := f.realPath(ctx, newSp, newRel)
+	root, err := tree.OpenRoot()
 	if err != nil {
 		return err
 	}
-	if err := os.MkdirAll(filepath.Dir(newReal), 0o750); err != nil {
+	defer root.Close()
+	oldPathName, newPathName := davPath(oldRel), davPath(newRel)
+	if err := root.MkdirAll(filepath.Dir(newPathName), 0o750); err != nil {
 		return err
 	}
-	return os.Rename(oldReal, newReal)
+	return root.Rename(oldPathName, newPathName)
 }
 
 func (f *FileSystem) OpenFile(ctx context.Context, name string, flag int, perm os.FileMode) (webdav.File, error) {
@@ -240,24 +253,35 @@ func (f *FileSystem) OpenFile(ctx context.Context, name string, flag int, perm o
 		return &rootDir{infos: infos}, nil
 	}
 
-	real, err := f.realPath(ctx, sp, rel)
+	tree, err := f.spaceTree(ctx, sp)
 	if err != nil {
 		return nil, err
 	}
+	root, err := tree.OpenRoot()
+	if err != nil {
+		return nil, err
+	}
+	entryName := davPath(rel)
 
 	if !writing {
-		file, err := os.Open(real)
+		fi, statErr := root.Stat(entryName)
+		if statErr != nil {
+			root.Close()
+			return nil, statErr
+		}
+		if !fi.IsDir() && !fi.Mode().IsRegular() {
+			root.Close()
+			return nil, os.ErrPermission
+		}
+		file, err := root.Open(entryName)
+		root.Close()
 		if err != nil {
 			return nil, err
 		}
 		return &readFile{File: file}, nil
 	}
 
-	root, err := f.spaceRoot(ctx, sp)
-	if err != nil {
-		return nil, err
-	}
-	return newAtomicFile(ctx, root, real, sp.OwnerID, sp.ID, rel, f.quota, f.idx, flag)
+	return newAtomicFile(ctx, root, entryName, sp.OwnerID, sp.ID, rel, f.quota, f.idx, flag)
 }
 
 // ---------------------------------------------------------------- file types
@@ -308,7 +332,9 @@ func (r *readFile) Readdir(count int) ([]fs.FileInfo, error) {
 // place (CLAUDE.md). A WebDAV client may seek and rewrite arbitrary ranges, so
 // the staging file must be a real seekable file rather than a buffer.
 type atomicFile struct {
+	root    *os.Root
 	tmp     *os.File
+	tmpName string
 	dest    string
 	closed  bool
 	ctx     context.Context
@@ -325,59 +351,55 @@ type atomicFile struct {
 	existingSize int64
 }
 
-func newAtomicFile(ctx context.Context, spaceRoot, dest, ownerID, spaceID, relPath string, quota QuotaChecker, idx *index.Scanner, flag int) (*atomicFile, error) {
-	if err := os.MkdirAll(filepath.Dir(dest), 0o750); err != nil {
+func newAtomicFile(ctx context.Context, root *os.Root, dest, ownerID, spaceID, relPath string, quota QuotaChecker, idx *index.Scanner, flag int) (*atomicFile, error) {
+	fail := func(tmp *os.File, tmpName string, err error) (*atomicFile, error) {
+		if tmp != nil {
+			tmp.Close()
+		}
+		if tmpName != "" {
+			root.Remove(tmpName)
+		}
+		root.Close()
 		return nil, err
 	}
-	tmpDir := filepath.Join(spaceRoot, vfs.SidecarDir, "tmp")
-	if err := os.MkdirAll(tmpDir, 0o750); err != nil {
-		return nil, err
+	if err := root.MkdirAll(filepath.Dir(dest), 0o750); err != nil {
+		return fail(nil, "", err)
 	}
-	tmp, err := os.CreateTemp(tmpDir, "dav-*")
+	tmp, tmpName, err := storage.CreateRootTemp(root, filepath.Join(vfs.SidecarDir, "tmp"), "dav-", 0o640)
 	if err != nil {
-		return nil, err
+		return fail(nil, "", err)
 	}
 
 	var existingSize int64
-	if fi, err := os.Stat(dest); err == nil {
+	if fi, err := root.Stat(dest); err == nil {
 		existingSize = fi.Size()
 	} else if !errors.Is(err, os.ErrNotExist) {
-		tmp.Close()
-		os.Remove(tmp.Name())
-		return nil, err
+		return fail(tmp, tmpName, err)
 	}
 
 	// Unless the client asked to truncate, start from the current contents so a
 	// partial-range write does not blank the rest of the file.
 	if flag&os.O_TRUNC == 0 {
-		if src, err := os.Open(dest); err == nil {
+		if src, err := root.Open(dest); err == nil {
 			_, copyErr := io.Copy(tmp, src)
 			src.Close()
 			if copyErr != nil {
-				tmp.Close()
-				os.Remove(tmp.Name())
-				return nil, copyErr
+				return fail(tmp, tmpName, copyErr)
 			}
 			if _, err := tmp.Seek(0, io.SeekStart); err != nil {
-				tmp.Close()
-				os.Remove(tmp.Name())
-				return nil, err
+				return fail(tmp, tmpName, err)
 			}
 		} else if !errors.Is(err, os.ErrNotExist) {
-			tmp.Close()
-			os.Remove(tmp.Name())
-			return nil, err
+			return fail(tmp, tmpName, err)
 		}
 	}
 	if flag&os.O_APPEND != 0 {
 		if _, err := tmp.Seek(0, io.SeekEnd); err != nil {
-			tmp.Close()
-			os.Remove(tmp.Name())
-			return nil, err
+			return fail(tmp, tmpName, err)
 		}
 	}
 	return &atomicFile{
-		tmp: tmp, dest: dest, ctx: ctx, ownerID: ownerID, quota: quota,
+		root: root, tmp: tmp, tmpName: tmpName, dest: dest, ctx: ctx, ownerID: ownerID, quota: quota,
 		spaceID: spaceID, relPath: relPath, idx: idx,
 		existingSize: existingSize,
 	}, nil
@@ -396,37 +418,36 @@ func (a *atomicFile) Close() error {
 		return nil
 	}
 	a.closed = true
-	name := a.tmp.Name()
+	discard := func() {
+		a.tmp.Close()
+		a.root.Remove(a.tmpName)
+		a.root.Close()
+	}
 
 	if a.quota != nil {
 		fi, err := a.tmp.Stat()
 		if err != nil {
-			a.tmp.Close()
-			os.Remove(name)
+			discard()
 			return err
 		}
 		if err := a.quota.CheckAdd(a.ctx, a.ownerID, fi.Size()-a.existingSize); err != nil {
-			a.tmp.Close()
-			os.Remove(name)
+			discard()
 			return err
 		}
 	}
 
 	if err := a.tmp.Sync(); err != nil {
-		a.tmp.Close()
-		os.Remove(name)
+		discard()
 		return err
 	}
 	if err := a.tmp.Close(); err != nil {
-		os.Remove(name)
+		a.root.Remove(a.tmpName)
+		a.root.Close()
 		return err
 	}
-	if err := os.Chmod(name, 0o640); err != nil {
-		os.Remove(name)
-		return err
-	}
-	if err := os.Rename(name, a.dest); err != nil {
-		os.Remove(name)
+	if err := a.root.Rename(a.tmpName, a.dest); err != nil {
+		a.root.Remove(a.tmpName)
+		a.root.Close()
 		return err
 	}
 
@@ -434,7 +455,7 @@ func (a *atomicFile) Close() error {
 		// Best-effort: a failure here costs the next quota check one stale
 		// read, corrected at the next scan or watcher event -- not the file
 		// the user just uploaded, which is already safely on disk.
-		if fi, err := os.Stat(a.dest); err == nil {
+		if fi, err := a.root.Stat(a.dest); err == nil {
 			parent := path.Dir(a.relPath)
 			if parent == "." {
 				parent = ""
@@ -452,7 +473,7 @@ func (a *atomicFile) Close() error {
 			})
 		}
 	}
-	return nil
+	return a.root.Close()
 }
 
 // rootDir is the synthetic directory listing the user's spaces.

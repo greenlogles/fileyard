@@ -356,18 +356,19 @@ func runJanitor(ctx context.Context, cfg config.Config, authSvc *auth.Service,
 
 		// Version history: both the per-file count and the age limit, resolved
 		// against each space's real root so the files go with the rows.
-		if n, err := versionSvc.Prune(ctx, func(spaceID string) (string, bool) {
+		if n, err := versionSvc.Prune(ctx, func(spaceID string) (*os.Root, bool) {
 			b, err := spaceSvc.Backend(ctx, spaceID)
 			if err != nil {
-				return "", false
+				return nil, false
 			}
 			// Only a filesystem-backed space has versions to prune; an object
 			// store never captured any.
-			tree, ok := b.(storage.LocalTree)
+			tree, ok := b.(storage.RootedLocalTree)
 			if !ok {
-				return "", false
+				return nil, false
 			}
-			return tree.Root(), true
+			root, err := tree.OpenRoot()
+			return root, err == nil
 		}); err != nil {
 			log.Warn("prune file versions failed", "error", err)
 		} else if n > 0 {

@@ -249,3 +249,43 @@ func TestInvalidSizeRejected(t *testing.T) {
 		t.Error("an arbitrary size was accepted; only the two cached sizes are valid")
 	}
 }
+
+func TestGetRootedDoesNotReadAThumbnailCacheSymlinkOutsideTheSpace(t *testing.T) {
+	spaceRoot := t.TempDir()
+	if err := os.Mkdir(filepath.Join(spaceRoot, ".yf"), 0o750); err != nil {
+		t.Fatal(err)
+	}
+	outside := t.TempDir()
+	if err := os.Mkdir(filepath.Join(outside, "ab"), 0o750); err != nil {
+		t.Fatal(err)
+	}
+	name := "abc123-320.jpg"
+	if err := os.WriteFile(filepath.Join(outside, "ab", name), []byte("host secret"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(outside, filepath.Join(spaceRoot, ".yf", "thumbs")); err != nil {
+		t.Skipf("symlinks unsupported here: %v", err)
+	}
+
+	root, err := os.OpenRoot(spaceRoot)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer root.Close()
+
+	openedSource := false
+	g := NewGenerator(1, 100<<20, testLogger())
+	rc, err := g.GetRooted(context.Background(), root,
+		CachePath(".yf", "abc123", SizeSmall), SizeSmall, 0,
+		func(int64, int64) (io.ReadCloser, error) {
+			openedSource = true
+			return nil, errors.New("source unavailable")
+		})
+	if rc != nil {
+		rc.Close()
+		t.Fatal("rooted thumbnail cache returned a file through an escaping symlink")
+	}
+	if err == nil || !openedSource {
+		t.Fatalf("GetRooted error = %v, source opened = %v; cache symlink was trusted", err, openedSource)
+	}
+}

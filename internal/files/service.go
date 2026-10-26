@@ -102,12 +102,19 @@ func (s *Service) captureVersion(ctx context.Context, w storage.AtomicWriter, ba
 	// declared CapVersioning above is necessarily a local one, so this assertion
 	// cannot fail -- but it is checked rather than forced, because a future
 	// backend that gets the capability wrong should not panic a user's upload.
-	tree, ok := backend.(storage.LocalTree)
+	tree, ok := backend.(storage.RootedLocalTree)
 	if !ok {
 		return
 	}
-	pp.PrePublish(func(dest string) error {
-		if _, err := s.versions.Capture(ctx, spaceID, tree.Root(), clean, dest, version.ActorFrom(ctx)); err != nil {
+	pp.PrePublish(func() error {
+		root, err := tree.OpenRoot()
+		if err != nil {
+			s.log.Warn("could not open the space to keep a version",
+				"space", spaceID, "path", clean, "error", err)
+			return nil
+		}
+		defer root.Close()
+		if _, err := s.versions.Capture(ctx, spaceID, root, clean, version.ActorFrom(ctx)); err != nil {
 			s.log.Warn("could not keep a version of the previous file",
 				"space", spaceID, "path", clean, "error", err)
 		}

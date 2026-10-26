@@ -1,6 +1,8 @@
 package httpapi
 
 import (
+	"crypto/sha256"
+	"crypto/subtle"
 	"errors"
 	"net"
 	"net/http"
@@ -211,6 +213,7 @@ func (s *Server) handleSetupStatus(w http.ResponseWriter, r *http.Request) {
 
 	writeJSON(w, http.StatusOK, map[string]any{
 		"needsSetup":       n == 0,
+		"setupEnabled":     s.cfg.SetupToken != "",
 		"appName":          config.AppName,
 		"originHint":       s.originHint(r),
 		"configuredOrigin": s.cfg.BaseURL,
@@ -222,6 +225,32 @@ func (s *Server) handleSetupStatus(w http.ResponseWriter, r *http.Request) {
 // table is empty; afterwards it is closed permanently, so it cannot be used to
 // mint a second admin on a running install.
 func (s *Server) handleSetup(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Email       string `json:"email"`
+		Password    string `json:"password"`
+		DisplayName string `json:"displayName"`
+		SetupToken  string `json:"setupToken"`
+	}
+	if err := decodeJSON(r, &req); err != nil {
+		writeErr(w, http.StatusBadRequest, "invalid request body")
+		return
+	}
+	if s.cfg.SetupToken == "" {
+		writeErr(w, http.StatusForbidden, "browser setup is disabled; configure bootstrap admin credentials or DORMER_SETUP_TOKEN")
+		return
+	}
+	want := sha256.Sum256([]byte(s.cfg.SetupToken))
+	got := sha256.Sum256([]byte(req.SetupToken))
+	if subtle.ConstantTimeCompare(got[:], want[:]) != 1 {
+		writeErr(w, http.StatusForbidden, "invalid setup token")
+		return
+	}
+
+	// Serialize the check and create. Dormer is a single server process; this
+	// closes the only race in which two simultaneous first-run requests both
+	// observed an empty user table.
+	s.setupMu.Lock()
+	defer s.setupMu.Unlock()
 	n, err := s.auth.CountUsers(r.Context())
 	if err != nil {
 		s.writeServiceErr(w, r, err)
@@ -229,16 +258,6 @@ func (s *Server) handleSetup(w http.ResponseWriter, r *http.Request) {
 	}
 	if n > 0 {
 		writeErr(w, http.StatusForbidden, "setup has already been completed")
-		return
-	}
-
-	var req struct {
-		Email       string `json:"email"`
-		Password    string `json:"password"`
-		DisplayName string `json:"displayName"`
-	}
-	if err := decodeJSON(r, &req); err != nil {
-		writeErr(w, http.StatusBadRequest, "invalid request body")
 		return
 	}
 

@@ -10,6 +10,7 @@ import (
 	"net"
 	"net/http"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/greenlogles/dormer/internal/apidocs"
@@ -63,6 +64,10 @@ type Server struct {
 	mcp       http.Handler
 	dav       http.Handler
 	ui        http.Handler
+	// setupMu makes the empty-table check and first-user creation one operation
+	// within the single server process, so two valid setup requests cannot both
+	// mint an administrator.
+	setupMu sync.Mutex
 }
 
 type Deps struct {
@@ -468,6 +473,17 @@ func (s *Server) securityHeaders(next http.Handler) http.Handler {
 			"default-src 'self'; img-src 'self' data: blob:; media-src 'self' blob:; "+
 				"style-src 'self' 'unsafe-inline'; script-src 'self'; "+
 				"frame-ancestors 'none'; object-src 'none'; base-uri 'none'")
+
+		// API and WebDAV responses can contain private bytes or metadata. Make
+		// shared reverse proxies opt out by default; file and thumbnail handlers
+		// may replace this with an explicit private revalidation policy.
+		if strings.HasPrefix(r.URL.Path, "/api/") ||
+			r.URL.Path == dav.Prefix || strings.HasPrefix(r.URL.Path, dav.Prefix+"/") ||
+			r.URL.Path == "/mcp" || strings.HasPrefix(r.URL.Path, "/oauth/") {
+			h.Set("Cache-Control", "private, no-store")
+			h.Add("Vary", "Cookie")
+			h.Add("Vary", "Authorization")
+		}
 
 		// HSTS only over TLS. Sending it on plain HTTP is meaningless, and
 		// sending it from a LAN-only install would pin a hostname to HTTPS in

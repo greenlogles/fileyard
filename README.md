@@ -93,9 +93,9 @@ your file-drop link, or accepts your invite. Email copies go out too if SMTP is
 configured; nothing depends on it working.
 
 **WebDAV** — mount Dormer in Finder, Windows Explorer, the iOS Files app, or
-rclone at `/dav/`. Generate a per-device token in Settings rather than handing a
-client your account password: the password never reaches the client, and each
-device is revocable on its own.
+rclone at `/dav/`. Generate a per-device token in Settings; account passwords
+are not accepted because HTTP Basic cannot complete a second factor. The
+password never reaches the client, and each device is revocable on its own.
 
 **Sync clients** — a desktop client (Windows, macOS, Linux) that keeps a real
 folder in step with a space in both directions, and an Android app for
@@ -171,12 +171,13 @@ Every flag has a `DORMER_`-prefixed environment variable.
 | `--versioning` | `DORMER_VERSIONING` | `false` | Keep previous copies of overwritten files (server-wide default; a space can override) |
 | `--version-keep` | `DORMER_VERSION_KEEP` | `10` | Versions kept per file, 0 for unlimited |
 | `--version-retention` | `DORMER_VERSION_RETENTION` | `720h` | Discard versions older than this, 0 to keep by count only |
-| `--oidc-issuer` | `DORMER_OIDC_ISSUER` | — | OpenID Connect provider URL. Empty disables SSO |
+| `--oidc-issuer` | `DORMER_OIDC_ISSUER` | — | HTTPS OpenID Connect provider URL. Empty disables SSO; plaintext HTTP is refused |
 | `--oidc-client-id` / `--oidc-client-secret` | `DORMER_OIDC_CLIENT_ID` / `_SECRET` | — | Credentials registered with the provider |
 | `--oidc-allow-signup` | `DORMER_OIDC_ALLOW_SIGNUP` | `false` | Create accounts for unknown identities. Off by default: an SSO provider is usually shared with other apps |
 | `--oidc-admin-groups` | `DORMER_OIDC_ADMIN_GROUPS` | — | Comma-separated groups granting admin. Empty keeps admin entirely local |
 | `--trust-proxy` | `DORMER_TRUST_PROXY` | `false` | Trust `X-Forwarded-For`. **Only enable behind a proxy you control** — otherwise clients spoof their address and bypass login throttling |
 | — | `DORMER_ADMIN_EMAIL` / `_PASSWORD` | — | Creates the first admin, applied only while no users exist |
+| — | `DORMER_SETUP_TOKEN` | — | Enables browser first-run setup and protects it with this one-time token (16+ characters) |
 | — | `DORMER_SMTP_HOST` / `_PORT` / `_USER` / `_PASS` / `_FROM` | — | Optional. Sends notification and invite emails. Nothing breaks when unset — invites fall back to a link you copy yourself |
 
 Behind a reverse proxy, set `--base-url` so share links are correct, and do not
@@ -184,6 +185,30 @@ buffer or impose a request timeout on `/mcp`, `/api/spaces/*/zip`, or file
 downloads — streaming MCP responses and large transfers are legitimately
 long-lived. Preserve the original `Host` header (the normal proxy default), as
 MCP rejects requests for an origin other than the configured base URL.
+
+### Cloudflare
+
+Prefer a Cloudflare Tunnel over exposing port 8080 to the internet. If
+`cloudflared` runs on the Docker host, bind Dormer's published port to loopback:
+
+```yaml
+ports:
+  - "127.0.0.1:8080:8080"
+```
+
+If `cloudflared` runs in the same Compose project, remove `ports:` entirely and
+point the tunnel at `http://dormer:8080` on their private Docker network. In
+either layout, set `DORMER_BASE_URL=https://files.example.com`. Do not add a
+Cloudflare “Cache Everything” rule for Dormer; API and WebDAV responses send
+private/no-store cache controls as a second line of defence.
+
+For a fresh internet-facing install, either bootstrap with
+`DORMER_ADMIN_EMAIL` and `DORMER_ADMIN_PASSWORD`, or set a long random
+`DORMER_SETUP_TOKEN` only until the first administrator is created. Browser
+setup is disabled when neither option is configured. Cloudflare Access is a
+useful additional gate when every user belongs to the same Access policy, but
+it is not a replacement for Dormer accounts and will also gate public share
+links unless those paths are explicitly bypassed.
 
 SMTP is set with the flags above, not from the web UI — but once it's set,
 **Administration → Email** sends a one-off test message so you find out
@@ -574,7 +599,8 @@ run as artifacts, with a `SHA256SUMS` file.
 
 ## Building
 
-Needs Go 1.25+ (`golang.org/x/image` requires it) and Node 20+.
+Needs Go 1.26.10+ (the patch floor includes security fixes used by the rooted
+filesystem boundary) and Node 20+.
 
 ```bash
 make build            # UI + binary, output at bin/dormer

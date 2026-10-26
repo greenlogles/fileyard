@@ -227,12 +227,12 @@ export const api = {
   // --- auth
   setupStatus: () =>
     request<{
-      needsSetup: boolean; appName: string;
+      needsSetup: boolean; setupEnabled: boolean; appName: string;
       originHint?: string; configuredOrigin?: string;
       sso?: { enabled: boolean; name?: string };
     }>("GET", "/api/auth/setup"),
-  setup: (email: string, password: string, displayName: string) =>
-    request<{ user: User; csrfToken: string }>("POST", "/api/auth/setup", { email, password, displayName }),
+  setup: (email: string, password: string, displayName: string, setupToken: string) =>
+    request<{ user: User; csrfToken: string }>("POST", "/api/auth/setup", { email, password, displayName, setupToken }),
   // Login returns EITHER a session or a two-factor challenge. The challenge
   // carries no cookie, so a caller that ignores the distinction is simply not
   // signed in rather than partly signed in.

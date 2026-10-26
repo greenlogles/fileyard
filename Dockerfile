@@ -17,7 +17,7 @@ RUN npm run build
 # Pinned to the *build* platform and cross-compiled with GOARCH below. A native
 # Go cross-compile takes seconds; letting buildx run this stage under QEMU for
 # arm64 takes minutes and gains nothing, because the output is a static binary.
-FROM --platform=$BUILDPLATFORM golang:1.25-alpine AS go-builder
+FROM --platform=$BUILDPLATFORM golang:1.26.10-alpine AS go-builder
 WORKDIR /src
 
 RUN apk add --no-cache git
@@ -54,7 +54,7 @@ RUN --mount=type=cache,target=/go/pkg/mod \
 
 
 # ---- stage 3: test runner (docker compose run --rm test) -------------------
-FROM golang:1.25-alpine AS test
+FROM golang:1.26.10-alpine AS test
 WORKDIR /src
 RUN apk add --no-cache git
 COPY go.mod go.sum* ./

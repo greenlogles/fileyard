@@ -37,6 +37,7 @@ services:
       # bootstrap the first admin on an empty database
       DORMER_ADMIN_EMAIL: ${DORMER_ADMIN_EMAIL:-}
       DORMER_ADMIN_PASSWORD: ${DORMER_ADMIN_PASSWORD:-}
+      DORMER_SETUP_TOKEN: ${DORMER_SETUP_TOKEN:-}
       # Optional outbound email. These explicit mappings are required because
       # .env supplies Compose interpolation; it is not a container env_file.
       DORMER_SMTP_HOST: ${DORMER_SMTP_HOST:-}

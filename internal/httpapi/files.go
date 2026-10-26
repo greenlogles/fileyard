@@ -6,13 +6,16 @@ import (
 	"net/http"
 	"net/url"
 	"path"
+	"path/filepath"
 	"strconv"
 	"strings"
 
 	"github.com/greenlogles/dormer/internal/files"
 	"github.com/greenlogles/dormer/internal/index"
 	"github.com/greenlogles/dormer/internal/space"
+	"github.com/greenlogles/dormer/internal/storage"
 	"github.com/greenlogles/dormer/internal/thumb"
+	"github.com/greenlogles/dormer/internal/vfs"
 )
 
 // authorize resolves the caller's role at a path and checks it against need.
@@ -405,13 +408,24 @@ func (s *Server) handleThumb(w http.ResponseWriter, r *http.Request) {
 		s.writeServiceErr(w, r, err)
 		return
 	}
-	cachePath := thumb.CachePath(backend.LocalScratch(), entry.ETag, size)
-
-	rc, err := s.thumbs.Get(r.Context(), cachePath, size, entry.Size,
-		func(offset, length int64) (io.ReadCloser, error) {
-			src, _, err := s.files.Open(r.Context(), spaceID, filePath, offset, length)
-			return src, err
-		})
+	openSource := func(offset, length int64) (io.ReadCloser, error) {
+		src, _, err := s.files.Open(r.Context(), spaceID, filePath, offset, length)
+		return src, err
+	}
+	var rc io.ReadCloser
+	if tree, ok := backend.(storage.RootedLocalTree); ok {
+		root, rootErr := tree.OpenRoot()
+		if rootErr != nil {
+			s.writeServiceErr(w, r, rootErr)
+			return
+		}
+		defer root.Close()
+		cachePath := thumb.CachePath(vfs.SidecarDir, entry.ETag, size)
+		rc, err = s.thumbs.GetRooted(r.Context(), root, filepath.FromSlash(cachePath), size, entry.Size, openSource)
+	} else {
+		cachePath := thumb.CachePath(backend.LocalScratch(), entry.ETag, size)
+		rc, err = s.thumbs.Get(r.Context(), cachePath, size, entry.Size, openSource)
+	}
 	if err != nil {
 		s.writeServiceErr(w, r, err)
 		return

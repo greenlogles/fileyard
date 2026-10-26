@@ -12,7 +12,7 @@
 // it speaks the documented HTTP API like any other client, which is the point.
 module github.com/greenlogles/dormer/clients
 
-go 1.25.0
+go 1.26.10
 
 require (
 	fyne.io/systray v1.12.2

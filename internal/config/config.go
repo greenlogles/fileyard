@@ -169,6 +169,11 @@ type Config struct {
 	// Bootstrap admin, applied only when the user table is empty.
 	AdminEmail    string
 	AdminPassword string
+	// SetupToken authorizes the otherwise-public first-admin endpoint. Empty
+	// disables browser setup; operators can instead bootstrap with the admin
+	// environment variables above. It is environment-only so it does not appear
+	// in process listings.
+	SetupToken string
 
 	// SecretKey is a base64 32-byte key used to encrypt the few values that must
 	// be stored recoverably (TOTP shared secrets). When empty, a key is created
@@ -282,6 +287,7 @@ func LoadWith(args []string, register func(*flag.FlagSet)) (Config, error) {
 	envStr("DORMER_LOG_LEVEL", &c.LogLevel)
 	envStr("DORMER_ADMIN_EMAIL", &c.AdminEmail)
 	envStr("DORMER_ADMIN_PASSWORD", &c.AdminPassword)
+	envStr("DORMER_SETUP_TOKEN", &c.SetupToken)
 	envStr("DORMER_SECRET_KEY", &c.SecretKey)
 	envStr("DORMER_OIDC_ISSUER", &c.OIDCIssuer)
 	envStr("DORMER_OIDC_CLIENT_ID", &c.OIDCClientID)
@@ -456,8 +462,10 @@ func (c *Config) validate() error {
 	}
 
 	if c.OIDCIssuer != "" {
-		if !strings.HasPrefix(c.OIDCIssuer, "https://") && !strings.HasPrefix(c.OIDCIssuer, "http://") {
-			return fmt.Errorf("oidc-issuer must be a URL, got %q", c.OIDCIssuer)
+		issuer, err := url.Parse(c.OIDCIssuer)
+		if err != nil || !strings.EqualFold(issuer.Scheme, "https") || issuer.Host == "" ||
+			issuer.User != nil || issuer.RawQuery != "" || issuer.Fragment != "" {
+			return fmt.Errorf("oidc-issuer must be an https URL without credentials, query, or fragment")
 		}
 		if c.OIDCClientID == "" {
 			return fmt.Errorf("oidc-client-id is required when oidc-issuer is set")
@@ -519,6 +527,9 @@ func (c *Config) validate() error {
 	}
 	if (c.AdminEmail == "") != (c.AdminPassword == "") {
 		return fmt.Errorf("admin email and password must be set together")
+	}
+	if c.SetupToken != "" && len(c.SetupToken) < 16 {
+		return fmt.Errorf("setup token must be at least 16 characters")
 	}
 	return nil
 }

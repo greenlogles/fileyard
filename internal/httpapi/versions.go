@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"os"
 	"strconv"
 
 	"github.com/greenlogles/dormer/internal/space"
@@ -64,11 +65,7 @@ func (s *Server) handleListVersions(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleDownloadVersion(w http.ResponseWriter, r *http.Request) {
-	spaceID, _, err := s.authorize(r, space.RoleViewer)
-	if err != nil {
-		s.writeServiceErr(w, r, err)
-		return
-	}
+	spaceID := r.PathValue("id")
 	if s.versions == nil {
 		writeErr(w, http.StatusNotFound, "versioning is not enabled")
 		return
@@ -79,12 +76,18 @@ func (s *Server) handleDownloadVersion(w http.ResponseWriter, r *http.Request) {
 		s.writeServiceErr(w, r, err)
 		return
 	}
+	defer root.Close()
 	f, v, err := s.versions.Open(r.Context(), spaceID, root, r.PathValue("versionId"))
 	if err != nil {
 		writeErr(w, http.StatusNotFound, "no such version")
 		return
 	}
 	defer f.Close()
+	if _, err := s.spaces.Require(r.Context(), userFrom(r.Context()).ID, spaceID, v.Path, space.RoleViewer); err != nil {
+		// Do not distinguish an inaccessible version from a nonexistent one.
+		writeErr(w, http.StatusNotFound, "no such version")
+		return
+	}
 
 	w.Header().Set("Content-Type", "application/octet-stream")
 	w.Header().Set("Content-Length", strconv.FormatInt(v.Size, 10))
@@ -98,11 +101,7 @@ func (s *Server) handleDownloadVersion(w http.ResponseWriter, r *http.Request) {
 // undoable. Restoring is a write, so it needs editor rights, not just the
 // viewer rights that reading history requires.
 func (s *Server) handleRestoreVersion(w http.ResponseWriter, r *http.Request) {
-	spaceID, _, err := s.authorize(r, space.RoleEditor)
-	if err != nil {
-		s.writeServiceErr(w, r, err)
-		return
-	}
+	spaceID := r.PathValue("id")
 	if s.versions == nil {
 		writeErr(w, http.StatusNotFound, "versioning is not enabled")
 		return
@@ -113,12 +112,17 @@ func (s *Server) handleRestoreVersion(w http.ResponseWriter, r *http.Request) {
 		s.writeServiceErr(w, r, err)
 		return
 	}
+	defer root.Close()
 	f, v, err := s.versions.Open(r.Context(), spaceID, root, r.PathValue("versionId"))
 	if err != nil {
 		writeErr(w, http.StatusNotFound, "no such version")
 		return
 	}
 	defer f.Close()
+	if _, err := s.spaces.Require(r.Context(), userFrom(r.Context()).ID, spaceID, v.Path, space.RoleEditor); err != nil {
+		writeErr(w, http.StatusNotFound, "no such version")
+		return
+	}
 
 	u := userFrom(r.Context())
 	ctx := version.WithActor(r.Context(), u.ID)
@@ -134,11 +138,7 @@ func (s *Server) handleRestoreVersion(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleDeleteVersion(w http.ResponseWriter, r *http.Request) {
-	spaceID, _, err := s.authorize(r, space.RoleEditor)
-	if err != nil {
-		s.writeServiceErr(w, r, err)
-		return
-	}
+	spaceID := r.PathValue("id")
 	if s.versions == nil {
 		writeErr(w, http.StatusNotFound, "versioning is not enabled")
 		return
@@ -147,6 +147,17 @@ func (s *Server) handleDeleteVersion(w http.ResponseWriter, r *http.Request) {
 	root, err := s.spaceTreeRoot(r.Context(), spaceID)
 	if err != nil {
 		s.writeServiceErr(w, r, err)
+		return
+	}
+	defer root.Close()
+	probe, v, err := s.versions.Open(r.Context(), spaceID, root, r.PathValue("versionId"))
+	if err != nil {
+		writeErr(w, http.StatusNotFound, "no such version")
+		return
+	}
+	probe.Close()
+	if _, err := s.spaces.Require(r.Context(), userFrom(r.Context()).ID, spaceID, v.Path, space.RoleEditor); err != nil {
+		writeErr(w, http.StatusNotFound, "no such version")
 		return
 	}
 	if err := s.versions.Delete(r.Context(), spaceID, root, r.PathValue("versionId")); err != nil {
@@ -278,14 +289,14 @@ func lastDot(s string) int {
 // need one. Versions live as files under .yf/versions, so a space whose storage
 // is not a filesystem has none -- which is the same fact Capabilities reports,
 // surfaced here as a refusal rather than a nil dereference.
-func (s *Server) spaceTreeRoot(ctx context.Context, spaceID string) (string, error) {
+func (s *Server) spaceTreeRoot(ctx context.Context, spaceID string) (*os.Root, error) {
 	backend, err := s.spaces.Backend(ctx, spaceID)
 	if err != nil {
-		return "", err
+		return nil, err
 	}
-	tree, ok := backend.(storage.LocalTree)
+	tree, ok := backend.(storage.RootedLocalTree)
 	if !ok {
-		return "", version.ErrDisabled
+		return nil, version.ErrDisabled
 	}
-	return tree.Root(), nil
+	return tree.OpenRoot()
 }

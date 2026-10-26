@@ -31,6 +31,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"net/http"
 	"net/url"
 	"strings"
@@ -100,8 +101,20 @@ func New(cfg Config) *Provider {
 	return &Provider{
 		cfg: cfg,
 		// A bounded timeout: a hung identity provider must not hold a request
-		// goroutine open indefinitely.
-		http: &http.Client{Timeout: 15 * time.Second},
+		// goroutine open indefinitely. Redirects may never downgrade TLS: a
+		// token request carries both the client secret and authorization code.
+		http: &http.Client{
+			Timeout: 15 * time.Second,
+			CheckRedirect: func(req *http.Request, via []*http.Request) error {
+				if !strings.EqualFold(req.URL.Scheme, "https") {
+					return errors.New("OIDC redirect refused a non-HTTPS destination")
+				}
+				if len(via) >= 10 {
+					return errors.New("too many OIDC redirects")
+				}
+				return nil
+			},
+		},
 	}
 }
 
@@ -128,6 +141,9 @@ func (p *Provider) metadata(ctx context.Context) (*discovery, error) {
 		return p.disco, nil
 	}
 
+	if err := requireHTTPSURL("issuer", p.cfg.Issuer); err != nil {
+		return nil, err
+	}
 	u := strings.TrimRight(p.cfg.Issuer, "/") + "/.well-known/openid-configuration"
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
 	if err != nil {
@@ -149,10 +165,24 @@ func (p *Provider) metadata(ctx context.Context) (*discovery, error) {
 	if d.AuthURL == "" || d.TokenURL == "" {
 		return nil, fmt.Errorf("discovery document from %s is missing endpoints", u)
 	}
+	for label, endpoint := range map[string]string{
+		"authorization endpoint": d.AuthURL,
+		"token endpoint":         d.TokenURL,
+		"userinfo endpoint":      d.UserInfoURL,
+	} {
+		if endpoint != "" {
+			if err := requireHTTPSURL(label, endpoint); err != nil {
+				return nil, err
+			}
+		}
+	}
 	// The issuer in the document is what tokens will claim, and it is what we
 	// compare against later; a mismatch with the configured issuer is a
 	// misconfiguration worth refusing rather than papering over.
-	if d.Issuer != "" && strings.TrimRight(d.Issuer, "/") != strings.TrimRight(p.cfg.Issuer, "/") {
+	if d.Issuer == "" {
+		return nil, fmt.Errorf("discovery document from %s is missing its issuer", u)
+	}
+	if strings.TrimRight(d.Issuer, "/") != strings.TrimRight(p.cfg.Issuer, "/") {
 		return nil, fmt.Errorf("provider says its issuer is %q, but it is configured as %q",
 			d.Issuer, p.cfg.Issuer)
 	}
@@ -160,6 +190,15 @@ func (p *Provider) metadata(ctx context.Context) (*discovery, error) {
 	p.disco = &d
 	p.discoveredAt = time.Now()
 	return &d, nil
+}
+
+func requireHTTPSURL(label, raw string) error {
+	u, err := url.Parse(raw)
+	if err != nil || !strings.EqualFold(u.Scheme, "https") || u.Host == "" ||
+		u.User != nil || u.Fragment != "" {
+		return fmt.Errorf("OIDC %s must be an HTTPS URL", label)
+	}
+	return nil
 }
 
 // AuthCodeURL builds the URL to send the browser to.
@@ -354,8 +393,14 @@ func (p *Provider) checkClaims(claims map[string]any, nonce string) error {
 	if !audienceContains(claims["aud"], p.cfg.ClientID) {
 		return errors.New("ID token was issued for a different application")
 	}
+	// exp is mandatory in an ID token. Previously, a missing or wrongly typed
+	// value skipped this check entirely and made the token effectively immortal.
+	exp, ok := claims["exp"].(float64)
+	if !ok || math.IsNaN(exp) || math.IsInf(exp, 0) || exp <= 0 || exp > math.MaxInt64 {
+		return errors.New("ID token has no valid expiry")
+	}
 	// An expired token is one that was captured earlier and replayed.
-	if exp, ok := claims["exp"].(float64); ok && time.Now().After(time.Unix(int64(exp), 0)) {
+	if !time.Now().Before(time.Unix(int64(exp), 0)) {
 		return errors.New("ID token has expired")
 	}
 	// The nonce ties this token to the sign-in this browser started, which is
