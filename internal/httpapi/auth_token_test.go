@@ -41,6 +41,7 @@ type apiFixture struct {
 type fixtureConfig struct {
 	apiDocs string
 	scopes  []string
+	admin   bool
 }
 
 func newAPIFixture(t *testing.T) *apiFixture {
@@ -59,7 +60,7 @@ func newAPIFixtureWith(t *testing.T, opts ...func(*fixtureConfig)) *apiFixture {
 	log := slog.New(slog.NewTextHandler(io.Discard, nil))
 
 	as := auth.NewService(d)
-	u, err := as.CreateUser(ctx, "sync@example.com", "password123", "Sync", false)
+	u, err := as.CreateUser(ctx, "sync@example.com", "password123", "Sync", fc.admin)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -255,6 +256,26 @@ func TestATokenCannotManageTheAccount(t *testing.T) {
 		if w.Code != http.StatusForbidden {
 			t.Errorf("%s %s with a token = %d, want 403", c.method, c.path, w.Code)
 		}
+	}
+}
+
+// Tokens issued before scopes existed are marked legacy:full. That preserves
+// their file-client behavior, not the account's entire browser authority: an
+// old token belonging to an admin must never become an admin API credential.
+func TestLegacyTokenCannotReachRoutesOutsideTheTokenScopeMap(t *testing.T) {
+	f := newAPIFixtureWith(t, func(c *fixtureConfig) {
+		c.scopes = auth.LegacyTokenScopes
+		c.admin = true
+	})
+
+	if w := f.do(t, http.MethodGet, "/api/spaces", f.token, nil); w.Code != http.StatusOK {
+		t.Fatalf("legacy token lost file access: %d, body %s", w.Code, w.Body.String())
+	}
+	if w := f.do(t, http.MethodGet, "/api/admin/users", f.token, nil); w.Code != http.StatusForbidden {
+		t.Fatalf("legacy token reached the admin API: %d, body %s", w.Code, w.Body.String())
+	}
+	if w := f.do(t, http.MethodGet, "/api/notifications", f.token, nil); w.Code != http.StatusForbidden {
+		t.Fatalf("legacy token reached an unmapped API: %d, body %s", w.Code, w.Body.String())
 	}
 }
 

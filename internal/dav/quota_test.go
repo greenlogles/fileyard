@@ -15,6 +15,7 @@ import (
 	"github.com/greenlogles/dormer/internal/index"
 	"github.com/greenlogles/dormer/internal/quota"
 	"github.com/greenlogles/dormer/internal/space"
+	"github.com/greenlogles/dormer/internal/storage"
 )
 
 // A fake webdav.File write, exactly what golang.org/x/net/webdav does: Write
@@ -104,5 +105,47 @@ func TestWebDAVUnlimitedByDefault(t *testing.T) {
 
 	if err := writeThroughDAV(t, fs, slug+"/big.txt", strings.Repeat("x", 1<<20)); err != nil {
 		t.Fatalf("write with no quota set: %v", err)
+	}
+}
+
+func TestWebDAVDoesNotFollowInSpaceSymlinks(t *testing.T) {
+	fsys, _, _, slug := newQuotaFixture(t)
+	ctx := context.Background()
+	spaces, err := fsys.spaces.ListForUser(ctx, fsys.userID)
+	if err != nil || len(spaces) != 1 {
+		t.Fatalf("list spaces: %v (%d)", err, len(spaces))
+	}
+	backend, err := fsys.spaces.Backend(ctx, spaces[0].ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	root := backend.(storage.LocalTree).Root()
+	if err := os.MkdirAll(filepath.Join(root, "private"), 0o750); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(root, "shared"), 0o750); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "private", "secret.txt"), []byte("secret"), 0o640); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Join("..", "private"), filepath.Join(root, "shared", "alias")); err != nil {
+		t.Skipf("symlinks unsupported here: %v", err)
+	}
+
+	if _, err := fsys.OpenFile(ctx, slug+"/shared/alias/secret.txt", os.O_RDONLY, 0); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("WebDAV followed a symlink into a private sibling: %v", err)
+	}
+	dir, err := fsys.OpenFile(ctx, slug+"/shared", os.O_RDONLY, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	entries, err := dir.Readdir(-1)
+	dir.Close()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(entries) != 0 {
+		t.Fatalf("WebDAV listed a symlink alias: %+v", entries)
 	}
 }

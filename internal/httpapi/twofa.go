@@ -29,7 +29,9 @@ func (s *Server) handleLoginTwoFactor(w http.ResponseWriter, r *http.Request) {
 			Detail: err.Error(),
 		})
 		switch {
-		case errors.Is(err, twofa.ErrChallengeExpired), errors.Is(err, twofa.ErrTooManyAttempts):
+		case errors.Is(err, twofa.ErrTooManyAttempts):
+			writeErr(w, http.StatusTooManyRequests, err.Error())
+		case errors.Is(err, twofa.ErrChallengeExpired):
 			writeErr(w, http.StatusUnauthorized, err.Error())
 		case errors.Is(err, twofa.ErrCodeReused):
 			writeErr(w, http.StatusUnauthorized, err.Error())

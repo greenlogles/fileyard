@@ -1,18 +1,26 @@
 package httpapi
 
 import (
-	"context"
+	"crypto/hmac"
+	"crypto/sha256"
+	"encoding/base64"
 	"errors"
-	"fmt"
 	"net/http"
 	"path"
+	"strconv"
 	"strings"
+	"time"
 
 	"github.com/greenlogles/dormer/internal/auth"
 	"github.com/greenlogles/dormer/internal/files"
 	"github.com/greenlogles/dormer/internal/notify"
 	"github.com/greenlogles/dormer/internal/share"
 	"github.com/greenlogles/dormer/internal/vfs"
+)
+
+const (
+	shareAccessCookie = "dormer_share_access"
+	shareAccessTTL    = time.Hour
 )
 
 // resolveLink authenticates a public request by token and password.
@@ -22,6 +30,11 @@ import (
 // browser-history entry along the way.
 func (s *Server) resolveLink(w http.ResponseWriter, r *http.Request, password string) (*share.Link, bool) {
 	link, err := s.links.ResolveFrom(r.Context(), r.PathValue("token"), password, s.clientIP(r))
+	if errors.Is(err, share.ErrNeedPassword) && password == "" {
+		if linkID, ok := s.shareGrant(r); ok {
+			link, err = s.links.ResolveGranted(r.Context(), r.PathValue("token"), linkID)
+		}
+	}
 	if err != nil {
 		switch {
 		case errors.Is(err, share.ErrNeedPassword):
@@ -49,7 +62,68 @@ func (s *Server) resolveLink(w http.ResponseWriter, r *http.Request, password st
 		}
 		return nil, false
 	}
+	if link.HasPassword && password != "" {
+		s.setShareGrant(w, r, link)
+	}
 	return link, true
+}
+
+// A successful password check is exchanged for a short-lived, HttpOnly grant.
+// Downloads must remain GETs for browser navigation, but putting the password
+// in their query string would expose it to proxy logs and browser history.
+func (s *Server) setShareGrant(w http.ResponseWriter, r *http.Request, link *share.Link) {
+	expires := time.Now().Add(shareAccessTTL)
+	if link.ExpiresAt != nil && link.ExpiresAt.Before(expires) {
+		expires = *link.ExpiresAt
+	}
+	payload := link.ID + "." + strconv.FormatInt(expires.Unix(), 10)
+	mac := hmac.New(sha256.New, s.shareGrantKey[:])
+	mac.Write([]byte(payload))
+	value := base64.RawURLEncoding.EncodeToString([]byte(payload)) + "." +
+		base64.RawURLEncoding.EncodeToString(mac.Sum(nil))
+	http.SetCookie(w, &http.Cookie{
+		Name:     shareAccessCookie,
+		Value:    value,
+		Path:     "/api/public/" + r.PathValue("token"),
+		Expires:  expires,
+		MaxAge:   max(1, int(time.Until(expires).Seconds())),
+		HttpOnly: true,
+		Secure:   s.secureCookie(r),
+		SameSite: http.SameSiteLaxMode,
+	})
+}
+
+func (s *Server) shareGrant(r *http.Request) (string, bool) {
+	cookie, err := r.Cookie(shareAccessCookie)
+	if err != nil {
+		return "", false
+	}
+	parts := strings.Split(cookie.Value, ".")
+	if len(parts) != 2 {
+		return "", false
+	}
+	payload, err := base64.RawURLEncoding.DecodeString(parts[0])
+	if err != nil {
+		return "", false
+	}
+	signature, err := base64.RawURLEncoding.DecodeString(parts[1])
+	if err != nil {
+		return "", false
+	}
+	mac := hmac.New(sha256.New, s.shareGrantKey[:])
+	mac.Write(payload)
+	if !hmac.Equal(signature, mac.Sum(nil)) {
+		return "", false
+	}
+	separator := strings.LastIndexByte(string(payload), '.')
+	if separator < 1 {
+		return "", false
+	}
+	expires, err := strconv.ParseInt(string(payload[separator+1:]), 10, 64)
+	if err != nil || time.Now().Unix() >= expires {
+		return "", false
+	}
+	return string(payload[:separator]), true
 }
 
 // resolveTarget maps a client-supplied relative path onto the link's root,
@@ -90,7 +164,10 @@ type publicRequest struct {
 
 func (s *Server) handlePublicInfo(w http.ResponseWriter, r *http.Request) {
 	var req publicRequest
-	decodeJSON(r, &req) // an empty body is valid: no password, root path
+	if err := decodeOptionalJSON(r, &req); err != nil {
+		writeErr(w, http.StatusBadRequest, "invalid request")
+		return
+	}
 
 	link, ok := s.resolveLink(w, r, req.Password)
 	if !ok {
@@ -132,7 +209,10 @@ func (s *Server) handlePublicInfo(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handlePublicList(w http.ResponseWriter, r *http.Request) {
 	var req publicRequest
-	decodeJSON(r, &req)
+	if err := decodeOptionalJSON(r, &req); err != nil {
+		writeErr(w, http.StatusBadRequest, "invalid request")
+		return
+	}
 
 	link, ok := s.resolveLink(w, r, req.Password)
 	if !ok {
@@ -158,11 +238,7 @@ func (s *Server) handlePublicList(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handlePublicDownload(w http.ResponseWriter, r *http.Request) {
-	// A download must be a GET so it works from a plain link, so the password
-	// arrives as a query parameter here. Documented tradeoff: the URL may be
-	// logged by intermediaries, which is why the token itself is single-purpose
-	// and revocable.
-	link, ok := s.resolveLink(w, r, r.URL.Query().Get("password"))
+	link, ok := s.resolveLink(w, r, r.Header.Get("X-Share-Password"))
 	if !ok {
 		return
 	}
@@ -205,7 +281,7 @@ func (s *Server) handlePublicDownload(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handlePublicZip(w http.ResponseWriter, r *http.Request) {
-	link, ok := s.resolveLink(w, r, r.URL.Query().Get("password"))
+	link, ok := s.resolveLink(w, r, r.Header.Get("X-Share-Password"))
 	if !ok {
 		return
 	}
@@ -236,7 +312,7 @@ func (s *Server) handlePublicZip(w http.ResponseWriter, r *http.Request) {
 
 // handlePublicUpload accepts a file through a drop link.
 func (s *Server) handlePublicUpload(w http.ResponseWriter, r *http.Request) {
-	link, ok := s.resolveLink(w, r, r.URL.Query().Get("password"))
+	link, ok := s.resolveLink(w, r, r.Header.Get("X-Share-Password"))
 	if !ok {
 		return
 	}
@@ -258,16 +334,31 @@ func (s *Server) handlePublicUpload(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Never overwrite through a drop link. Two contributors uploading
-	// "scan.pdf" must both keep their file.
-	if existing, err := s.files.Stat(r.Context(), link.SpaceID, target); err == nil && !existing.IsDir {
-		target = s.uniquePublicName(r.Context(), link.SpaceID, target)
+	if s.cfg.PublicUploadMaxBytes > 0 {
+		r.Body = http.MaxBytesReader(w, r.Body, s.cfg.PublicUploadMaxBytes)
 	}
 
 	defer r.Body.Close()
-	entry, err := s.files.Write(r.Context(), link.SpaceID, target, r.Body, "")
+
+	// WriteNew makes the absence check and publication one serialized
+	// operation. A prior Stat followed by Write races two contributors with the
+	// same name and lets the second silently replace the first.
+	originalTarget := target
+	var entry *files.Entry
+	for attempt := 1; ; attempt++ {
+		entry, err = s.files.WriteNew(r.Context(), link.SpaceID, target, r.Body)
+		if !errors.Is(err, files.ErrExists) {
+			break
+		}
+		target = nextPublicName(originalTarget, attempt+1)
+	}
 	if err != nil {
-		s.writeServiceErr(w, r, err)
+		var tooLarge *http.MaxBytesError
+		if errors.As(err, &tooLarge) {
+			writeErr(w, http.StatusRequestEntityTooLarge, "file is too large")
+		} else {
+			s.writeServiceErr(w, r, err)
+		}
 		return
 	}
 
@@ -289,16 +380,13 @@ func (s *Server) handlePublicUpload(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-// uniquePublicName finds a free name next to target, so two contributors
-// uploading "scan.pdf" through one drop link both keep their file.
-func (s *Server) uniquePublicName(ctx context.Context, spaceID, target string) string {
+// nextPublicName returns the nth readable alternative without probing first;
+// WriteNew performs the actual atomic reservation.
+func nextPublicName(target string, n int) string {
 	ext := path.Ext(target)
 	base := strings.TrimSuffix(target, ext)
-	for i := 2; i < 1000; i++ {
-		candidate := fmt.Sprintf("%s (%d)%s", base, i, ext)
-		if _, err := s.files.Stat(ctx, spaceID, candidate); err != nil {
-			return candidate
-		}
+	if n >= 1000 {
+		return base + " (" + auth.NewID()[:12] + ")" + ext
 	}
-	return fmt.Sprintf("%s (%s)%s", base, auth.NewID()[:6], ext)
+	return base + " (" + strconv.Itoa(n) + ")" + ext
 }

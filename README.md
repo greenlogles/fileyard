@@ -163,6 +163,7 @@ Every flag has a `DORMER_`-prefixed environment variable.
 | `--mcp-max-text-bytes` | `DORMER_MCP_MAX_TEXT_BYTES` | `1048576` | Maximum extracted or AI-created text per file |
 | `--trash-retention` | `DORMER_TRASH_RETENTION` | `720h` | How long deleted files survive |
 | `--max-upload-bytes` | `DORMER_MAX_UPLOAD_BYTES` | `0` | Per-file cap, 0 for unlimited |
+| `--public-upload-max-bytes` | `DORMER_PUBLIC_UPLOAD_MAX_BYTES` | `268435456` | Per-file cap for anonymous file-drop links; `0` disables this additional cap |
 | `--watch` | `DORMER_WATCH` | `auto` | Filesystem watcher. `auto` disables it on NFS/SMB/FUSE, where inotify misses other machines' changes |
 | `--rescan-interval` | `DORMER_RESCAN_INTERVAL` | `1h` | Full reconcile with disk, regardless of the watcher. Minimum `1m`. **Editable in Administration when neither the flag nor the variable is set** — set either one and the field becomes read-only, naming what pinned it |
 | `--thumb-workers` | `DORMER_THUMB_WORKERS` | `min(NumCPU,4)` | Bounded: a PNG decode peaks at 48–78 MB |
@@ -198,9 +199,13 @@ ports:
 
 If `cloudflared` runs in the same Compose project, remove `ports:` entirely and
 point the tunnel at `http://dormer:8080` on their private Docker network. In
-either layout, set `DORMER_BASE_URL=https://files.example.com`. Do not add a
-Cloudflare “Cache Everything” rule for Dormer; API and WebDAV responses send
-private/no-store cache controls as a second line of defence.
+either layout, set `DORMER_BASE_URL=https://files.example.com` and
+`DORMER_TRUST_PROXY=true`; the latter makes login throttles and audit entries
+use the visitor address Cloudflare forwarded instead of the `cloudflared`
+process address. Enable it only while the origin is reachable exclusively
+through the tunnel. Do not add a Cloudflare “Cache Everything” rule for Dormer;
+API and WebDAV responses send private/no-store cache controls as a second line
+of defence.
 
 For a fresh internet-facing install, either bootstrap with
 `DORMER_ADMIN_EMAIL` and `DORMER_ADMIN_PASSWORD`, or set a long random

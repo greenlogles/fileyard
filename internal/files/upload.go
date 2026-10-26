@@ -42,8 +42,9 @@ type Upload struct {
 }
 
 type UploadService struct {
-	files *Service
-	db    *db.DB
+	files       *Service
+	db          *db.DB
+	uploadLocks keyedLocker
 }
 
 func NewUploadService(files *Service, database *db.DB) *UploadService {
@@ -141,6 +142,9 @@ func (u *UploadService) Get(ctx context.Context, uploadID, userID string) (*Uplo
 // already holds, so a duplicated or out-of-order chunk is rejected rather than
 // silently corrupting the file.
 func (u *UploadService) WriteChunk(ctx context.Context, uploadID, userID string, offset int64, r io.Reader) (*Upload, error) {
+	unlock := u.uploadLocks.lock(uploadID)
+	defer unlock()
+
 	up, err := u.Get(ctx, uploadID, userID)
 	if err != nil {
 		return nil, err
@@ -208,6 +212,9 @@ func (u *UploadService) WriteChunk(ctx context.Context, uploadID, userID string,
 
 // Complete publishes the staged bytes to their destination.
 func (u *UploadService) Complete(ctx context.Context, uploadID, userID string) (*Entry, error) {
+	unlockUpload := u.uploadLocks.lock(uploadID)
+	defer unlockUpload()
+
 	up, err := u.Get(ctx, uploadID, userID)
 	if err != nil {
 		return nil, err
@@ -273,6 +280,9 @@ func (u *UploadService) Complete(ctx context.Context, uploadID, userID string) (
 
 // Abort discards a session and its staged bytes.
 func (u *UploadService) Abort(ctx context.Context, uploadID, userID string) error {
+	unlock := u.uploadLocks.lock(uploadID)
+	defer unlock()
+
 	up, err := u.Get(ctx, uploadID, userID)
 	if err != nil {
 		return err
@@ -308,12 +318,14 @@ func (u *UploadService) PurgeExpired(ctx context.Context) (int, error) {
 
 	purged := 0
 	for _, t := range targets {
+		unlock := u.uploadLocks.lock(t.id)
 		if backend, err := u.files.spaces.Backend(ctx, t.spaceID); err == nil {
 			removeStage(backend, "upload-"+t.id)
 		}
 		if _, err := u.db.ExecContext(ctx, `DELETE FROM uploads WHERE id = ?`, t.id); err == nil {
 			purged++
 		}
+		unlock()
 	}
 	return purged, nil
 }
@@ -394,8 +406,14 @@ func publishStaged(ctx context.Context, backend storage.Backend, tempName, destP
 		}
 		defer root.Close()
 		dst := filepath.FromSlash(clean)
+		if err := storage.RejectSymlinkPath(root, dst, true); err != nil {
+			return err
+		}
 		if err := root.MkdirAll(filepath.Dir(dst), 0o750); err != nil {
 			return fmt.Errorf("create destination directory: %w", err)
+		}
+		if err := storage.RejectSymlinkPath(root, dst, true); err != nil {
+			return err
 		}
 		return root.Rename(rootedStagePath(tempName), dst)
 	}

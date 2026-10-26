@@ -4,7 +4,9 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -175,6 +177,15 @@ func TestSnapshotSQLite(t *testing.T) {
 	}
 	if res.Bytes == 0 {
 		t.Error("snapshot is empty")
+	}
+	if runtime.GOOS != "windows" {
+		info, err := os.Stat(out)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := info.Mode().Perm(); got != 0o600 {
+			t.Fatalf("snapshot mode = %04o, want 0600", got)
+		}
 	}
 
 	// The snapshot must be a complete database on its own, with no WAL sidecar

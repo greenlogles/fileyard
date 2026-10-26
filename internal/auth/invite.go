@@ -131,7 +131,7 @@ func (s *Service) AcceptInvite(ctx context.Context, token, email, password, disp
 		return nil, ErrWeakPassword
 	}
 
-	hash, err := HashPassword(password, s.params)
+	hash, err := HashPasswordContext(ctx, password, s.params)
 	if err != nil {
 		return nil, err
 	}

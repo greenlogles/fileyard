@@ -467,7 +467,10 @@ func (s *Server) handleMarkRead(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		ID string `json:"id"` // empty marks everything read
 	}
-	decodeJSON(r, &req)
+	if err := decodeOptionalJSON(r, &req); err != nil {
+		writeErr(w, http.StatusBadRequest, "invalid request")
+		return
+	}
 
 	if err := s.notify.MarkRead(r.Context(), u.ID, req.ID); err != nil {
 		s.writeServiceErr(w, r, err)

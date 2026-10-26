@@ -330,7 +330,9 @@ func (p *Provider) Exchange(ctx context.Context, code, verifier, nonce string) (
 	// otherwise. Failure is not fatal: the ID token already identified the user.
 	if d.UserInfoURL != "" && tok.AccessToken != "" {
 		if ui, err := p.userInfo(ctx, d.UserInfoURL, tok.AccessToken); err == nil {
-			mergeIdentity(id, identityFromClaims(ui, p.cfg.GroupsClaim))
+			if err := mergeUserInfo(id, identityFromClaims(ui, p.cfg.GroupsClaim)); err != nil {
+				return nil, err
+			}
 		}
 	}
 
@@ -390,8 +392,22 @@ func (p *Provider) checkClaims(claims map[string]any, nonce string) error {
 	if iss, _ := claims["iss"].(string); strings.TrimRight(iss, "/") != strings.TrimRight(p.cfg.Issuer, "/") {
 		return fmt.Errorf("ID token issuer %q does not match %q", iss, p.cfg.Issuer)
 	}
-	if !audienceContains(claims["aud"], p.cfg.ClientID) {
+	audiences, ok := claimAudiences(claims["aud"])
+	if !ok || !containsString(audiences, p.cfg.ClientID) {
 		return errors.New("ID token was issued for a different application")
+	}
+	// azp identifies the party the provider authorized when an ID token names
+	// more than one audience. It is mandatory in that case, and if present in
+	// any case it must name us; otherwise a token shared among several clients
+	// can be replayed at the wrong one.
+	azp, hasAZP := claims["azp"]
+	authorizedParty, azpIsString := azp.(string)
+	if (len(audiences) > 1 && !hasAZP) ||
+		(hasAZP && (!azpIsString || authorizedParty != p.cfg.ClientID)) {
+		return errors.New("ID token authorized party does not match this application")
+	}
+	if sub, ok := claims["sub"].(string); !ok || sub == "" {
+		return errors.New("ID token has no valid subject")
 	}
 	// exp is mandatory in an ID token. Previously, a missing or wrongly typed
 	// value skipped this check entirely and made the token effectively immortal.
@@ -403,6 +419,16 @@ func (p *Provider) checkClaims(claims map[string]any, nonce string) error {
 	if !time.Now().Before(time.Unix(int64(exp), 0)) {
 		return errors.New("ID token has expired")
 	}
+	// iat is a required ID-token claim. A small clock-skew allowance avoids
+	// rejecting a correctly minted token when the two homelab clocks differ by
+	// a minute or two, while still refusing a token dated implausibly ahead.
+	iat, ok := claims["iat"].(float64)
+	if !ok || math.IsNaN(iat) || math.IsInf(iat, 0) || iat <= 0 || iat > math.MaxInt64 {
+		return errors.New("ID token has no valid issued-at time")
+	}
+	if time.Unix(int64(iat), 0).After(time.Now().Add(5 * time.Minute)) {
+		return errors.New("ID token was issued in the future")
+	}
 	// The nonce ties this token to the sign-in this browser started, which is
 	// what stops a token obtained elsewhere from being injected here.
 	if got, _ := claims["nonce"].(string); got != nonce {
@@ -411,15 +437,34 @@ func (p *Provider) checkClaims(claims map[string]any, nonce string) error {
 	return nil
 }
 
-func audienceContains(aud any, clientID string) bool {
+func claimAudiences(aud any) ([]string, bool) {
 	switch v := aud.(type) {
 	case string:
-		return v == clientID
+		if v == "" {
+			return nil, false
+		}
+		return []string{v}, true
 	case []any:
+		if len(v) == 0 {
+			return nil, false
+		}
+		out := make([]string, 0, len(v))
 		for _, item := range v {
-			if s, ok := item.(string); ok && s == clientID {
-				return true
+			s, ok := item.(string)
+			if !ok || s == "" {
+				return nil, false
 			}
+			out = append(out, s)
+		}
+		return out, true
+	}
+	return nil, false
+}
+
+func containsString(items []string, want string) bool {
+	for _, item := range items {
+		if item == want {
+			return true
 		}
 	}
 	return false
@@ -458,14 +503,25 @@ func identityFromClaims(claims map[string]any, groupsClaim string) *Identity {
 	return id
 }
 
+// mergeUserInfo binds UserInfo to the ID token. OIDC requires the two subject
+// values to match; without that check a response about a different account
+// could supply the verified email or admin groups used for local authorization.
+func mergeUserInfo(dst, src *Identity) error {
+	if dst.Subject == "" || src.Subject == "" || src.Subject != dst.Subject {
+		return errors.New("userinfo subject does not match the ID token")
+	}
+	mergeIdentity(dst, src)
+	return nil
+}
+
 // mergeIdentity fills gaps in dst from src without overwriting what is already
-// known, so a userinfo response can add claims but not silently change who the
-// ID token said this is.
+// known. Verification belongs to the email address that was verified: a true
+// flag next to a different UserInfo address must not bless the ID token's one.
 func mergeIdentity(dst, src *Identity) {
 	if dst.Email == "" {
 		dst.Email = src.Email
-	}
-	if src.EmailVerified {
+		dst.EmailVerified = src.EmailVerified
+	} else if strings.EqualFold(dst.Email, src.Email) && src.EmailVerified {
 		dst.EmailVerified = true
 	}
 	if dst.Name == "" {

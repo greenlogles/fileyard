@@ -90,7 +90,7 @@ func (s *Service) CreateUser(ctx context.Context, email, password, displayName s
 		return nil, ErrWeakPassword
 	}
 
-	hash, err := HashPassword(password, s.params)
+	hash, err := HashPasswordContext(ctx, password, s.params)
 	if err != nil {
 		return nil, err
 	}
@@ -252,7 +252,7 @@ func (s *Service) ChangePassword(ctx context.Context, userID, newPassword string
 	if len([]rune(newPassword)) < 8 {
 		return ErrWeakPassword
 	}
-	hash, err := HashPassword(newPassword, s.params)
+	hash, err := HashPasswordContext(ctx, newPassword, s.params)
 	if err != nil {
 		return err
 	}
@@ -281,13 +281,12 @@ func (s *Service) CountUsers(ctx context.Context) (int, error) {
 func (s *Service) Authenticate(ctx context.Context, email, password, rateKey string) (*User, error) {
 	emailLower := strings.ToLower(strings.TrimSpace(email))
 
+	// Reserve attempts before spending Argon2 work. The conditional upsert is
+	// the synchronization: parallel requests cannot all observe an unlocked row
+	// and turn a ten-guess budget into hundreds of guesses.
 	for _, key := range []string{"ip:" + rateKey, "user:" + emailLower} {
-		locked, err := s.isLocked(ctx, key)
-		if err != nil {
+		if err := s.reserveLoginAttempt(ctx, key); err != nil {
 			return nil, err
-		}
-		if locked {
-			return nil, ErrRateLimited
 		}
 	}
 
@@ -308,22 +307,18 @@ func (s *Service) Authenticate(ctx context.Context, email, password, rateKey str
 	if errors.Is(err, sql.ErrNoRows) {
 		// Hash a dummy password anyway. Returning immediately makes an unknown
 		// email measurably faster than a known one, which enumerates accounts.
-		_, _ = HashPassword("dummy-password-for-constant-time", s.params)
-		s.recordFailure(ctx, "ip:"+rateKey)
-		s.recordFailure(ctx, "user:"+emailLower)
+		_, _ = HashPasswordContext(ctx, "dummy-password-for-constant-time", s.params)
 		return nil, ErrBadCredentials
 	}
 	if err != nil {
 		return nil, fmt.Errorf("look up user: %w", err)
 	}
 
-	ok, err := VerifyPassword(password, hash)
+	ok, err := VerifyPasswordContext(ctx, password, hash)
 	if err != nil {
 		return nil, fmt.Errorf("verify password: %w", err)
 	}
 	if !ok {
-		s.recordFailure(ctx, "ip:"+rateKey)
-		s.recordFailure(ctx, "user:"+emailLower)
 		return nil, ErrBadCredentials
 	}
 
@@ -338,7 +333,7 @@ func (s *Service) Authenticate(ctx context.Context, email, password, rateKey str
 
 	// Transparently upgrade a hash made with weaker parameters.
 	if NeedsRehash(hash, s.params) {
-		if newHash, herr := HashPassword(password, s.params); herr == nil {
+		if newHash, herr := HashPasswordContext(ctx, password, s.params); herr == nil {
 			s.db.ExecContext(ctx, `UPDATE users SET password_hash = ?, updated_at = ? WHERE id = ?`,
 				newHash, db.Now(), id)
 		}
@@ -354,48 +349,44 @@ func (s *Service) Authenticate(ctx context.Context, email, password, rateKey str
 	}, nil
 }
 
-func (s *Service) isLocked(ctx context.Context, key string) (bool, error) {
-	var lockedUntil sql.NullInt64
-	err := s.db.QueryRowContext(ctx, `SELECT locked_until FROM login_attempts WHERE key = ?`, key).Scan(&lockedUntil)
-	if errors.Is(err, sql.ErrNoRows) {
-		return false, nil
-	}
-	if err != nil {
-		return false, fmt.Errorf("check lockout: %w", err)
-	}
-	return lockedUntil.Valid && lockedUntil.Int64 > db.Now(), nil
-}
-
-func (s *Service) recordFailure(ctx context.Context, key string) {
+func (s *Service) reserveLoginAttempt(ctx context.Context, key string) error {
 	now := db.Now()
 	windowStart := now - failureWindow.Milliseconds()
 
-	// Reset a stale counter first so old failures never accumulate into a
-	// lockout for someone who simply mistypes occasionally.
-	s.db.ExecContext(ctx, `DELETE FROM login_attempts WHERE key = ? AND last_failed < ?`, key, windowStart)
+	// Reset a stale counter or a completed lockout first. Once the fifteen-minute
+	// lock expires, a person gets a fresh budget rather than one guess followed
+	// immediately by another lock.
+	if _, err := s.db.ExecContext(ctx, `
+		DELETE FROM login_attempts
+		WHERE key = ? AND (last_failed < ? OR (locked_until IS NOT NULL AND locked_until <= ?))`,
+		key, windowStart, now); err != nil {
+		return fmt.Errorf("reset login attempt budget: %w", err)
+	}
 
 	// Columns on the right-hand side are qualified with the table name.
 	// Postgres rejects a bare `failures` here as ambiguous between the existing
 	// row and the proposed one; SQLite accepts either form. Leaving it
 	// unqualified silently disabled throttling on Postgres.
-	_, err := s.db.ExecContext(ctx, `
-		INSERT INTO login_attempts (key, failures, first_failed, last_failed)
-		VALUES (?, 1, ?, ?)
+	res, err := s.db.ExecContext(ctx, `
+		INSERT INTO login_attempts (key, failures, first_failed, last_failed, locked_until)
+		VALUES (?, 1, ?, ?, NULL)
 		ON CONFLICT (key) DO UPDATE SET
 			failures = login_attempts.failures + 1,
 			last_failed = excluded.last_failed,
 			locked_until = CASE
 				WHEN login_attempts.failures + 1 >= ? THEN ?
 				ELSE login_attempts.locked_until
-			END`,
-		key, now, now, maxFailures, now+lockoutTime.Milliseconds())
+			END
+		WHERE login_attempts.failures < ?
+		  AND (login_attempts.locked_until IS NULL OR login_attempts.locked_until <= ?)`,
+		key, now, now, maxFailures, now+lockoutTime.Milliseconds(), maxFailures, now)
 	if err != nil {
-		// Throttling is best-effort and must not fail the login, but it must be
-		// visible: swallowing this is how a silently disabled throttle went
-		// unnoticed until the suite ran against Postgres.
-		s.log.Error("could not record login failure; throttling may be inactive",
-			"key", key, "error", err)
+		return fmt.Errorf("reserve login attempt: %w", err)
 	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return ErrRateLimited
+	}
+	return nil
 }
 
 func (s *Service) clearFailures(ctx context.Context, key string) {

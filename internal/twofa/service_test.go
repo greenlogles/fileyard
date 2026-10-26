@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -201,6 +203,84 @@ func TestChallengeBurnsAfterTooManyAttempts(t *testing.T) {
 	code, _ := Code(enr.Secret, uint64(time.Now().Unix())/30+1)
 	if _, err := s.VerifyChallenge(ctx, ch.Token, code); err == nil {
 		t.Error("challenge survived the attempt limit")
+	}
+}
+
+// The limit has to survive parallel submissions. A read followed by a separate
+// increment lets every goroutine observe attempts=0 and verify a guess.
+func TestChallengeAttemptLimitIsAtomic(t *testing.T) {
+	ctx := context.Background()
+	s, _ := newSvc(t, &fakeMailer{})
+	enr, _ := s.BeginEnrollment(ctx, "u1", "a@b.com", MethodTOTP)
+	s.ConfirmEnrollment(ctx, "u1", currentCode(t, enr.Secret))
+	ch, _ := s.StartChallenge(ctx, "u1", "a@b.com", MethodTOTP)
+
+	var checked atomic.Int32
+	var wg sync.WaitGroup
+	for range 40 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			_, err := s.VerifyChallenge(ctx, ch.Token, "not-a-code")
+			if errors.Is(err, ErrBadCode) {
+				checked.Add(1)
+			}
+		}()
+	}
+	wg.Wait()
+	if got := checked.Load(); got > maxChallengeAttempts {
+		t.Fatalf("%d guesses were checked against a %d-attempt challenge", got, maxChallengeAttempts)
+	}
+}
+
+func TestChallengeAttemptsAreBoundedAcrossReplacementChallenges(t *testing.T) {
+	ctx := context.Background()
+	s, _ := newSvc(t, &fakeMailer{})
+	enr, _ := s.BeginEnrollment(ctx, "u1", "a@b.com", MethodTOTP)
+	s.ConfirmEnrollment(ctx, "u1", currentCode(t, enr.Secret))
+
+	for i := 0; i < maxAccountChallengeAttempts; i++ {
+		ch, err := s.StartChallenge(ctx, "u1", "a@b.com", MethodTOTP)
+		if err != nil {
+			t.Fatalf("challenge %d was refused early: %v", i, err)
+		}
+		_, _ = s.VerifyChallenge(ctx, ch.Token, "not-a-code")
+	}
+	if _, err := s.StartChallenge(ctx, "u1", "a@b.com", MethodTOTP); !errors.Is(err, ErrTooManyAttempts) {
+		t.Fatalf("replacement challenge reset the account guess budget: %v", err)
+	}
+}
+
+func TestEmailChallengeCanOnlySucceedOnceConcurrently(t *testing.T) {
+	ctx := context.Background()
+	m := &fakeMailer{enabled: true}
+	s, _ := newSvc(t, m)
+	if _, err := s.BeginEnrollment(ctx, "u1", "a@b.com", MethodEmail); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.ConfirmEnrollment(ctx, "u1", extractCode(m.last)); err != nil {
+		t.Fatal(err)
+	}
+	ch, err := s.StartChallenge(ctx, "u1", "a@b.com", MethodEmail)
+	if err != nil {
+		t.Fatal(err)
+	}
+	code := extractCode(m.last)
+
+	var successes atomic.Int32
+	var wg sync.WaitGroup
+	for range 10 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			if _, err := s.VerifyChallenge(ctx, ch.Token, code); err == nil {
+				successes.Add(1)
+			}
+		}()
+	}
+	wg.Wait()
+	if got := successes.Load(); got != 1 {
+		t.Fatalf("the same email challenge succeeded %d times, want exactly once", got)
 	}
 }
 

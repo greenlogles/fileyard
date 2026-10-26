@@ -14,6 +14,7 @@ import (
 	"github.com/greenlogles/dormer/internal/config"
 	"github.com/greenlogles/dormer/internal/dav"
 	"github.com/greenlogles/dormer/internal/notify"
+	"github.com/greenlogles/dormer/internal/twofa"
 )
 
 type userDTO struct {
@@ -82,6 +83,10 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 	if required {
 		ch, err := s.twofa.StartChallenge(r.Context(), user.ID, user.Email, method)
 		if err != nil {
+			if errors.Is(err, twofa.ErrTooManyAttempts) {
+				writeErr(w, http.StatusTooManyRequests, err.Error())
+				return
+			}
 			s.writeServiceErr(w, r, err)
 			return
 		}

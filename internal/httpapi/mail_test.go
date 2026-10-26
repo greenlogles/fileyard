@@ -26,7 +26,7 @@ func (f *fakeMailer) Send(_ context.Context, to, subject, _ string) error {
 	return nil
 }
 
-func newMailFixture(t *testing.T, enabled bool) (http.Handler, string, *fakeMailer) {
+func newMailFixture(t *testing.T, enabled bool) (http.Handler, string, string, *fakeMailer) {
 	t.Helper()
 	ctx := context.Background()
 	d := dbtest.Open(t)
@@ -46,28 +46,27 @@ func newMailFixture(t *testing.T, enabled bool) (http.Handler, string, *fakeMail
 		UI:     http.NotFoundHandler(),
 	})
 
-	adminTok, err := as.CreateAppToken(ctx, admin.ID, "admin-device", 0)
+	adminSession, sess, err := as.CreateSession(ctx, admin.ID, "test", "127.0.0.1")
 	if err != nil {
 		t.Fatal(err)
 	}
-	return srv.Handler(), adminTok.Token, mailer
+	return srv.Handler(), adminSession, sess.CSRFToken, mailer
 }
 
-func doMail(t *testing.T, h http.Handler, method, path, token, body string) *httptest.ResponseRecorder {
+func doMail(t *testing.T, h http.Handler, method, path, session, csrf, body string) *httptest.ResponseRecorder {
 	t.Helper()
 	r := httptest.NewRequest(method, path, strings.NewReader(body))
-	if token != "" {
-		r.Header.Set("Authorization", "Bearer "+token)
-	}
+	r.AddCookie(&http.Cookie{Name: sessionCookie, Value: session})
+	r.Header.Set(csrfHeader, csrf)
 	w := httptest.NewRecorder()
 	h.ServeHTTP(w, r)
 	return w
 }
 
 func TestAdminTestEmailSendsWhenConfigured(t *testing.T) {
-	h, adminTok, mailer := newMailFixture(t, true)
+	h, session, csrf, mailer := newMailFixture(t, true)
 
-	w := doMail(t, h, http.MethodPost, "/api/admin/mail/test", adminTok, `{"to":"someone@example.com"}`)
+	w := doMail(t, h, http.MethodPost, "/api/admin/mail/test", session, csrf, `{"to":"someone@example.com"}`)
 	if w.Code != http.StatusOK {
 		t.Fatalf("test email = %d, body %s", w.Code, w.Body.String())
 	}
@@ -77,18 +76,18 @@ func TestAdminTestEmailSendsWhenConfigured(t *testing.T) {
 }
 
 func TestAdminTestEmailRefusedWhenSMTPUnconfigured(t *testing.T) {
-	h, adminTok, _ := newMailFixture(t, false)
+	h, session, csrf, _ := newMailFixture(t, false)
 
-	w := doMail(t, h, http.MethodPost, "/api/admin/mail/test", adminTok, `{"to":"someone@example.com"}`)
+	w := doMail(t, h, http.MethodPost, "/api/admin/mail/test", session, csrf, `{"to":"someone@example.com"}`)
 	if w.Code != http.StatusConflict {
 		t.Fatalf("test email with SMTP off = %d, want 409, body %s", w.Code, w.Body.String())
 	}
 }
 
 func TestAdminTestEmailRequiresAnAddress(t *testing.T) {
-	h, adminTok, _ := newMailFixture(t, true)
+	h, session, csrf, _ := newMailFixture(t, true)
 
-	w := doMail(t, h, http.MethodPost, "/api/admin/mail/test", adminTok, `{"to":""}`)
+	w := doMail(t, h, http.MethodPost, "/api/admin/mail/test", session, csrf, `{"to":""}`)
 	if w.Code != http.StatusBadRequest {
 		t.Fatalf("test email with no address = %d, want 400", w.Code)
 	}

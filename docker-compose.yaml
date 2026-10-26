@@ -98,6 +98,13 @@ services:
       # Public origin, used for invite and share links. Set it when running
       # behind a reverse proxy, or those links point at the container.
       DORMER_BASE_URL: ${DORMER_BASE_URL:-}
+      # Resolve the visitor address from proxy headers for throttling and audit
+      # logs. Enable only when the origin is unreachable except through that
+      # proxy (the Cloudflare Tunnel layout documented in README.md qualifies).
+      DORMER_TRUST_PROXY: ${DORMER_TRUST_PROXY:-false}
+      # Anonymous drop links need a finite per-file bound even when ordinary
+      # authenticated uploads are intentionally unlimited.
+      DORMER_PUBLIC_UPLOAD_MAX_BYTES: ${DORMER_PUBLIC_UPLOAD_MAX_BYTES:-268435456}
       # Remote MCP for Claude/ChatGPT. It stays off unless explicitly enabled,
       # and requires DORMER_BASE_URL to be a public HTTPS origin.
       DORMER_MCP: ${DORMER_MCP:-false}

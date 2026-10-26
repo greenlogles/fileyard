@@ -62,10 +62,8 @@ export function PublicShare({ token }: { token: string }) {
     setDropStatus(`Uploading ${files.length} file${files.length > 1 ? "s" : ""}...`);
     try {
       for (const file of Array.from(files)) {
-        const url = `/api/public/${token}/upload?name=${encodeURIComponent(file.name)}${
-          password ? `&password=${encodeURIComponent(password)}` : ""
-        }`;
-        const res = await fetch(url, { method: "POST", body: file });
+        const url = `/api/public/${token}/upload?name=${encodeURIComponent(file.name)}`;
+        const res = await fetch(url, { method: "POST", credentials: "same-origin", body: file });
         if (!res.ok) {
           const body = await res.json().catch(() => ({}));
           throw new Error(body.error || "upload failed");
@@ -146,7 +144,7 @@ export function PublicShare({ token }: { token: string }) {
             {info.expiresAt ? ` · expires ${formatDate(info.expiresAt)}` : ""}
           </p>
           <div style={{ display: "flex", gap: 8 }}>
-            <a className="btn primary" href={api.publicDownloadURL(token, "", password)}>Download</a>
+            <a className="btn primary" href={api.publicDownloadURL(token, "")}>Download</a>
             {entry.preview && (
               <button className="btn" onClick={() => setViewing(entry)}>Preview</button>
             )}
@@ -154,7 +152,7 @@ export function PublicShare({ token }: { token: string }) {
         </div>
         {viewing && (
           <Viewer spaceId="" entry={viewing} siblings={[viewing]} publicToken={token}
-            publicPassword={password} onClose={() => setViewing(null)} onNavigate={setViewing} />
+            onClose={() => setViewing(null)} onNavigate={setViewing} />
         )}
       </div>
     );
@@ -180,7 +178,7 @@ export function PublicShare({ token }: { token: string }) {
           ))}
         </div>
         <div className="spacer" />
-        <a className="btn sm" href={api.publicZipURL(token, path, password)}>Download all</a>
+        <a className="btn sm" href={api.publicZipURL(token, path)}>Download all</a>
       </div>
 
       <div className="content">
@@ -203,7 +201,7 @@ export function PublicShare({ token }: { token: string }) {
                     <div className="name-cell" onClick={() => {
                       if (e.isDir) void navigate(path ? `${path}/${e.name}` : e.name);
                       else if (e.preview) setViewing(e);
-                      else window.location.href = api.publicDownloadURL(token, path ? `${path}/${e.name}` : e.name, password);
+                      else window.location.href = api.publicDownloadURL(token, path ? `${path}/${e.name}` : e.name);
                     }}>
                       <span className="label">{e.name}</span>
                     </div>
@@ -213,7 +211,7 @@ export function PublicShare({ token }: { token: string }) {
                   <td className="col-actions">
                     {!e.isDir && (
                       <a className="btn sm ghost"
-                        href={api.publicDownloadURL(token, path ? `${path}/${e.name}` : e.name, password)}>
+                        href={api.publicDownloadURL(token, path ? `${path}/${e.name}` : e.name)}>
                         <Icon name="download" size={17} />
                       </a>
                     )}
@@ -231,7 +229,6 @@ export function PublicShare({ token }: { token: string }) {
           entry={{ ...viewing, path: path ? `${path}/${viewing.name}` : viewing.name }}
           siblings={previewable.map((e) => ({ ...e, path: path ? `${path}/${e.name}` : e.name }))}
           publicToken={token}
-          publicPassword={password}
           onClose={() => setViewing(null)}
           onNavigate={setViewing}
         />

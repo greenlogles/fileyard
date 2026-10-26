@@ -121,6 +121,16 @@ func davPath(rel string) string {
 	return filepath.FromSlash(rel)
 }
 
+func rejectDAVSymlinks(root *os.Root, name string, allowMissing bool) error {
+	err := storage.RejectSymlinkPath(root, name, allowMissing)
+	if errors.Is(err, storage.ErrSymlink) {
+		// A symlink is outside the virtual filesystem just like a hidden sidecar
+		// path. Report absence rather than exposing that an alias exists.
+		return os.ErrNotExist
+	}
+	return err
+}
+
 func (f *FileSystem) Stat(ctx context.Context, name string) (os.FileInfo, error) {
 	sp, rel, err := f.resolve(ctx, name, space.RoleViewer)
 	if err != nil {
@@ -138,6 +148,9 @@ func (f *FileSystem) Stat(ctx context.Context, name string) (os.FileInfo, error)
 		return nil, err
 	}
 	defer root.Close()
+	if err := rejectDAVSymlinks(root, davPath(rel), false); err != nil {
+		return nil, err
+	}
 	fi, err := root.Stat(davPath(rel))
 	if err != nil {
 		return nil, err
@@ -168,6 +181,9 @@ func (f *FileSystem) Mkdir(ctx context.Context, name string, perm os.FileMode) e
 		return err
 	}
 	defer root.Close()
+	if err := rejectDAVSymlinks(root, davPath(rel), true); err != nil {
+		return err
+	}
 	return root.Mkdir(davPath(rel), 0o750)
 }
 
@@ -189,6 +205,9 @@ func (f *FileSystem) RemoveAll(ctx context.Context, name string) error {
 		return err
 	}
 	defer root.Close()
+	if err := rejectDAVSymlinks(root, davPath(rel), false); err != nil {
+		return err
+	}
 	return root.RemoveAll(davPath(rel))
 }
 
@@ -219,7 +238,16 @@ func (f *FileSystem) Rename(ctx context.Context, oldName, newName string) error 
 	}
 	defer root.Close()
 	oldPathName, newPathName := davPath(oldRel), davPath(newRel)
+	if err := rejectDAVSymlinks(root, oldPathName, false); err != nil {
+		return err
+	}
+	if err := rejectDAVSymlinks(root, newPathName, true); err != nil {
+		return err
+	}
 	if err := root.MkdirAll(filepath.Dir(newPathName), 0o750); err != nil {
+		return err
+	}
+	if err := rejectDAVSymlinks(root, newPathName, true); err != nil {
 		return err
 	}
 	return root.Rename(oldPathName, newPathName)
@@ -262,6 +290,10 @@ func (f *FileSystem) OpenFile(ctx context.Context, name string, flag int, perm o
 		return nil, err
 	}
 	entryName := davPath(rel)
+	if err := rejectDAVSymlinks(root, entryName, writing); err != nil {
+		root.Close()
+		return nil, err
+	}
 
 	if !writing {
 		fi, statErr := root.Stat(entryName)
@@ -365,6 +397,9 @@ func newAtomicFile(ctx context.Context, root *os.Root, dest, ownerID, spaceID, r
 	if err := root.MkdirAll(filepath.Dir(dest), 0o750); err != nil {
 		return fail(nil, "", err)
 	}
+	if err := rejectDAVSymlinks(root, dest, true); err != nil {
+		return fail(nil, "", err)
+	}
 	tmp, tmpName, err := storage.CreateRootTemp(root, filepath.Join(vfs.SidecarDir, "tmp"), "dav-", 0o640)
 	if err != nil {
 		return fail(nil, "", err)
@@ -441,6 +476,11 @@ func (a *atomicFile) Close() error {
 		return err
 	}
 	if err := a.tmp.Close(); err != nil {
+		a.root.Remove(a.tmpName)
+		a.root.Close()
+		return err
+	}
+	if err := rejectDAVSymlinks(a.root, a.dest, true); err != nil {
 		a.root.Remove(a.tmpName)
 		a.root.Close()
 		return err

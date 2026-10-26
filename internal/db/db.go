@@ -10,8 +10,10 @@ package db
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"fmt"
 	"net/url"
+	"os"
 	"path/filepath"
 	"runtime"
 	"strings"
@@ -140,9 +142,28 @@ func openSQLite(ctx context.Context, dsn string) (*DB, error) {
 	if dsn == "" {
 		return nil, fmt.Errorf("sqlite dsn must not be empty")
 	}
-	if dir := filepath.Dir(dsn); dir != "" && dir != "." {
-		if err := mkdirAll(dir); err != nil {
-			return nil, fmt.Errorf("create database directory %q: %w", dir, err)
+	databasePath, onDisk, err := sqliteFilePath(dsn)
+	if err != nil {
+		return nil, err
+	}
+	if onDisk {
+		if dir := filepath.Dir(databasePath); dir != "" && dir != "." {
+			if err := mkdirAll(dir); err != nil {
+				return nil, fmt.Errorf("create database directory %q: %w", dir, err)
+			}
+		}
+		// SQLite otherwise creates the database according to the process umask,
+		// commonly 0644. It contains password/token hashes and encrypted identity
+		// secrets, so create it privately and tighten an existing installation too.
+		f, err := os.OpenFile(databasePath, os.O_CREATE|os.O_RDWR, 0o600)
+		if err != nil {
+			return nil, fmt.Errorf("prepare sqlite database %q: %w", databasePath, err)
+		}
+		if err := f.Close(); err != nil {
+			return nil, fmt.Errorf("close sqlite database %q: %w", databasePath, err)
+		}
+		if err := os.Chmod(databasePath, 0o600); err != nil {
+			return nil, fmt.Errorf("secure sqlite database %q: %w", databasePath, err)
 		}
 	}
 
@@ -189,6 +210,14 @@ func openSQLite(ctx context.Context, dsn string) (*DB, error) {
 		sqlDB.Close()
 		return nil, err
 	}
+	if onDisk {
+		for _, file := range []string{databasePath, databasePath + "-wal", databasePath + "-shm"} {
+			if err := os.Chmod(file, 0o600); err != nil && !errors.Is(err, os.ErrNotExist) {
+				sqlDB.Close()
+				return nil, fmt.Errorf("secure sqlite file %q: %w", file, err)
+			}
+		}
+	}
 
 	// Failing here is a startup error rather than a silent fall back to the
 	// write handle. Nothing about correctness depends on the read pool, but the
@@ -202,6 +231,35 @@ func openSQLite(ctx context.Context, dsn string) (*DB, error) {
 	}
 	d.read = readDB
 	return d, nil
+}
+
+// sqliteFilePath resolves the filesystem path represented by the SQLite DSN.
+// In-memory databases have no permissions to tighten.
+func sqliteFilePath(dsn string) (string, bool, error) {
+	if dsn == ":memory:" {
+		return "", false, nil
+	}
+	if !strings.HasPrefix(dsn, "file:") {
+		return dsn, true, nil
+	}
+	u, err := url.Parse(dsn)
+	if err != nil {
+		return "", false, fmt.Errorf("parse sqlite dsn: %w", err)
+	}
+	if strings.EqualFold(u.Query().Get("mode"), "memory") {
+		return "", false, nil
+	}
+	p := u.Path
+	if p == "" {
+		p, err = url.PathUnescape(u.Opaque)
+		if err != nil {
+			return "", false, fmt.Errorf("parse sqlite path: %w", err)
+		}
+	}
+	if p == "" || p == ":memory:" {
+		return "", false, nil
+	}
+	return filepath.FromSlash(p), true, nil
 }
 
 // openSQLiteReadPool opens the read-only companion handle.

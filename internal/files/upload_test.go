@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/greenlogles/dormer/internal/auth"
@@ -70,5 +71,59 @@ func TestOversizedChunkIsRolledBackBeforeRetry(t *testing.T) {
 	}
 	if got := readVia(t, files, spaceID, "three.txt"); got != "yes" {
 		t.Fatalf("published content = %q, want yes", got)
+	}
+}
+
+func TestConcurrentChunksAtTheSameOffsetCannotBothWrite(t *testing.T) {
+	uploads, files, spaceID, userID := newUploadFixture(t, 6)
+	ctx := context.Background()
+	up, err := uploads.Create(ctx, spaceID, "six.txt", userID, 6)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	type result struct {
+		body string
+		err  error
+	}
+	results := make(chan result, 2)
+	start := make(chan struct{})
+	var wg sync.WaitGroup
+	for _, body := range []string{"abc", "XYZ"} {
+		body := body
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			<-start
+			_, err := uploads.WriteChunk(ctx, up.ID, userID, 0, strings.NewReader(body))
+			results <- result{body: body, err: err}
+		}()
+	}
+	close(start)
+	wg.Wait()
+	close(results)
+
+	winner := ""
+	for res := range results {
+		if res.err == nil {
+			if winner != "" {
+				t.Fatalf("both same-offset chunks succeeded (%q and %q)", winner, res.body)
+			}
+			winner = res.body
+		} else if !errors.Is(res.err, ErrOffsetMismatch) {
+			t.Fatalf("losing chunk returned %v, want ErrOffsetMismatch", res.err)
+		}
+	}
+	if winner == "" {
+		t.Fatal("neither chunk succeeded")
+	}
+	if _, err := uploads.WriteChunk(ctx, up.ID, userID, 3, strings.NewReader("end")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := uploads.Complete(ctx, up.ID, userID); err != nil {
+		t.Fatal(err)
+	}
+	if got := readVia(t, files, spaceID, "six.txt"); got != winner+"end" {
+		t.Fatalf("published content = %q, want %q", got, winner+"end")
 	}
 }

@@ -4,8 +4,10 @@ package httpapi
 
 import (
 	"context"
+	"crypto/rand"
 	"encoding/json"
 	"errors"
+	"io"
 	"log/slog"
 	"net"
 	"net/http"
@@ -28,6 +30,7 @@ import (
 	"github.com/greenlogles/dormer/internal/settings"
 	"github.com/greenlogles/dormer/internal/share"
 	"github.com/greenlogles/dormer/internal/space"
+	"github.com/greenlogles/dormer/internal/storage"
 	"github.com/greenlogles/dormer/internal/thumb"
 	"github.com/greenlogles/dormer/internal/twofa"
 	"github.com/greenlogles/dormer/internal/version"
@@ -67,7 +70,8 @@ type Server struct {
 	// setupMu makes the empty-table check and first-user creation one operation
 	// within the single server process, so two valid setup requests cannot both
 	// mint an administrator.
-	setupMu sync.Mutex
+	setupMu       sync.Mutex
+	shareGrantKey [32]byte
 }
 
 type Deps struct {
@@ -98,7 +102,7 @@ type Deps struct {
 }
 
 func New(d Deps) *Server {
-	return &Server{
+	s := &Server{
 		cfg: d.Config, log: d.Log, auth: d.Auth, spaces: d.Spaces,
 		files: d.Files, trash: d.Trash, uploads: d.Uploads,
 		idx: d.Index, links: d.Links, thumbs: d.Thumbs,
@@ -108,6 +112,10 @@ func New(d Deps) *Server {
 		mcpAuth: d.MCPAuth, mcp: d.MCP,
 		dav: d.DAV, ui: d.UI,
 	}
+	if _, err := rand.Read(s.shareGrantKey[:]); err != nil {
+		panic("generate public-share grant key: " + err.Error())
+	}
+	return s
 }
 
 // Handler builds the router.
@@ -334,9 +342,12 @@ func (s *Server) requireSession(next http.Handler) http.Handler {
 			// bearing only a cookie still takes the branch below.
 			ctx := context.WithValue(r.Context(), ctxUser, user)
 			required, ok := tokenScopeFor(r)
-			legacyAccountSafe := r.URL.Path == "/api/me" || r.URL.Path == "/api/me/quota"
-			legacyAllowed := scopes[auth.ScopeLegacyFull] && (legacyAccountSafe || !strings.HasPrefix(r.URL.Path, "/api/me/"))
-			if !legacyAllowed && (!ok || !scopes[required]) {
+			// A pre-scope token keeps broad file/share access, but it must still
+			// stay inside the routes that are valid for *any* app token. Letting
+			// legacy:full override ok here used to reopen admin, membership and
+			// account-management endpoints -- exactly the authority boundary the
+			// scope map exists to enforce.
+			if !ok || (!scopes[auth.ScopeLegacyFull] && !scopes[required]) {
 				writeErr(w, http.StatusForbidden, "this app token does not have the required scope")
 				return
 			}
@@ -570,19 +581,31 @@ func (r *statusRecorder) Flush() {
 func (s *Server) clientIP(r *http.Request) string {
 	if s.cfg.TrustProxy {
 		if xff := r.Header.Get("X-Forwarded-For"); xff != "" {
-			// Leftmost entry is the original client.
-			if i := strings.IndexByte(xff, ','); i > 0 {
-				return strings.TrimSpace(xff[:i])
+			// Use the rightmost entry: it is the address observed by the trusted
+			// proxy. The left side can contain a chain supplied by the client, and
+			// choosing its first value lets a caller mint a fresh throttle key for
+			// every password guess. This remains conservative behind a longer proxy
+			// chain -- requests may share the last upstream proxy's budget, but they
+			// cannot bypass it with a header they supplied themselves.
+			if i := strings.LastIndexByte(xff, ','); i >= 0 {
+				xff = xff[i+1:]
 			}
-			return strings.TrimSpace(xff)
+			if ip := net.ParseIP(strings.TrimSpace(xff)); ip != nil {
+				return ip.String()
+			}
 		}
 		if xr := r.Header.Get("X-Real-IP"); xr != "" {
-			return strings.TrimSpace(xr)
+			if ip := net.ParseIP(strings.TrimSpace(xr)); ip != nil {
+				return ip.String()
+			}
 		}
 	}
 	host, _, err := net.SplitHostPort(r.RemoteAddr)
 	if err != nil {
 		return r.RemoteAddr
+	}
+	if ip := net.ParseIP(host); ip != nil {
+		return ip.String()
 	}
 	return host
 }
@@ -673,7 +696,8 @@ func (s *Server) writeServiceErr(w http.ResponseWriter, r *http.Request, err err
 		writeErr(w, http.StatusForbidden, "you do not have permission to do that")
 	case errors.Is(err, files.ErrNotFound), errors.Is(err, space.ErrNotFound),
 		errors.Is(err, index.ErrNotFound), errors.Is(err, files.ErrTrashNotFound),
-		errors.Is(err, files.ErrUploadNotFound), errors.Is(err, share.ErrNotFound):
+		errors.Is(err, files.ErrUploadNotFound), errors.Is(err, share.ErrNotFound),
+		errors.Is(err, storage.ErrEscape), errors.Is(err, storage.ErrSymlink):
 		writeErr(w, http.StatusNotFound, "not found")
 	case errors.Is(err, files.ErrExists):
 		writeErr(w, http.StatusConflict, "something already exists at that path")
@@ -741,5 +765,26 @@ func decodeJSON(r *http.Request, dst any) error {
 	// small JSON endpoint.
 	dec := json.NewDecoder(http.MaxBytesReader(nil, r.Body, 1<<20))
 	dec.DisallowUnknownFields()
-	return dec.Decode(dst)
+	if err := dec.Decode(dst); err != nil {
+		return err
+	}
+	// A second JSON value is ambiguous and has caused request-smuggling bugs in
+	// parsers where different layers disagree about which value is authoritative.
+	// Only trailing whitespace is accepted.
+	var extra any
+	if err := dec.Decode(&extra); !errors.Is(err, io.EOF) {
+		if err == nil {
+			return errors.New("request body must contain one JSON value")
+		}
+		return err
+	}
+	return nil
+}
+
+func decodeOptionalJSON(r *http.Request, dst any) error {
+	err := decodeJSON(r, dst)
+	if errors.Is(err, io.EOF) {
+		return nil
+	}
+	return err
 }

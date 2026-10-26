@@ -53,6 +53,12 @@ const (
 	emailCodeDigits = 6
 	// recoveryCodeCount issued at enrollment.
 	recoveryCodeCount = 10
+	// A challenge is short-lived, but someone holding the password can request
+	// another. This account-wide budget prevents replacement challenges from
+	// resetting the number of guesses indefinitely.
+	maxAccountChallengeAttempts = 10
+	accountChallengeLockout     = 15 * time.Minute
+	accountChallengeWindow      = time.Hour
 )
 
 // Mailer is the subset of the mail sender this package needs.

@@ -81,6 +81,38 @@ func rootPath(clean string) string {
 	return filepath.FromSlash(clean)
 }
 
+// RejectSymlinkPath refuses a path when any existing component is a symbolic
+// link. os.Root prevents links from escaping the space, but it deliberately
+// follows links that remain inside it. That is too broad for Dormer's virtual
+// authorization: a link below a public or folder-granted path could point at a
+// private sibling or at .yf. Missing components are allowed only for a caller
+// that is about to create them.
+func RejectSymlinkPath(root *os.Root, name string, allowMissing bool) error {
+	name = filepath.Clean(name)
+	if name == "." {
+		return nil
+	}
+	parts := strings.Split(name, string(filepath.Separator))
+	current := ""
+	for _, part := range parts {
+		if part == "" || part == "." {
+			continue
+		}
+		current = filepath.Join(current, part)
+		fi, err := root.Lstat(current)
+		if err != nil {
+			if allowMissing && os.IsNotExist(err) {
+				return nil
+			}
+			return err
+		}
+		if fi.Mode()&os.ModeSymlink != 0 {
+			return fmt.Errorf("%w: %q", ErrSymlink, filepath.ToSlash(current))
+		}
+	}
+	return nil
+}
+
 // os.Root deliberately keeps its escape sentinel private. Preserve the
 // storage contract by translating that stable error text at this boundary.
 func mapRootError(err error, clean string) error {
@@ -111,6 +143,12 @@ func (l *Local) Stat(ctx context.Context, p string) (FileInfo, error) {
 		return FileInfo{}, err
 	}
 	defer r.Close()
+	if err := RejectSymlinkPath(r, name, false); err != nil {
+		if os.IsNotExist(err) {
+			return FileInfo{}, fmt.Errorf("%w: %q", ErrNotFound, clean)
+		}
+		return FileInfo{}, err
+	}
 	fi, err := r.Stat(name)
 	if err != nil {
 		err = mapRootError(err, clean)
@@ -132,6 +170,12 @@ func (l *Local) List(ctx context.Context, p string) ([]FileInfo, error) {
 		return nil, err
 	}
 	defer r.Close()
+	if err := RejectSymlinkPath(r, name, false); err != nil {
+		if os.IsNotExist(err) {
+			return nil, fmt.Errorf("%w: %q", ErrNotFound, clean)
+		}
+		return nil, err
+	}
 	dir, err := r.Open(name)
 	if err != nil {
 		err = mapRootError(err, clean)
@@ -148,6 +192,9 @@ func (l *Local) List(ctx context.Context, p string) ([]FileInfo, error) {
 
 	out := make([]FileInfo, 0, len(entries))
 	for _, e := range entries {
+		if e.Type()&os.ModeSymlink != 0 {
+			continue
+		}
 		childPath := e.Name()
 		if clean != "" {
 			childPath = clean + "/" + e.Name()
@@ -157,6 +204,11 @@ func (l *Local) List(ctx context.Context, p string) ([]FileInfo, error) {
 		}
 		fi, err := e.Info()
 		if err != nil {
+			continue
+		}
+		// Some filesystems report DT_UNKNOWN from ReadDir, in which case Type()
+		// above is zero even for a symlink. Info is the authoritative lstat view.
+		if fi.Mode()&os.ModeSymlink != 0 {
 			continue
 		}
 		out = append(out, toFileInfo(childPath, fi))
@@ -177,6 +229,13 @@ func (l *Local) Open(ctx context.Context, p string, offset, length int64) (io.Re
 	}
 	r, err := l.OpenRoot()
 	if err != nil {
+		return nil, err
+	}
+	if err := RejectSymlinkPath(r, name, false); err != nil {
+		r.Close()
+		if os.IsNotExist(err) {
+			return nil, fmt.Errorf("%w: %q", ErrNotFound, clean)
+		}
 		return nil, err
 	}
 	f, err := r.Open(name)
@@ -254,9 +313,17 @@ func (l *Local) Create(ctx context.Context, p string) (AtomicWriter, error) {
 	if err != nil {
 		return nil, err
 	}
+	if err := RejectSymlinkPath(r, name, true); err != nil {
+		r.Close()
+		return nil, err
+	}
 	if err := r.MkdirAll(filepath.Dir(name), 0o750); err != nil {
 		r.Close()
 		return nil, fmt.Errorf("create parent of %q: %w", clean, mapRootError(err, clean))
+	}
+	if err := RejectSymlinkPath(r, name, true); err != nil {
+		r.Close()
+		return nil, err
 	}
 	tmp, tmpName, err := CreateRootTemp(r, filepath.Join(vfs.SidecarDir, "tmp"), "upload-", 0o640)
 	if err != nil {
@@ -306,6 +373,11 @@ func (a *atomicFile) Close() error {
 		_ = a.root.Close()
 		return fmt.Errorf("close staged %q: %w", a.path, err)
 	}
+	if err := RejectSymlinkPath(a.root, a.destName, true); err != nil {
+		_ = a.root.Remove(a.tmpName)
+		_ = a.root.Close()
+		return fmt.Errorf("publish %q: %w", a.path, err)
+	}
 	if a.prePublish != nil {
 		_ = a.prePublish()
 	}
@@ -344,6 +416,9 @@ func (l *Local) Mkdir(ctx context.Context, p string) error {
 		return err
 	}
 	defer r.Close()
+	if err := RejectSymlinkPath(r, name, true); err != nil {
+		return err
+	}
 	if _, err := r.Stat(name); err == nil {
 		return fmt.Errorf("%w: %q", ErrExists, clean)
 	} else if !os.IsNotExist(mapRootError(err, clean)) {
@@ -375,6 +450,15 @@ func (l *Local) Rename(ctx context.Context, oldPath, newPath string) error {
 		return err
 	}
 	defer r.Close()
+	if err := RejectSymlinkPath(r, oldName, false); err != nil {
+		if os.IsNotExist(err) {
+			return fmt.Errorf("%w: %q", ErrNotFound, oldClean)
+		}
+		return err
+	}
+	if err := RejectSymlinkPath(r, newName, true); err != nil {
+		return err
+	}
 	if _, err := r.Lstat(newName); err == nil {
 		return fmt.Errorf("%w: %q", ErrExists, newClean)
 	} else if !os.IsNotExist(err) {
@@ -382,6 +466,9 @@ func (l *Local) Rename(ctx context.Context, oldPath, newPath string) error {
 	}
 	if err := r.MkdirAll(filepath.Dir(newName), 0o750); err != nil {
 		return fmt.Errorf("create parent of %q: %w", newClean, mapRootError(err, newClean))
+	}
+	if err := RejectSymlinkPath(r, newName, true); err != nil {
+		return err
 	}
 	if err := r.Rename(oldName, newName); err != nil {
 		err = mapRootError(err, oldClean)
@@ -406,6 +493,12 @@ func (l *Local) Remove(ctx context.Context, p string) error {
 		return err
 	}
 	defer r.Close()
+	if err := RejectSymlinkPath(r, name, false); err != nil {
+		if os.IsNotExist(err) {
+			return fmt.Errorf("%w: %q", ErrNotFound, clean)
+		}
+		return err
+	}
 	if err := r.Remove(name); err != nil {
 		err = mapRootError(err, clean)
 		if os.IsNotExist(err) {
@@ -432,6 +525,12 @@ func (l *Local) RemoveAll(ctx context.Context, p string) error {
 		return err
 	}
 	defer r.Close()
+	if err := RejectSymlinkPath(r, name, false); err != nil {
+		if os.IsNotExist(err) {
+			return fmt.Errorf("%w: %q", ErrNotFound, clean)
+		}
+		return err
+	}
 	if err := r.RemoveAll(name); err != nil {
 		return fmt.Errorf("remove tree %q: %w", clean, mapRootError(err, clean))
 	}
@@ -451,6 +550,12 @@ func (l *Local) Walk(ctx context.Context, root string, fn func(FileInfo) error) 
 	start := cleanRoot
 	if start == "" {
 		start = "."
+	}
+	if err := RejectSymlinkPath(r, start, false); err != nil {
+		if os.IsNotExist(err) {
+			return fmt.Errorf("%w: %q", ErrNotFound, cleanRoot)
+		}
+		return err
 	}
 	return fs.WalkDir(r.FS(), start, func(p string, d fs.DirEntry, walkErr error) error {
 		if walkErr != nil {

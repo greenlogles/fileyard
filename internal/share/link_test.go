@@ -102,6 +102,47 @@ func TestPasswordProtection(t *testing.T) {
 	if _, err := s.Resolve(ctx, l.Token, "letmein"); err != nil {
 		t.Errorf("correct password rejected: %v", err)
 	}
+	if _, err := s.ResolveGranted(ctx, l.Token, "different-link"); !errors.Is(err, ErrNeedPassword) {
+		t.Errorf("grant for another link gave %v, want ErrNeedPassword", err)
+	}
+	if got, err := s.ResolveGranted(ctx, l.Token, l.ID); err != nil {
+		t.Errorf("matching grant rejected: %v", err)
+	} else if got.ID != l.ID {
+		t.Errorf("resolved grant for link %q, want %q", got.ID, l.ID)
+	}
+}
+
+func TestSharePasswordAttemptBudgetIsAtomic(t *testing.T) {
+	ctx := context.Background()
+	s := newTestService(t)
+	var (
+		wg       sync.WaitGroup
+		mu       sync.Mutex
+		admitted int
+		limited  int
+	)
+	for range maxSharePasswordAttempts * 3 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			err := s.reservePasswordAttempt(ctx, "parallel-share")
+			mu.Lock()
+			defer mu.Unlock()
+			switch {
+			case err == nil:
+				admitted++
+			case errors.Is(err, ErrRateLimited):
+				limited++
+			default:
+				t.Errorf("reservePasswordAttempt: %v", err)
+			}
+		}()
+	}
+	wg.Wait()
+	if admitted != maxSharePasswordAttempts || limited != maxSharePasswordAttempts*2 {
+		t.Fatalf("parallel budget admitted %d and limited %d, want %d and %d",
+			admitted, limited, maxSharePasswordAttempts, maxSharePasswordAttempts*2)
+	}
 }
 
 func TestExpiry(t *testing.T) {

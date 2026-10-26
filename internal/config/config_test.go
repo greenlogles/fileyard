@@ -46,6 +46,15 @@ func TestDefaultCookieSecureIsAuto(t *testing.T) {
 	}
 }
 
+func TestPublicDropUploadsAreBoundedByDefault(t *testing.T) {
+	if got := Default().PublicUploadMaxBytes; got <= 0 {
+		t.Fatalf("Default().PublicUploadMaxBytes = %d, want a positive limit", got)
+	}
+	if _, err := Load([]string{"--public-upload-max-bytes", "-1"}); err == nil {
+		t.Fatal("Load accepted a negative public-upload-max-bytes value")
+	}
+}
+
 func TestLoadRejectsUnknownCookieSecure(t *testing.T) {
 	if _, err := Load([]string{"--secure-cookies", "sometimes"}); err == nil {
 		t.Fatal("Load accepted an unknown secure-cookies value")
@@ -145,6 +154,27 @@ func TestMCPRequiresHTTPSBaseURL(t *testing.T) {
 	}
 	if c.BaseURL != "https://files.example.test" {
 		t.Fatalf("BaseURL = %q, want trailing slash removed", c.BaseURL)
+	}
+}
+
+func TestBaseURLMustBeAnOrigin(t *testing.T) {
+	for _, value := range []string{
+		"files.example.test",
+		"javascript:alert(1)",
+		"https://user:pass@files.example.test",
+		"https://files.example.test/prefix",
+		"https://files.example.test/?secret=value",
+		"https://files.example.test/#fragment",
+	} {
+		if _, err := Load([]string{"--base-url", value}); err == nil {
+			t.Errorf("Load accepted base-url %q", value)
+		}
+	}
+
+	for _, value := range []string{"http://192.168.1.10:8080", "https://files.example.test/"} {
+		if _, err := Load([]string{"--base-url", value}); err != nil {
+			t.Errorf("Load rejected base-url %q: %v", value, err)
+		}
 	}
 }
 

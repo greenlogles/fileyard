@@ -30,6 +30,10 @@ var (
 	ErrIsDir    = errors.New("is a directory")
 	ErrNotEmpty = errors.New("directory not empty")
 	ErrEscape   = errors.New("path resolves outside the space root")
+	// Symlinks are intentionally not part of the virtual filesystem. Even one
+	// that stays inside the space can jump from a granted/public subtree into a
+	// private sibling or alias the hidden .yf sidecar.
+	ErrSymlink  = errors.New("symbolic links are not exposed")
 	ErrTooLarge = errors.New("exceeds the configured size limit")
 )
 

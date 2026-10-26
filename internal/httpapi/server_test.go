@@ -10,6 +10,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/greenlogles/dormer/internal/config"
 	"github.com/greenlogles/dormer/internal/mcpauth"
 )
 
@@ -59,6 +60,57 @@ func TestPrivateResponsesTellSharedProxiesNotToCache(t *testing.T) {
 				t.Fatalf("Vary = %q, want Cookie and Authorization", vary)
 			}
 		})
+	}
+}
+
+func TestDecodeJSONRejectsTrailingValues(t *testing.T) {
+	for _, body := range []string{
+		`{"value":"first"}{"value":"second"}`,
+		`{"value":"first"} null`,
+	} {
+		request := httptest.NewRequest(http.MethodPost, "/", strings.NewReader(body))
+		var dst struct {
+			Value string `json:"value"`
+		}
+		if err := decodeJSON(request, &dst); err == nil {
+			t.Errorf("decodeJSON accepted %q", body)
+		}
+	}
+}
+
+func TestDecodeOptionalJSONAllowsOnlyAnEmptyBody(t *testing.T) {
+	request := httptest.NewRequest(http.MethodPost, "/", nil)
+	var dst struct {
+		Value string `json:"value"`
+	}
+	if err := decodeOptionalJSON(request, &dst); err != nil {
+		t.Fatalf("empty optional body: %v", err)
+	}
+
+	request = httptest.NewRequest(http.MethodPost, "/", strings.NewReader(`{"value":"ok"}  `))
+	if err := decodeOptionalJSON(request, &dst); err != nil {
+		t.Fatalf("one optional JSON value: %v", err)
+	}
+}
+
+func TestClientIPUsesTheProxyObservedAddress(t *testing.T) {
+	r := httptest.NewRequest(http.MethodGet, "/", nil)
+	r.RemoteAddr = "192.0.2.10:4321"
+	r.Header.Set("X-Forwarded-For", "198.51.100.99, 203.0.113.8")
+	r.Header.Set("X-Real-IP", "203.0.113.9")
+
+	if got := (&Server{}).clientIP(r); got != "192.0.2.10" {
+		t.Fatalf("untrusted forwarded address = %q, want socket peer", got)
+	}
+	if got := (&Server{cfg: config.Config{TrustProxy: true}}).clientIP(r); got != "203.0.113.8" {
+		t.Fatalf("trusted forwarded address = %q, want rightmost proxy-observed address", got)
+	}
+
+	// A malformed forwarding value is not admitted into the throttle key. It
+	// falls back to the independently supplied real-IP header, then the socket.
+	r.Header.Set("X-Forwarded-For", "198.51.100.99, attacker-chosen")
+	if got := (&Server{cfg: config.Config{TrustProxy: true}}).clientIP(r); got != "203.0.113.9" {
+		t.Fatalf("malformed forwarded address = %q, want validated real IP", got)
 	}
 }
 

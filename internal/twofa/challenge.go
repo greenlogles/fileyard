@@ -49,6 +49,14 @@ func (s *Service) Required(ctx context.Context, userID string) (Method, bool, er
 // The half-authenticated state lives on the server, not in a client-held claim,
 // so it cannot be forged or extended, and it disappears on its own.
 func (s *Service) StartChallenge(ctx context.Context, userID, email string, method Method) (*Challenge, error) {
+	locked, err := s.accountChallengeLocked(ctx, userID)
+	if err != nil {
+		return nil, err
+	}
+	if locked {
+		return nil, ErrTooManyAttempts
+	}
+
 	token, err := auth.NewToken()
 	if err != nil {
 		return nil, err
@@ -101,13 +109,12 @@ func (s *Service) VerifyChallenge(ctx context.Context, token, code string) (user
 	var (
 		method    string
 		emailHash string
-		attempts  int
 		expiresAt int64
 	)
 	err = s.db.QueryRowContext(ctx, `
-		SELECT user_id, method, email_code_hash, attempts, expires_at
+		SELECT user_id, method, email_code_hash, expires_at
 		FROM login_challenges WHERE id = ?`, id).
-		Scan(&userID, &method, &emailHash, &attempts, &expiresAt)
+		Scan(&userID, &method, &emailHash, &expiresAt)
 	if errors.Is(err, sql.ErrNoRows) {
 		return "", ErrChallengeExpired
 	}
@@ -119,9 +126,15 @@ func (s *Service) VerifyChallenge(ctx context.Context, token, code string) (user
 		s.db.ExecContext(ctx, `DELETE FROM login_challenges WHERE id = ?`, id)
 		return "", ErrChallengeExpired
 	}
-	if attempts >= maxChallengeAttempts {
-		s.db.ExecContext(ctx, `DELETE FROM login_challenges WHERE id = ?`, id)
-		return "", ErrTooManyAttempts
+
+	// Claim both guess budgets before checking the code. The conditional
+	// updates are the synchronization: parallel submissions cannot all observe
+	// one old counter and turn a five-attempt challenge into unlimited guesses.
+	if err := s.reserveAccountChallengeAttempt(ctx, userID); err != nil {
+		return "", err
+	}
+	if err := s.reserveChallengeAttempt(ctx, id); err != nil {
+		return "", err
 	}
 
 	code = strings.TrimSpace(code)
@@ -131,7 +144,10 @@ func (s *Service) VerifyChallenge(ctx context.Context, token, code string) (user
 	if ok, rerr := s.consumeRecoveryCode(ctx, userID, code); rerr != nil {
 		return "", rerr
 	} else if ok {
-		s.db.ExecContext(ctx, `DELETE FROM login_challenges WHERE id = ?`, id)
+		if err := s.consumeChallenge(ctx, id); err != nil {
+			return "", err
+		}
+		s.clearAccountChallengeAttempts(ctx, userID)
 		return userID, nil
 	}
 
@@ -149,15 +165,113 @@ func (s *Service) VerifyChallenge(ctx context.Context, token, code string) (user
 	}
 
 	if !verified {
-		// Count the failure before returning, so repeated wrong codes burn the
-		// challenge rather than being free.
-		s.db.ExecContext(ctx,
-			`UPDATE login_challenges SET attempts = attempts + 1 WHERE id = ?`, id)
 		return "", ErrBadCode
 	}
 
-	s.db.ExecContext(ctx, `DELETE FROM login_challenges WHERE id = ?`, id)
+	if err := s.consumeChallenge(ctx, id); err != nil {
+		return "", err
+	}
+	s.clearAccountChallengeAttempts(ctx, userID)
 	return userID, nil
+}
+
+// reserveChallengeAttempt atomically claims one try on a single challenge.
+func (s *Service) reserveChallengeAttempt(ctx context.Context, id string) error {
+	now := db.Now()
+	res, err := s.db.ExecContext(ctx, `
+		UPDATE login_challenges SET attempts = attempts + 1
+		WHERE id = ? AND expires_at >= ? AND attempts < ?`,
+		id, now, maxChallengeAttempts)
+	if err != nil {
+		return fmt.Errorf("reserve challenge attempt: %w", err)
+	}
+	if n, _ := res.RowsAffected(); n != 0 {
+		return nil
+	}
+
+	var expiresAt int64
+	err = s.db.QueryRowContext(ctx,
+		`SELECT expires_at FROM login_challenges WHERE id = ?`, id).Scan(&expiresAt)
+	if errors.Is(err, sql.ErrNoRows) {
+		return ErrChallengeExpired
+	}
+	if err != nil {
+		return fmt.Errorf("read exhausted challenge: %w", err)
+	}
+	if expiresAt < now {
+		_, _ = s.db.ExecContext(ctx, `DELETE FROM login_challenges WHERE id = ?`, id)
+		return ErrChallengeExpired
+	}
+	return ErrTooManyAttempts
+}
+
+// consumeChallenge makes a successful code single-use under concurrency. This
+// is especially important for emailed codes, which have no monotonic counter.
+func (s *Service) consumeChallenge(ctx context.Context, id string) error {
+	res, err := s.db.ExecContext(ctx, `DELETE FROM login_challenges WHERE id = ?`, id)
+	if err != nil {
+		return fmt.Errorf("consume challenge: %w", err)
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return ErrChallengeExpired
+	}
+	return nil
+}
+
+func accountChallengeKey(userID string) string { return "2fa:" + userID }
+
+func (s *Service) accountChallengeLocked(ctx context.Context, userID string) (bool, error) {
+	var lockedUntil sql.NullInt64
+	err := s.db.QueryRowContext(ctx,
+		`SELECT locked_until FROM login_attempts WHERE key = ?`, accountChallengeKey(userID)).Scan(&lockedUntil)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		return false, fmt.Errorf("check 2fa lockout: %w", err)
+	}
+	return lockedUntil.Valid && lockedUntil.Int64 > db.Now(), nil
+}
+
+// reserveAccountChallengeAttempt claims one try across every challenge for an
+// account. The existing login-attempt janitor owns the lifecycle of this row.
+func (s *Service) reserveAccountChallengeAttempt(ctx context.Context, userID string) error {
+	key := accountChallengeKey(userID)
+	now := db.Now()
+	_, err := s.db.ExecContext(ctx, `
+		DELETE FROM login_attempts
+		WHERE key = ? AND (last_failed < ? OR (locked_until IS NOT NULL AND locked_until <= ?))`,
+		key, now-accountChallengeWindow.Milliseconds(), now)
+	if err != nil {
+		return fmt.Errorf("reset 2fa attempt budget: %w", err)
+	}
+
+	res, err := s.db.ExecContext(ctx, `
+		INSERT INTO login_attempts (key, failures, first_failed, last_failed, locked_until)
+		VALUES (?, 1, ?, ?, NULL)
+		ON CONFLICT (key) DO UPDATE SET
+			failures = login_attempts.failures + 1,
+			last_failed = excluded.last_failed,
+			locked_until = CASE
+				WHEN login_attempts.failures + 1 >= ? THEN ?
+				ELSE login_attempts.locked_until
+			END
+		WHERE login_attempts.failures < ?
+		  AND (login_attempts.locked_until IS NULL OR login_attempts.locked_until <= ?)`,
+		key, now, now, maxAccountChallengeAttempts,
+		now+accountChallengeLockout.Milliseconds(), maxAccountChallengeAttempts, now)
+	if err != nil {
+		return fmt.Errorf("reserve 2fa attempt budget: %w", err)
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return ErrTooManyAttempts
+	}
+	return nil
+}
+
+func (s *Service) clearAccountChallengeAttempts(ctx context.Context, userID string) {
+	_, _ = s.db.ExecContext(ctx,
+		`DELETE FROM login_attempts WHERE key = ?`, accountChallengeKey(userID))
 }
 
 // verifyTOTP checks the code and enforces single use of each time step.
@@ -187,9 +301,14 @@ func (s *Service) verifyTOTP(ctx context.Context, userID, code string) (bool, er
 	if counter <= lastUsed {
 		return false, ErrCodeReused
 	}
-	if _, err := s.db.ExecContext(ctx,
-		`UPDATE user_2fa SET last_counter = ? WHERE user_id = ?`, counter, userID); err != nil {
+	res, err := s.db.ExecContext(ctx, `
+		UPDATE user_2fa SET last_counter = ?
+		WHERE user_id = ? AND last_counter < ?`, counter, userID, counter)
+	if err != nil {
 		return false, fmt.Errorf("record counter: %w", err)
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return false, ErrCodeReused
 	}
 	return true, nil
 }
@@ -215,14 +334,16 @@ func (s *Service) consumeRecoveryCode(ctx context.Context, userID, code string) 
 // consumeEmailCode verifies and clears a stored mailed code, used during
 // enrollment.
 func (s *Service) consumeEmailCode(ctx context.Context, id, code string) error {
+	if err := s.reserveChallengeAttempt(ctx, id); err != nil {
+		return err
+	}
 	var (
 		hash      string
-		attempts  int
 		expiresAt int64
 	)
 	err := s.db.QueryRowContext(ctx,
-		`SELECT email_code_hash, attempts, expires_at FROM login_challenges WHERE id = ?`, id).
-		Scan(&hash, &attempts, &expiresAt)
+		`SELECT email_code_hash, expires_at FROM login_challenges WHERE id = ?`, id).
+		Scan(&hash, &expiresAt)
 	if errors.Is(err, sql.ErrNoRows) {
 		return ErrChallengeExpired
 	}
@@ -233,16 +354,10 @@ func (s *Service) consumeEmailCode(ctx context.Context, id, code string) error {
 		s.db.ExecContext(ctx, `DELETE FROM login_challenges WHERE id = ?`, id)
 		return ErrChallengeExpired
 	}
-	if attempts >= maxChallengeAttempts {
-		s.db.ExecContext(ctx, `DELETE FROM login_challenges WHERE id = ?`, id)
-		return ErrTooManyAttempts
-	}
 	if !auth.TokenMatches(strings.TrimSpace(code), hash) {
-		s.db.ExecContext(ctx, `UPDATE login_challenges SET attempts = attempts + 1 WHERE id = ?`, id)
 		return ErrBadCode
 	}
-	s.db.ExecContext(ctx, `DELETE FROM login_challenges WHERE id = ?`, id)
-	return nil
+	return s.consumeChallenge(ctx, id)
 }
 
 // PurgeExpired clears dead challenges, called by the janitor.

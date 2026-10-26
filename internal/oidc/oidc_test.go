@@ -45,10 +45,9 @@ func TestCheckClaims(t *testing.T) {
 
 	base := func() map[string]any {
 		return map[string]any{
-			"iss":   "https://auth.example.com",
-			"aud":   "dormer",
-			"exp":   future,
-			"nonce": "n1",
+			"iss": "https://auth.example.com", "sub": "person-1",
+			"aud": "dormer", "exp": future,
+			"iat": float64(time.Now().Unix()), "nonce": "n1",
 		}
 	}
 
@@ -67,6 +66,9 @@ func TestCheckClaims(t *testing.T) {
 		{"expired", func(c map[string]any) { c["exp"] = float64(time.Now().Add(-time.Minute).Unix()) }, "n1", "expired"},
 		{"no expiry", func(c map[string]any) { delete(c, "exp") }, "n1", "expiry"},
 		{"non-numeric expiry", func(c map[string]any) { c["exp"] = "tomorrow" }, "n1", "expiry"},
+		{"no issued-at", func(c map[string]any) { delete(c, "iat") }, "n1", "issued-at"},
+		{"future issued-at", func(c map[string]any) { c["iat"] = float64(time.Now().Add(time.Hour).Unix()) }, "n1", "future"},
+		{"no subject", func(c map[string]any) { delete(c, "sub") }, "n1", "subject"},
 		{"nonce from a different sign-in", func(c map[string]any) {}, "n2", "does not match"},
 		{"no nonce at all", func(c map[string]any) { delete(c, "nonce") }, "n1", "does not match"},
 		{"no audience", func(c map[string]any) { delete(c, "aud") }, "n1", "different application"},
@@ -90,8 +92,9 @@ func TestCheckClaims(t *testing.T) {
 func TestCheckClaimsIgnoresTrailingSlash(t *testing.T) {
 	p := New(Config{Issuer: "https://auth.example.com/", ClientID: "dormer"})
 	claims := map[string]any{
-		"iss": "https://auth.example.com", "aud": "dormer",
-		"exp": float64(time.Now().Add(time.Hour).Unix()), "nonce": "n",
+		"iss": "https://auth.example.com", "sub": "person-1", "aud": "dormer",
+		"exp": float64(time.Now().Add(time.Hour).Unix()),
+		"iat": float64(time.Now().Unix()), "nonce": "n",
 	}
 	if err := p.checkClaims(claims, "n"); err != nil {
 		t.Errorf("trailing slash treated as a mismatch: %v", err)
@@ -109,7 +112,7 @@ func TestOIDCEndpointsRequireHTTPS(t *testing.T) {
 	}
 }
 
-func TestAudienceContains(t *testing.T) {
+func TestClaimAudiences(t *testing.T) {
 	tests := []struct {
 		aud  any
 		want bool
@@ -123,9 +126,32 @@ func TestAudienceContains(t *testing.T) {
 		{42, false},
 	}
 	for _, tt := range tests {
-		if got := audienceContains(tt.aud, "dormer"); got != tt.want {
-			t.Errorf("audienceContains(%#v) = %v, want %v", tt.aud, got, tt.want)
+		got, ok := claimAudiences(tt.aud)
+		contains := ok && containsString(got, "dormer")
+		if contains != tt.want {
+			t.Errorf("claimAudiences(%#v) contains dormer = %v, want %v", tt.aud, contains, tt.want)
 		}
+	}
+}
+
+func TestAuthorizedPartyIsRequiredForMultipleAudiences(t *testing.T) {
+	p := New(Config{Issuer: "https://auth.example.com", ClientID: "dormer"})
+	base := map[string]any{
+		"iss": "https://auth.example.com", "sub": "person-1",
+		"aud": []any{"dormer", "another-client"},
+		"exp": float64(time.Now().Add(time.Hour).Unix()),
+		"iat": float64(time.Now().Unix()), "nonce": "n",
+	}
+	if err := p.checkClaims(base, "n"); err == nil {
+		t.Fatal("multiple audiences without azp were accepted")
+	}
+	base["azp"] = "another-client"
+	if err := p.checkClaims(base, "n"); err == nil {
+		t.Fatal("an azp naming another client was accepted")
+	}
+	base["azp"] = "dormer"
+	if err := p.checkClaims(base, "n"); err != nil {
+		t.Fatalf("the correct azp was rejected: %v", err)
 	}
 }
 
@@ -197,8 +223,26 @@ func TestMergeIdentity(t *testing.T) {
 	if dst.Email != "a@b.co" {
 		t.Errorf("Email = %q, want the ID token's address to win", dst.Email)
 	}
-	if dst.Name != "Alice" || !dst.EmailVerified || len(dst.Groups) != 1 {
+	if dst.Name != "Alice" || dst.EmailVerified || len(dst.Groups) != 1 {
 		t.Errorf("gaps were not filled: %+v", dst)
+	}
+	mergeIdentity(dst, &Identity{Email: "A@B.CO", EmailVerified: true})
+	if !dst.EmailVerified {
+		t.Error("verification for the same email was not merged")
+	}
+}
+
+func TestMergeUserInfoRequiresTheSameSubject(t *testing.T) {
+	dst := &Identity{Subject: "id-token-sub", Email: "victim@example.com"}
+	err := mergeUserInfo(dst, &Identity{
+		Subject: "different-sub", Email: "victim@example.com", EmailVerified: true,
+		Groups: []string{"admins"},
+	})
+	if err == nil {
+		t.Fatal("userinfo for another subject was merged")
+	}
+	if dst.EmailVerified || len(dst.Groups) != 0 {
+		t.Fatalf("mismatched userinfo changed the identity: %+v", dst)
 	}
 }
 

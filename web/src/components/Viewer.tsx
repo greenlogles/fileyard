@@ -5,7 +5,7 @@ import { api, formatBytes, type Entry } from "../api";
 // the same range-served endpoint the download button uses; text is fetched and
 // shown as plain text rather than injected as HTML.
 export function Viewer({
-  spaceId, entry, siblings, onClose, onNavigate, publicToken, publicPassword,
+  spaceId, entry, siblings, onClose, onNavigate, publicToken,
 }: {
   spaceId: string;
   entry: Entry;
@@ -13,7 +13,6 @@ export function Viewer({
   onClose: () => void;
   onNavigate: (e: Entry) => void;
   publicToken?: string;
-  publicPassword?: string;
 }) {
   const [text, setText] = useState<string | null>(null);
   const [textError, setTextError] = useState("");
@@ -23,10 +22,10 @@ export function Viewer({
   const next = index >= 0 && index < siblings.length - 1 ? siblings[index + 1] : null;
 
   const src = publicToken
-    ? api.publicDownloadURL(publicToken, entry.path, publicPassword, true)
+    ? api.publicDownloadURL(publicToken, entry.path, true)
     : api.downloadURL(spaceId, entry.path, true);
   const downloadHref = publicToken
-    ? api.publicDownloadURL(publicToken, entry.path, publicPassword)
+    ? api.publicDownloadURL(publicToken, entry.path)
     : api.downloadURL(spaceId, entry.path);
 
   useEffect(() => {

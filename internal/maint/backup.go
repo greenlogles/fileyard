@@ -67,6 +67,13 @@ func SnapshotSQLite(ctx context.Context, d *db.DB, out string) (*SnapshotResult,
 	if _, err := d.DB.ExecContext(ctx, "VACUUM INTO "+quoted); err != nil {
 		return nil, fmt.Errorf("vacuum into %q: %w", abs, err)
 	}
+	if err := os.Chmod(abs, 0o600); err != nil {
+		// Do not leave a credential-bearing snapshot with unsafe permissions when
+		// the hardening step fails. This call created the file, so removing it is
+		// safer than asking the operator to notice and repair it.
+		_ = os.Remove(abs)
+		return nil, fmt.Errorf("secure snapshot %q: %w", abs, err)
+	}
 
 	fi, err := os.Stat(abs)
 	if err != nil {

@@ -468,17 +468,15 @@ export const api = {
       path,
       password: password ?? "",
     }),
-  publicDownloadURL: (token: string, path: string, password?: string, inline = false) => {
+  publicDownloadURL: (token: string, path: string, inline = false) => {
     const p = new URLSearchParams();
     if (path) p.set("path", path);
-    if (password) p.set("password", password);
     if (inline) p.set("inline", "1");
     return `/api/public/${token}/download?${p}`;
   },
-  publicZipURL: (token: string, path: string, password?: string) => {
+  publicZipURL: (token: string, path: string) => {
     const p = new URLSearchParams();
     if (path) p.set("path", path);
-    if (password) p.set("password", password);
     return `/api/public/${token}/zip?${p}`;
   },
 };

@@ -102,6 +102,11 @@ type Config struct {
 
 	// MaxUploadBytes caps a single uploaded file. 0 means unlimited.
 	MaxUploadBytes int64
+	// PublicUploadMaxBytes separately caps one anonymous file-drop upload. A
+	// public token is intentionally usable without an account, so leaving this
+	// unbounded would let one request consume all remaining disk space even when
+	// ordinary authenticated uploads are unlimited. 0 disables this extra cap.
+	PublicUploadMaxBytes int64
 
 	// ScanOnStart runs a full reconcile at boot. The scan is the correctness
 	// guarantee; the fsnotify watcher is only an optimization.
@@ -236,30 +241,31 @@ type Config struct {
 
 func Default() Config {
 	return Config{
-		Addr:                ":8080",
-		Data:                "./data",
-		DBDriver:            "sqlite",
-		LogLevel:            "info",
-		SecureCookies:       CookieSecureAuto,
-		ThumbWorkers:        min(runtime.GOMAXPROCS(0), 4),
-		ThumbMaxPixels:      100 << 20, // 100 megapixels
-		TrashRetention:      30 * 24 * time.Hour,
-		ScanOnStart:         true,
-		Watch:               WatchAuto,
-		RescanInterval:      time.Hour,
-		APIDocs:             "auth",
-		MCP:                 false,
-		MCPWorkers:          min(runtime.GOMAXPROCS(0), 2),
-		MCPMaxAnalyzeBytes:  64 << 20,
-		MCPMaxTextBytes:     1 << 20,
-		HashBackfill:        true,
-		HashBackfillPause:   5 * time.Second,
-		HashBackfillMaxSize: 0,
-		VersionKeep:         10,
-		VersionRetention:    30 * 24 * time.Hour,
-		AuditRetention:      90 * 24 * time.Hour,
-		AuditArchive:        true,
-		SMTPPort:            587,
+		Addr:                 ":8080",
+		Data:                 "./data",
+		DBDriver:             "sqlite",
+		LogLevel:             "info",
+		SecureCookies:        CookieSecureAuto,
+		ThumbWorkers:         min(runtime.GOMAXPROCS(0), 4),
+		ThumbMaxPixels:       100 << 20, // 100 megapixels
+		TrashRetention:       30 * 24 * time.Hour,
+		PublicUploadMaxBytes: 256 << 20,
+		ScanOnStart:          true,
+		Watch:                WatchAuto,
+		RescanInterval:       time.Hour,
+		APIDocs:              "auth",
+		MCP:                  false,
+		MCPWorkers:           min(runtime.GOMAXPROCS(0), 2),
+		MCPMaxAnalyzeBytes:   64 << 20,
+		MCPMaxTextBytes:      1 << 20,
+		HashBackfill:         true,
+		HashBackfillPause:    5 * time.Second,
+		HashBackfillMaxSize:  0,
+		VersionKeep:          10,
+		VersionRetention:     30 * 24 * time.Hour,
+		AuditRetention:       90 * 24 * time.Hour,
+		AuditArchive:         true,
+		SMTPPort:             587,
 	}
 }
 
@@ -310,6 +316,7 @@ func LoadWith(args []string, register func(*flag.FlagSet)) (Config, error) {
 	envInt("DORMER_THUMB_MAX_PIXELS", &c.ThumbMaxPixels)
 	envInt("DORMER_SMTP_PORT", &c.SMTPPort)
 	envInt64("DORMER_MAX_UPLOAD_BYTES", &c.MaxUploadBytes)
+	envInt64("DORMER_PUBLIC_UPLOAD_MAX_BYTES", &c.PublicUploadMaxBytes)
 	envDur("DORMER_TRASH_RETENTION", &c.TrashRetention)
 	envDur("DORMER_RESCAN_INTERVAL", &c.RescanInterval)
 	envDur("DORMER_AUDIT_RETENTION", &c.AuditRetention)
@@ -356,6 +363,7 @@ func LoadWith(args []string, register func(*flag.FlagSet)) (Config, error) {
 	fs.IntVar(&c.VersionKeep, "version-keep", c.VersionKeep, "versions kept per file, 0 for unlimited")
 	fs.DurationVar(&c.VersionRetention, "version-retention", c.VersionRetention, "discard versions older than this, 0 to keep by count only")
 	fs.Int64Var(&c.MaxUploadBytes, "max-upload-bytes", c.MaxUploadBytes, "per-file upload cap, 0 for unlimited")
+	fs.Int64Var(&c.PublicUploadMaxBytes, "public-upload-max-bytes", c.PublicUploadMaxBytes, "per-file anonymous drop-link cap, 0 for no extra limit")
 	fs.BoolVar(&c.MCP, "mcp", c.MCP, "expose the OAuth-protected remote MCP endpoint")
 	fs.IntVar(&c.MCPWorkers, "mcp-workers", c.MCPWorkers, "concurrent MCP metadata and text extraction workers")
 	fs.Int64Var(&c.MCPMaxAnalyzeBytes, "mcp-max-analyze-bytes", c.MCPMaxAnalyzeBytes, "largest file analyzed for MCP search, 0 for unlimited")
@@ -414,6 +422,13 @@ func (c Config) Editable(name string) bool {
 
 func (c *Config) validate() error {
 	c.BaseURL = strings.TrimSuffix(strings.TrimSpace(c.BaseURL), "/")
+	if c.BaseURL != "" {
+		base, err := url.Parse(c.BaseURL)
+		if err != nil || (!strings.EqualFold(base.Scheme, "http") && !strings.EqualFold(base.Scheme, "https")) || base.Host == "" ||
+			base.User != nil || (base.Path != "" && base.Path != "/") || base.RawQuery != "" || base.Fragment != "" {
+			return fmt.Errorf("base-url must be an http or https origin without credentials, path, query, or fragment")
+		}
+	}
 	if c.Data == "" {
 		return fmt.Errorf("data directory must not be empty")
 	}
@@ -524,6 +539,9 @@ func (c *Config) validate() error {
 	}
 	if c.MaxUploadBytes < 0 {
 		return fmt.Errorf("max-upload-bytes must not be negative")
+	}
+	if c.PublicUploadMaxBytes < 0 {
+		return fmt.Errorf("public-upload-max-bytes must not be negative")
 	}
 	if (c.AdminEmail == "") != (c.AdminPassword == "") {
 		return fmt.Errorf("admin email and password must be set together")

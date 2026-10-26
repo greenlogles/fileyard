@@ -3,7 +3,9 @@ package db
 import (
 	"context"
 	"database/sql"
+	"os"
 	"path/filepath"
+	"runtime"
 	"testing"
 )
 
@@ -33,6 +35,51 @@ func TestMigrateCreatesSchema(t *testing.T) {
 		if err != nil {
 			t.Errorf("table %q missing after migrate: %v", table, err)
 		}
+	}
+}
+
+func TestSQLiteDatabaseIsPrivate(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Windows does not expose Unix permission bits")
+	}
+	path := filepath.Join(t.TempDir(), "private.db")
+	d, err := Open(context.Background(), "sqlite", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer d.Close()
+	info, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := info.Mode().Perm(); got != 0o600 {
+		t.Fatalf("database mode = %04o, want 0600", got)
+	}
+}
+
+func TestSQLiteFilePath(t *testing.T) {
+	tests := []struct {
+		dsn  string
+		path string
+		disk bool
+	}{
+		{dsn: ":memory:"},
+		{dsn: "file::memory:?cache=shared"},
+		{dsn: "file:temporary?mode=memory"},
+		{dsn: "/srv/dormer.db", path: "/srv/dormer.db", disk: true},
+		{dsn: "file:/srv/dormer%20data.db?cache=shared", path: "/srv/dormer data.db", disk: true},
+		{dsn: "file:relative%20data.db", path: "relative data.db", disk: true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.dsn, func(t *testing.T) {
+			path, disk, err := sqliteFilePath(tt.dsn)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if path != tt.path || disk != tt.disk {
+				t.Fatalf("sqliteFilePath = (%q, %v), want (%q, %v)", path, disk, tt.path, tt.disk)
+			}
+		})
 	}
 }
 

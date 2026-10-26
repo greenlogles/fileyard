@@ -243,6 +243,39 @@ func TestLoginThrottling(t *testing.T) {
 	}
 }
 
+func TestLoginAttemptBudgetIsAtomic(t *testing.T) {
+	ctx := context.Background()
+	s := newTestService(t)
+	var (
+		wg       sync.WaitGroup
+		mu       sync.Mutex
+		admitted int
+		limited  int
+	)
+	for range maxFailures * 3 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			err := s.reserveLoginAttempt(ctx, "parallel-login")
+			mu.Lock()
+			defer mu.Unlock()
+			switch {
+			case err == nil:
+				admitted++
+			case errors.Is(err, ErrRateLimited):
+				limited++
+			default:
+				t.Errorf("reserveLoginAttempt: %v", err)
+			}
+		}()
+	}
+	wg.Wait()
+	if admitted != maxFailures || limited != maxFailures*2 {
+		t.Fatalf("parallel budget admitted %d and limited %d, want %d and %d",
+			admitted, limited, maxFailures, maxFailures*2)
+	}
+}
+
 func TestLastAdminIsProtected(t *testing.T) {
 	ctx := context.Background()
 	s := newTestService(t)

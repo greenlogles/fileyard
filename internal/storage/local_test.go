@@ -132,39 +132,49 @@ func TestSymlinkEscapeIsRefused(t *testing.T) {
 	}
 
 	for _, p := range []string{"link.txt", "linkdir", "linkdir/secret.txt"} {
-		if _, err := l.Open(ctx, p, 0, -1); !errors.Is(err, ErrEscape) {
-			t.Errorf("Open(%q) = %v, want ErrEscape", p, err)
+		if _, err := l.Open(ctx, p, 0, -1); !errors.Is(err, ErrSymlink) {
+			t.Errorf("Open(%q) = %v, want ErrSymlink", p, err)
 		}
 	}
-	if _, err := l.Stat(ctx, "link.txt"); !errors.Is(err, ErrEscape) {
-		t.Errorf("Stat through symlink = %v, want ErrEscape", err)
+	if _, err := l.Stat(ctx, "link.txt"); !errors.Is(err, ErrSymlink) {
+		t.Errorf("Stat through symlink = %v, want ErrSymlink", err)
 	}
 	// Writing through a symlinked directory would also land outside the root.
-	if _, err := l.Create(ctx, "linkdir/planted.txt"); !errors.Is(err, ErrEscape) {
-		t.Errorf("Create through symlinked dir = %v, want ErrEscape", err)
+	if _, err := l.Create(ctx, "linkdir/planted.txt"); !errors.Is(err, ErrSymlink) {
+		t.Errorf("Create through symlinked dir = %v, want ErrSymlink", err)
 	}
 	// The nearest parent does not exist in this case. The old implementation
 	// stopped checking there, then MkdirAll followed linkdir outside the space.
-	if _, err := l.Create(ctx, "linkdir/new/parent/planted.txt"); !errors.Is(err, ErrEscape) {
-		t.Errorf("Create through symlink with missing parents = %v, want ErrEscape", err)
+	if _, err := l.Create(ctx, "linkdir/new/parent/planted.txt"); !errors.Is(err, ErrSymlink) {
+		t.Errorf("Create through symlink with missing parents = %v, want ErrSymlink", err)
 	}
 	if _, err := os.Stat(filepath.Join(outside, "new")); !os.IsNotExist(err) {
 		t.Errorf("an escaped directory was created outside the space: %v", err)
 	}
 }
 
-// A symlink pointing at a legitimate target inside the space is not an escape.
-func TestSymlinkInsideRootIsAllowed(t *testing.T) {
+// Even an in-root symlink is outside the virtual filesystem. Otherwise an
+// alias below a public/folder-granted path can jump into a private sibling or
+// expose the .yf sidecar while remaining inside os.Root's boundary.
+func TestSymlinkInsideRootIsRefusedAndHidden(t *testing.T) {
 	l, root := newTestLocal(t)
 	writeFile(t, l, "real/target.txt", "inside")
+	if err := l.Mkdir(context.Background(), "shared"); err != nil {
+		t.Fatal(err)
+	}
 
-	// Rooted filesystem APIs reject absolute symlinks even when they happen to
-	// point back inside the tree. Use the portable, unambiguous relative form.
-	if err := os.Symlink(filepath.Join("real", "target.txt"), filepath.Join(root, "alias.txt")); err != nil {
+	if err := os.Symlink(filepath.Join("..", "real"), filepath.Join(root, "shared", "alias")); err != nil {
 		t.Skipf("symlinks unsupported here: %v", err)
 	}
-	if got := readAll(t, l, "alias.txt"); got != "inside" {
-		t.Errorf("through in-root symlink = %q, want %q", got, "inside")
+	if _, err := l.Open(context.Background(), "shared/alias/target.txt", 0, -1); !errors.Is(err, ErrSymlink) {
+		t.Errorf("Open through in-root symlink = %v, want ErrSymlink", err)
+	}
+	entries, err := l.List(context.Background(), "shared")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(entries) != 0 {
+		t.Fatalf("listing exposed an in-root symlink: %+v", entries)
 	}
 }
 

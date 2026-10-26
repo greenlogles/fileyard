@@ -10,7 +10,6 @@ import (
 	"log/slog"
 	"path"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/greenlogles/dormer/internal/index"
@@ -36,7 +35,7 @@ type Service struct {
 
 	// pathLocks serializes writes to one path so two concurrent uploads to the
 	// same destination cannot interleave their rename and index updates.
-	pathLocks sync.Map
+	pathLocks keyedLocker
 
 	// versions is optional; nil means the feature is off entirely.
 	versions *version.Service
@@ -135,10 +134,7 @@ func (s *Service) checkQuota(ctx context.Context, spaceID string, delta int64) e
 // lock serializes operations on one (space, path) pair.
 func (s *Service) lock(spaceID, p string) func() {
 	key := spaceID + "\x00" + p
-	v, _ := s.pathLocks.LoadOrStore(key, &sync.Mutex{})
-	mu := v.(*sync.Mutex)
-	mu.Lock()
-	return mu.Unlock
+	return s.pathLocks.lock(key)
 }
 
 // lockPair takes path locks in lexical order. Two concurrent moves in opposite
@@ -716,7 +712,8 @@ func makeETag(fi storage.FileInfo) string {
 
 func mapStorageErr(err error) error {
 	switch {
-	case errors.Is(err, storage.ErrNotFound):
+	case errors.Is(err, storage.ErrNotFound), errors.Is(err, storage.ErrEscape),
+		errors.Is(err, storage.ErrSymlink):
 		return fmt.Errorf("%w: %v", ErrNotFound, err)
 	case errors.Is(err, storage.ErrExists):
 		return fmt.Errorf("%w: %v", ErrExists, err)

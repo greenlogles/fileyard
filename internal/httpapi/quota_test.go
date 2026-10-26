@@ -22,12 +22,15 @@ import (
 )
 
 type quotaFixture struct {
-	h          http.Handler
-	authSvc    *auth.Service
-	adminToken string
-	userToken  string
-	userID     string
-	spaceID    string
+	h            http.Handler
+	authSvc      *auth.Service
+	adminSession string
+	adminCSRF    string
+	userSession  string
+	userCSRF     string
+	userToken    string
+	userID       string
+	spaceID      string
 }
 
 func newQuotaFixture(t *testing.T) *quotaFixture {
@@ -55,7 +58,11 @@ func newQuotaFixture(t *testing.T) *quotaFixture {
 	q := quota.New(d, as)
 	fileSvc := files.NewService(spaces, idx, 0).WithQuota(q)
 
-	adminTok, err := as.CreateAppToken(ctx, admin.ID, "admin-device", 0)
+	adminSession, adminSess, err := as.CreateSession(ctx, admin.ID, "test", "127.0.0.1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	userSession, userSess, err := as.CreateSession(ctx, u.ID, "test", "127.0.0.1")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -76,8 +83,11 @@ func newQuotaFixture(t *testing.T) *quotaFixture {
 		UI:        http.NotFoundHandler(),
 	})
 	return &quotaFixture{
-		h: srv.Handler(), authSvc: as, adminToken: adminTok.Token, userToken: userTok.Token,
-		userID: u.ID, spaceID: sp.ID,
+		h: srv.Handler(), authSvc: as,
+		adminSession: adminSession, adminCSRF: adminSess.CSRFToken,
+		userSession: userSession, userCSRF: userSess.CSRFToken,
+		userToken: userTok.Token,
+		userID:    u.ID, spaceID: sp.ID,
 	}
 }
 
@@ -92,16 +102,28 @@ func (f *quotaFixture) do(t *testing.T, method, path, token string, body io.Read
 	return w
 }
 
+func (f *quotaFixture) doSession(t *testing.T, method, path, session, csrf string, body io.Reader) *httptest.ResponseRecorder {
+	t.Helper()
+	r := httptest.NewRequest(method, path, body)
+	r.AddCookie(&http.Cookie{Name: sessionCookie, Value: session})
+	if csrf != "" {
+		r.Header.Set(csrfHeader, csrf)
+	}
+	w := httptest.NewRecorder()
+	f.h.ServeHTTP(w, r)
+	return w
+}
+
 func TestAdminCanSetAUsersQuota(t *testing.T) {
 	f := newQuotaFixture(t)
 
-	w := f.do(t, http.MethodPut, "/api/admin/users/"+f.userID+"/quota", f.adminToken,
+	w := f.doSession(t, http.MethodPut, "/api/admin/users/"+f.userID+"/quota", f.adminSession, f.adminCSRF,
 		strings.NewReader(`{"quotaBytes": 100}`))
 	if w.Code != http.StatusOK {
 		t.Fatalf("admin set quota = %d, body %s", w.Code, w.Body.String())
 	}
 
-	w = f.do(t, http.MethodGet, "/api/admin/users", f.adminToken, nil)
+	w = f.doSession(t, http.MethodGet, "/api/admin/users", f.adminSession, "", nil)
 	if w.Code != http.StatusOK {
 		t.Fatalf("admin list users = %d, body %s", w.Code, w.Body.String())
 	}
@@ -132,7 +154,7 @@ func TestAdminCanSetAUsersQuota(t *testing.T) {
 func TestNonAdminCannotSetQuota(t *testing.T) {
 	f := newQuotaFixture(t)
 
-	w := f.do(t, http.MethodPut, "/api/admin/users/"+f.userID+"/quota", f.userToken,
+	w := f.doSession(t, http.MethodPut, "/api/admin/users/"+f.userID+"/quota", f.userSession, f.userCSRF,
 		strings.NewReader(`{"quotaBytes": 100}`))
 	if w.Code != http.StatusNotFound {
 		t.Fatalf("non-admin set quota = %d, want 404", w.Code)
@@ -184,7 +206,7 @@ func TestMeQuotaReportsOwnUsage(t *testing.T) {
 func TestMeQuotaReflectsAQuotaSetAfterTheTokenExisted(t *testing.T) {
 	f := newQuotaFixture(t)
 
-	w := f.do(t, http.MethodPut, "/api/admin/users/"+f.userID+"/quota", f.adminToken,
+	w := f.doSession(t, http.MethodPut, "/api/admin/users/"+f.userID+"/quota", f.adminSession, f.adminCSRF,
 		strings.NewReader(`{"quotaBytes": 12345}`))
 	if w.Code != http.StatusOK {
 		t.Fatalf("set quota = %d, body %s", w.Code, w.Body.String())
@@ -240,7 +262,7 @@ func TestMeQuotaViaCookieSessionReflectsQuota(t *testing.T) {
 func TestWriteRefusedOverQuotaViaAPI(t *testing.T) {
 	f := newQuotaFixture(t)
 
-	if w := f.do(t, http.MethodPut, "/api/admin/users/"+f.userID+"/quota", f.adminToken,
+	if w := f.doSession(t, http.MethodPut, "/api/admin/users/"+f.userID+"/quota", f.adminSession, f.adminCSRF,
 		strings.NewReader(`{"quotaBytes": 5}`)); w.Code != http.StatusOK {
 		t.Fatalf("set quota = %d", w.Code)
 	}

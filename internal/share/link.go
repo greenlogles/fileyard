@@ -119,7 +119,7 @@ func (s *Service) Create(ctx context.Context, spaceID, filePath, createdBy strin
 		// the only thing standing between an attacker and the data, so the
 		// argon2 cost here is the same as for accounts but the entropy
 		// requirement is deliberately not enforced.
-		passwordHash, err = auth.HashPassword(opts.Password, auth.DefaultParams())
+		passwordHash, err = auth.HashPasswordContext(ctx, opts.Password, auth.DefaultParams())
 		if err != nil {
 			return nil, err
 		}
@@ -171,6 +171,59 @@ func (s *Service) Resolve(ctx context.Context, token, password string) (*Link, e
 // ResolveFrom is Resolve with the caller's address, so password guesses against
 // a protected link can be throttled per link and per client.
 func (s *Service) ResolveFrom(ctx context.Context, token, password, clientIP string) (*Link, error) {
+	l, passwordHash, err := s.resolveToken(ctx, token)
+	if err != nil {
+		return nil, err
+	}
+
+	if passwordHash != "" {
+		if password == "" {
+			return nil, ErrNeedPassword
+		}
+
+		// Throttle before spending argon2 on the guess: otherwise the check
+		// itself is a cheap way to load the server.
+		throttleKey := "share:" + l.ID
+		if clientIP != "" {
+			throttleKey += ":" + clientIP
+		}
+		if err := s.reservePasswordAttempt(ctx, throttleKey); err != nil {
+			return nil, err
+		}
+
+		ok, err := auth.VerifyPasswordContext(ctx, password, passwordHash)
+		if err != nil {
+			return nil, fmt.Errorf("verify share password: %w", err)
+		}
+		if !ok {
+			return nil, ErrBadPassword
+		}
+		s.clearFailures(ctx, throttleKey)
+	}
+
+	l.Token = "" // never echo the token back
+	return l, nil
+}
+
+// ResolveGranted validates a token after the HTTP layer has independently
+// authenticated a short-lived password grant. The expected link ID binds that
+// grant to one link, so a cookie issued for one protected URL cannot unlock a
+// different one.
+func (s *Service) ResolveGranted(ctx context.Context, token, expectedLinkID string) (*Link, error) {
+	l, _, err := s.resolveToken(ctx, token)
+	if err != nil {
+		return nil, err
+	}
+	if l.ID != expectedLinkID {
+		return nil, ErrNeedPassword
+	}
+	l.Token = ""
+	return l, nil
+}
+
+// resolveToken loads a link and enforces every token-level policy. Password
+// authentication is deliberately left to ResolveFrom or ResolveGranted.
+func (s *Service) resolveToken(ctx context.Context, token string) (*Link, string, error) {
 	var (
 		l            Link
 		mode         string
@@ -188,10 +241,10 @@ func (s *Service) ResolveFrom(ctx context.Context, token, password, clientIP str
 			&maxDownloads, &l.DownloadCount, &l.CreatedBy, &createdAt, &revokedAt)
 
 	if errors.Is(err, sql.ErrNoRows) {
-		return nil, ErrNotFound
+		return nil, "", ErrNotFound
 	}
 	if err != nil {
-		return nil, fmt.Errorf("resolve share link: %w", err)
+		return nil, "", fmt.Errorf("resolve share link: %w", err)
 	}
 
 	l.Mode = Mode(mode)
@@ -208,48 +261,16 @@ func (s *Service) ResolveFrom(ctx context.Context, token, password, clientIP str
 	if revokedAt.Valid {
 		t := db.ToTime(revokedAt.Int64)
 		l.RevokedAt = &t
-		return nil, ErrRevoked
+		return nil, "", ErrRevoked
 	}
 
 	if l.ExpiresAt != nil && l.ExpiresAt.Before(time.Now()) {
-		return nil, ErrExpired
+		return nil, "", ErrExpired
 	}
 	if l.MaxDownloads != nil && l.DownloadCount >= *l.MaxDownloads {
-		return nil, ErrExhausted
+		return nil, "", ErrExhausted
 	}
-
-	if passwordHash != "" {
-		if password == "" {
-			return nil, ErrNeedPassword
-		}
-
-		// Throttle before spending argon2 on the guess: otherwise the check
-		// itself is a cheap way to load the server.
-		throttleKey := "share:" + l.ID
-		if clientIP != "" {
-			throttleKey += ":" + clientIP
-		}
-		locked, err := s.isLocked(ctx, throttleKey)
-		if err != nil {
-			return nil, err
-		}
-		if locked {
-			return nil, ErrRateLimited
-		}
-
-		ok, err := auth.VerifyPassword(password, passwordHash)
-		if err != nil {
-			return nil, fmt.Errorf("verify share password: %w", err)
-		}
-		if !ok {
-			s.recordFailure(ctx, throttleKey)
-			return nil, ErrBadPassword
-		}
-		s.clearFailures(ctx, throttleKey)
-	}
-
-	l.Token = "" // never echo the token back
-	return &l, nil
+	return &l, passwordHash, nil
 }
 
 // RecordDownload increments the counter, enforcing the limit atomically.
@@ -395,38 +416,37 @@ func scanLinks(rows *sql.Rows) ([]Link, error) {
 // problem, and a second table would mean a second purge job and a second set of
 // bugs.
 
-func (s *Service) isLocked(ctx context.Context, key string) (bool, error) {
-	var lockedUntil sql.NullInt64
-	err := s.db.QueryRowContext(ctx,
-		`SELECT locked_until FROM login_attempts WHERE key = ?`, key).Scan(&lockedUntil)
-	if errors.Is(err, sql.ErrNoRows) {
-		return false, nil
-	}
-	if err != nil {
-		return false, fmt.Errorf("check share lockout: %w", err)
-	}
-	return lockedUntil.Valid && lockedUntil.Int64 > db.Now(), nil
-}
-
-func (s *Service) recordFailure(ctx context.Context, key string) {
+func (s *Service) reservePasswordAttempt(ctx context.Context, key string) error {
 	now := db.Now()
+	if _, err := s.db.ExecContext(ctx, `
+		DELETE FROM login_attempts
+		WHERE key = ? AND (last_failed < ? OR (locked_until IS NOT NULL AND locked_until <= ?))`,
+		key, now-time.Hour.Milliseconds(), now); err != nil {
+		return fmt.Errorf("reset share password attempt budget: %w", err)
+	}
 	// Columns are table-qualified: Postgres rejects a bare reference here as
-	// ambiguous, and the failure would silently disable throttling.
-	_, err := s.db.ExecContext(ctx, `
-		INSERT INTO login_attempts (key, failures, first_failed, last_failed)
-		VALUES (?, 1, ?, ?)
+	// ambiguous.
+	res, err := s.db.ExecContext(ctx, `
+		INSERT INTO login_attempts (key, failures, first_failed, last_failed, locked_until)
+		VALUES (?, 1, ?, ?, NULL)
 		ON CONFLICT (key) DO UPDATE SET
 			failures = login_attempts.failures + 1,
 			last_failed = excluded.last_failed,
 			locked_until = CASE
 				WHEN login_attempts.failures + 1 >= ? THEN ?
 				ELSE login_attempts.locked_until
-			END`,
-		key, now, now, maxSharePasswordAttempts, now+sharePasswordLockout.Milliseconds())
+			END
+		WHERE login_attempts.failures < ?
+		  AND (login_attempts.locked_until IS NULL OR login_attempts.locked_until <= ?)`,
+		key, now, now, maxSharePasswordAttempts, now+sharePasswordLockout.Milliseconds(),
+		maxSharePasswordAttempts, now)
 	if err != nil {
-		s.log.Warn("could not record share password failure; throttling may be inactive",
-			"error", err)
+		return fmt.Errorf("reserve share password attempt: %w", err)
 	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return ErrRateLimited
+	}
+	return nil
 }
 
 func (s *Service) clearFailures(ctx context.Context, key string) {

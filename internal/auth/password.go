@@ -2,6 +2,7 @@
 package auth
 
 import (
+	"context"
 	"crypto/rand"
 	"crypto/subtle"
 	"encoding/base64"
@@ -12,6 +13,20 @@ import (
 
 	"golang.org/x/crypto/argon2"
 )
+
+// Argon2 deliberately consumes memory. Bound concurrent work so a burst of
+// otherwise valid login or public-share password checks cannot multiply that
+// cost until a small homelab server is killed by the OOM manager.
+var passwordWorkers = make(chan struct{}, max(1, min(runtime.GOMAXPROCS(0), 2)))
+
+func acquirePasswordWorker(ctx context.Context) (func(), error) {
+	select {
+	case passwordWorkers <- struct{}{}:
+		return func() { <-passwordWorkers }, nil
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
+}
 
 var (
 	ErrInvalidHash    = errors.New("password hash is malformed")
@@ -51,9 +66,20 @@ func DefaultParams() Params {
 // The parameters travel with the hash so they can be raised later without
 // invalidating existing passwords.
 func HashPassword(password string, p Params) (string, error) {
+	return HashPasswordContext(context.Background(), password, p)
+}
+
+// HashPasswordContext is HashPassword with cancellable admission to the
+// bounded Argon2 worker pool.
+func HashPasswordContext(ctx context.Context, password string, p Params) (string, error) {
 	if password == "" {
 		return "", errors.New("password must not be empty")
 	}
+	release, err := acquirePasswordWorker(ctx)
+	if err != nil {
+		return "", err
+	}
+	defer release()
 	salt := make([]byte, p.SaltLength)
 	if _, err := rand.Read(salt); err != nil {
 		return "", fmt.Errorf("generate salt: %w", err)
@@ -71,10 +97,21 @@ func HashPassword(password string, p Params) (string, error) {
 // constant-time: a byte-wise early exit leaks the hash prefix to an attacker who
 // can time responses.
 func VerifyPassword(password, encoded string) (bool, error) {
+	return VerifyPasswordContext(context.Background(), password, encoded)
+}
+
+// VerifyPasswordContext is VerifyPassword with cancellable admission to the
+// bounded Argon2 worker pool.
+func VerifyPasswordContext(ctx context.Context, password, encoded string) (bool, error) {
 	p, salt, want, err := decodeHash(encoded)
 	if err != nil {
 		return false, err
 	}
+	release, err := acquirePasswordWorker(ctx)
+	if err != nil {
+		return false, err
+	}
+	defer release()
 	got := argon2.IDKey([]byte(password), salt, p.Iterations, p.Memory, p.Parallelism, uint32(len(want)))
 	return subtle.ConstantTimeCompare(got, want) == 1, nil
 }
