@@ -408,6 +408,10 @@ jobs:
       - name: Build and test
         working-directory: clients/android
         run: |
+          # A killed daemon leaves no trace in Gradle's own output, so record
+          # what the runner had to work with.
+          free -m || true
+          cat /sys/fs/cgroup/memory.max 2>/dev/null || true
           ./gradlew --no-daemon \
             -PversionName=${{ steps.version.outputs.version }} \
             assembleDebug testDebugUnitTest
