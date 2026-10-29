@@ -15,6 +15,12 @@ import (
 //go:embed all:dist
 var dist embed.FS
 
+// robotsTxt turns away every crawler. It is served from here rather than from
+// web/public so it exists even when the UI was not built into the binary, and
+// because without it /robots.txt falls through to index.html and answers 200
+// with HTML, which crawlers read as "no rules".
+const robotsTxt = "User-agent: *\nDisallow: /\n"
+
 // Handler serves the SPA: real files are served directly, and every other path
 // falls through to index.html so client-side routes survive a page reload.
 func Handler() http.Handler {
@@ -27,6 +33,13 @@ func Handler() http.Handler {
 	fileServer := http.FileServer(http.FS(sub))
 
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/robots.txt" {
+			w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+			w.Header().Set("Cache-Control", "no-cache")
+			_, _ = w.Write([]byte(robotsTxt))
+			return
+		}
+
 		p := strings.TrimPrefix(r.URL.Path, "/")
 		if p == "" {
 			p = "index.html"
