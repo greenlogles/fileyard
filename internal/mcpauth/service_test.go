@@ -247,3 +247,30 @@ func TestCIMDTokenAuthenticationNegotiation(t *testing.T) {
 		})
 	}
 }
+
+func TestAllowsRedirect(t *testing.T) {
+	tests := []struct {
+		name       string
+		registered []string
+		request    string
+		want       bool
+	}{
+		{"exact match", []string{"https://app.example/cb"}, "https://app.example/cb", true},
+		{"loopback ephemeral port", []string{"http://localhost/callback"}, "http://localhost:58250/callback", true},
+		{"loopback ip ephemeral port", []string{"http://127.0.0.1/callback"}, "http://127.0.0.1:9/callback", true},
+		{"different host family", []string{"http://localhost/callback"}, "http://127.0.0.1:58250/callback", false},
+		{"different path", []string{"http://localhost/callback"}, "http://localhost:58250/other", false},
+		{"different query", []string{"http://localhost/callback"}, "http://localhost:58250/callback?x=1", false},
+		{"registered fixed port stays exact", []string{"http://localhost:5000/cb"}, "http://localhost:6000/cb", false},
+		{"https is never port-relaxed", []string{"https://localhost/cb"}, "https://localhost:8443/cb", false},
+		{"non-loopback is never port-relaxed", []string{"http://example.com/cb"}, "http://example.com:8080/cb", false},
+		{"userinfo cannot smuggle a host", []string{"http://localhost/cb"}, "http://localhost:80@evil.example/cb", false},
+		{"scheme must match", []string{"http://localhost/cb"}, "https://localhost:8443/cb", false},
+	}
+	for _, tt := range tests {
+		c := &Client{RedirectURIs: tt.registered}
+		if got := c.AllowsRedirect(tt.request); got != tt.want {
+			t.Errorf("%s: AllowsRedirect(%q) = %v, want %v", tt.name, tt.request, got, tt.want)
+		}
+	}
+}

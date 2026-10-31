@@ -13,6 +13,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/url"
 	"sort"
 	"strings"
 	"sync"
@@ -241,11 +242,35 @@ func (s *Service) ResolveClient(ctx context.Context, id string) (*Client, error)
 
 func (c *Client) AllowsRedirect(uri string) bool {
 	for _, allowed := range c.RedirectURIs {
-		if subtle.ConstantTimeCompare([]byte(uri), []byte(allowed)) == 1 {
+		if subtle.ConstantTimeCompare([]byte(uri), []byte(allowed)) == 1 || loopbackPortMatch(allowed, uri) {
 			return true
 		}
 	}
 	return false
+}
+
+// loopbackPortMatch implements RFC 8252 section 7.3: a native app listens on an
+// ephemeral port, so a registered loopback redirect with no port matches the
+// same URI with any port. Claude Code publishes http://localhost/callback and
+// then asks for http://localhost:58250/callback.
+//
+// Only a registered URI without a port is relaxed, and only on a loopback host,
+// so a client that registered a fixed port keeps exact matching. Host, path and
+// query still have to be identical.
+func loopbackPortMatch(registered, requested string) bool {
+	reg, err := url.Parse(registered)
+	if err != nil || !validRedirectURI(registered) || !validRedirectURI(requested) {
+		return false
+	}
+	req, err := url.Parse(requested)
+	if err != nil {
+		return false
+	}
+	if !strings.EqualFold(reg.Scheme, "http") || !strings.EqualFold(req.Scheme, "http") || reg.Port() != "" {
+		return false
+	}
+	return strings.EqualFold(reg.Hostname(), req.Hostname()) &&
+		reg.EscapedPath() == req.EscapedPath() && reg.RawQuery == req.RawQuery
 }
 
 type AuthorizationRequest struct {
