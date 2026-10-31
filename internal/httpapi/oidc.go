@@ -131,7 +131,7 @@ func (s *Server) handleOIDCCallback(w http.ResponseWriter, r *http.Request) {
 
 	if created {
 		// Every account needs somewhere to put files, as with an invite.
-		if _, err := s.spaces.Create(r.Context(), displayNameFor(user), user.ID, true); err != nil {
+		if err := s.createPersonalSpace(r.Context(), user); err != nil {
 			s.writeServiceErr(w, r, err)
 			return
 		}

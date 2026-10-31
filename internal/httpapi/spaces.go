@@ -25,6 +25,9 @@ func (s *Server) handleListSpaces(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleCreateSpace(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		Name string `json:"name"`
+		// Slug is the optional directory name under spaces/. Absent, it is
+		// derived from the name as before.
+		Slug string `json:"slug,omitempty"`
 		// Storage is optional; omitting it makes an ordinary local space, which
 		// is what nearly every space should be.
 		Storage *space.StorageConfig `json:"storage,omitempty"`
@@ -46,11 +49,12 @@ func (s *Server) handleCreateSpace(w http.ResponseWriter, r *http.Request) {
 	var (
 		sp  *space.Space
 		err error
+		opt = space.CreateOptions{Slug: req.Slug, Exact: true}
 	)
 	if req.Storage != nil && req.Storage.Kind == space.BackendS3 {
-		sp, err = s.spaces.CreateWithStorage(r.Context(), req.Name, u.ID, false, *req.Storage)
+		sp, err = s.spaces.CreateWithStorage(r.Context(), req.Name, u.ID, false, opt, *req.Storage)
 	} else {
-		sp, err = s.spaces.Create(r.Context(), req.Name, u.ID, false)
+		sp, err = s.spaces.CreateWith(r.Context(), req.Name, u.ID, false, opt)
 	}
 	if err != nil {
 		s.writeServiceErr(w, r, err)

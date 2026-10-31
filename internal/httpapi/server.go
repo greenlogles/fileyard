@@ -737,8 +737,10 @@ func (s *Server) writeServiceErr(w http.ResponseWriter, r *http.Request, err err
 		errors.Is(err, vfs.ErrNameTooLong), errors.Is(err, vfs.ErrPathTooLong):
 		writeErr(w, http.StatusBadRequest, err.Error())
 	case errors.Is(err, auth.ErrWeakPassword), errors.Is(err, auth.ErrInvalidEmail),
-		errors.Is(err, space.ErrInvalidName):
+		errors.Is(err, space.ErrInvalidName), errors.Is(err, space.ErrInvalidSlug):
 		writeErr(w, http.StatusBadRequest, err.Error())
+	case errors.Is(err, space.ErrSlugTaken):
+		writeErr(w, http.StatusConflict, err.Error())
 	case errors.Is(err, auth.ErrEmailTaken):
 		writeErr(w, http.StatusConflict, "that email is already registered")
 	case errors.Is(err, auth.ErrLastAdmin), errors.Is(err, space.ErrOwnerRemoval):

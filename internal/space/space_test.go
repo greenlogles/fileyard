@@ -3,7 +3,9 @@ package space
 import (
 	"context"
 	"errors"
+	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/greenlogles/dormer/internal/auth"
@@ -291,6 +293,61 @@ func TestSlugsAreUniqueAndReadable(t *testing.T) {
 	}
 	if len(b.Slug) <= len("family-photos") {
 		t.Errorf("collision slug %q should carry a disambiguating suffix", b.Slug)
+	}
+}
+
+func TestCreateWithExactSlug(t *testing.T) {
+	ctx := context.Background()
+	f := newFixture(t)
+
+	sp, err := f.svc.CreateWith(ctx, "Wife's Files", f.alice.ID, false, CreateOptions{Slug: "wife", Exact: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if sp.Slug != "wife" || sp.Name != "Wife's Files" {
+		t.Errorf("got slug %q name %q, want slug %q and the name untouched", sp.Slug, sp.Name, "wife")
+	}
+	if _, err := os.Stat(filepath.Join(f.svc.rootDir, "wife")); err != nil {
+		t.Errorf("directory for the chosen slug was not created: %v", err)
+	}
+
+	if _, err := f.svc.CreateWith(ctx, "Other", f.bob.ID, false, CreateOptions{Slug: "wife", Exact: true}); !errors.Is(err, ErrSlugTaken) {
+		t.Errorf("taken slug: err = %v, want ErrSlugTaken, never a silent suffix", err)
+	}
+}
+
+func TestCreateWithExactSlugRejectsInvalid(t *testing.T) {
+	ctx := context.Background()
+	f := newFixture(t)
+
+	for _, slug := range []string{"Wife", "a_b", "a b", "a--b", "-a", "a-", "a/b", "..", ".yf", "café", strings.Repeat("a", maxSlug+1)} {
+		if _, err := f.svc.CreateWith(ctx, "X", f.alice.ID, false, CreateOptions{Slug: slug, Exact: true}); !errors.Is(err, ErrInvalidSlug) {
+			t.Errorf("slug %q: err = %v, want ErrInvalidSlug", slug, err)
+		}
+	}
+}
+
+func TestCreateWithPreferredSlug(t *testing.T) {
+	ctx := context.Background()
+	f := newFixture(t)
+
+	tests := []struct {
+		name, pref string
+		wantPrefix string
+	}{
+		{"Alex's Files", "Alex", "alex"},
+		{"Alex's Files", "Alex", "alex-"}, // second Alex: suffixed, not refused
+		{"Имя's Files", "Имя", "s-files"}, // nothing usable in the preference: fall back to the name
+		{"Plain", "", "plain"},
+	}
+	for _, tt := range tests {
+		sp, err := f.svc.CreateWith(ctx, tt.name, f.alice.ID, true, CreateOptions{Slug: tt.pref})
+		if err != nil {
+			t.Fatalf("%q/%q: %v", tt.name, tt.pref, err)
+		}
+		if !strings.HasPrefix(sp.Slug, tt.wantPrefix) {
+			t.Errorf("%q/%q: slug = %q, want prefix %q", tt.name, tt.pref, sp.Slug, tt.wantPrefix)
+		}
 	}
 }
 

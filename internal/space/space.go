@@ -28,6 +28,7 @@ var (
 	ErrForbidden    = errors.New("insufficient permission")
 	ErrSlugTaken    = errors.New("a space with that name already exists")
 	ErrInvalidName  = errors.New("space name is not valid")
+	ErrInvalidSlug  = errors.New("folder name is not valid")
 	ErrNotMember    = errors.New("user is not a member of this space")
 	ErrOwnerRemoval = errors.New("the owner cannot be removed from their own space")
 )
@@ -119,12 +120,29 @@ func NewService(database *db.DB, spacesDir string) *Service {
 // rather than the opaque ID: the browsable-disk promise is worthless if /data is
 // full of UUIDs.
 func (s *Service) Create(ctx context.Context, name, ownerID string, isPersonal bool) (*Space, error) {
+	return s.CreateWith(ctx, name, ownerID, isPersonal, CreateOptions{})
+}
+
+// CreateOptions chooses the directory name instead of deriving it from the
+// space name. The zero value is the old behaviour.
+type CreateOptions struct {
+	// Slug is the wanted directory name. Empty derives it from the name.
+	Slug string
+	// Exact makes Slug binding: an invalid or taken one is refused. Without it
+	// Slug is only a preference, normalised and suffixed on collision, which is
+	// what an automatic caller such as signup needs -- two people called Alex
+	// must both get an account.
+	Exact bool
+}
+
+// CreateWith is Create with control over the directory name.
+func (s *Service) CreateWith(ctx context.Context, name, ownerID string, isPersonal bool, opt CreateOptions) (*Space, error) {
 	name = strings.TrimSpace(name)
 	if name == "" || len(name) > 128 {
 		return nil, fmt.Errorf("%w: must be 1-128 characters", ErrInvalidName)
 	}
 
-	slug, err := s.uniqueSlug(ctx, name)
+	slug, err := s.resolveSlug(ctx, name, opt)
 	if err != nil {
 		return nil, err
 	}
@@ -166,6 +184,40 @@ func (s *Service) Create(ctx context.Context, name, ownerID string, isPersonal b
 	return sp, nil
 }
 
+func (s *Service) resolveSlug(ctx context.Context, name string, opt CreateOptions) (string, error) {
+	want := strings.TrimSpace(opt.Slug)
+	switch {
+	case want == "":
+		return s.uniqueSlug(ctx, name)
+	case opt.Exact:
+		if err := ValidateSlug(want); err != nil {
+			return "", err
+		}
+		var exists int
+		if err := s.db.QueryRowContext(ctx, `SELECT count(*) FROM spaces WHERE slug = ?`, want).Scan(&exists); err != nil {
+			return "", fmt.Errorf("check slug: %w", err)
+		}
+		if exists > 0 {
+			return "", fmt.Errorf("%w: the folder %q is already used by another space", ErrSlugTaken, want)
+		}
+		return want, nil
+	}
+	if base := slugify(want); base != "" {
+		return s.uniqueSlug(ctx, base)
+	}
+	return s.uniqueSlug(ctx, name)
+}
+
+// ValidateSlug reports whether s is acceptable as a directory name exactly as
+// typed. It is the same alphabet slugify produces, so a chosen name and a
+// derived one are indistinguishable on disk.
+func ValidateSlug(s string) error {
+	if len(s) > maxSlug || !slugPattern.MatchString(s) {
+		return fmt.Errorf("%w: use lowercase letters, digits and single hyphens, up to %d characters", ErrInvalidSlug, maxSlug)
+	}
+	return nil
+}
+
 // uniqueSlug derives a directory name from the space name, appending a short
 // suffix on collision. Two users may both call a space "Photos".
 func (s *Service) uniqueSlug(ctx context.Context, name string) (string, error) {
@@ -188,14 +240,19 @@ func (s *Service) uniqueSlug(ctx context.Context, name string) (string, error) {
 	return "", ErrSlugTaken
 }
 
-var nonSlug = regexp.MustCompile(`[^a-z0-9]+`)
+const maxSlug = 48
+
+var (
+	nonSlug     = regexp.MustCompile(`[^a-z0-9]+`)
+	slugPattern = regexp.MustCompile(`^[a-z0-9]+(-[a-z0-9]+)*$`)
+)
 
 func slugify(s string) string {
 	s = strings.ToLower(s)
 	s = nonSlug.ReplaceAllString(s, "-")
 	s = strings.Trim(s, "-")
-	if len(s) > 48 {
-		s = strings.Trim(s[:48], "-")
+	if len(s) > maxSlug {
+		s = strings.Trim(s[:maxSlug], "-")
 	}
 	return s
 }

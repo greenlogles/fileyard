@@ -50,6 +50,7 @@ export function Workspace({ user, onSignOut }: { user: User; onSignOut: () => vo
   const [error, setError] = useState("");
   const [newSpaceOpen, setNewSpaceOpen] = useState(false);
   const [newSpaceName, setNewSpaceName] = useState("");
+  const [newSpaceSlug, setNewSpaceSlug] = useState("");
   const [newSpaceStorage, setNewSpaceStorage] = useState<StorageConfig | null>(null);
   const [sidebarOpen, setSidebarOpen] = useState(false);
   const [search, setSearch] = useState("");
@@ -121,9 +122,10 @@ export function Workspace({ user, onSignOut }: { user: User; onSignOut: () => vo
     const name = newSpaceName.trim();
     if (!name) return;
     try {
-      const sp = await api.createSpace(name, newSpaceStorage ?? undefined);
+      const sp = await api.createSpace(name, newSpaceStorage ?? undefined, newSpaceSlug.trim());
       setNewSpaceOpen(false);
       setNewSpaceName("");
+      setNewSpaceSlug("");
       setNewSpaceStorage(null);
       await loadSpaces();
       go({ kind: "files", spaceId: sp.id, path: "" });
@@ -351,6 +353,26 @@ export function Workspace({ user, onSignOut }: { user: User; onSignOut: () => vo
               The folder on disk is named after this, so keep it recognisable when browsing /data.
             </span>
           </div>
+
+          <details>
+            <summary style={{ cursor: "pointer", fontSize: 13 }}>Advanced</summary>
+            <div className="field" style={{ marginTop: 10 }}>
+              <label htmlFor="spaceslug">Folder name on disk</label>
+              <input
+                id="spaceslug"
+                className="input"
+                value={newSpaceSlug}
+                onChange={(e) => setNewSpaceSlug(e.target.value)}
+                placeholder="family-photos"
+                autoCapitalize="none"
+                spellCheck={false}
+              />
+              <span className="hint">
+                Optional. Lowercase letters, digits and hyphens. Left empty it is made from the name.
+                It cannot be changed later, and a folder already at this name is adopted with its files.
+              </span>
+            </div>
+          </details>
 
           {/* Only an admin sees this: it takes credentials the server will
               store and use, which is not an ordinary member's decision. The

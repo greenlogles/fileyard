@@ -1,6 +1,7 @@
 package httpapi
 
 import (
+	"context"
 	"crypto/sha256"
 	"crypto/subtle"
 	"errors"
@@ -14,6 +15,7 @@ import (
 	"github.com/greenlogles/dormer/internal/config"
 	"github.com/greenlogles/dormer/internal/dav"
 	"github.com/greenlogles/dormer/internal/notify"
+	"github.com/greenlogles/dormer/internal/space"
 	"github.com/greenlogles/dormer/internal/twofa"
 )
 
@@ -271,7 +273,7 @@ func (s *Server) handleSetup(w http.ResponseWriter, r *http.Request) {
 		s.writeServiceErr(w, r, err)
 		return
 	}
-	if _, err := s.spaces.Create(r.Context(), displayNameFor(user), user.ID, true); err != nil {
+	if err := s.createPersonalSpace(r.Context(), user); err != nil {
 		s.writeServiceErr(w, r, err)
 		return
 	}
@@ -325,7 +327,7 @@ func (s *Server) handleAcceptInvite(w http.ResponseWriter, r *http.Request) {
 
 	// Every user gets a personal space, so there is never an account with
 	// nowhere to put files.
-	if _, err := s.spaces.Create(r.Context(), displayNameFor(user), user.ID, true); err != nil {
+	if err := s.createPersonalSpace(r.Context(), user); err != nil {
 		s.writeServiceErr(w, r, err)
 		return
 	}
@@ -370,6 +372,15 @@ func displayNameFor(u *auth.User) string {
 		return u.DisplayName + "'s Files"
 	}
 	return "My Files"
+}
+
+// createPersonalSpace gives an account its home space. The label stays
+// "<Name>'s Files", but the directory is just the name: "alexander", not
+// "alexander-s-files". It is a preference, not a demand, so a second Alexander
+// gets a suffix instead of a failed signup.
+func (s *Server) createPersonalSpace(ctx context.Context, u *auth.User) error {
+	_, err := s.spaces.CreateWith(ctx, displayNameFor(u), u.ID, true, space.CreateOptions{Slug: u.DisplayName})
+	return err
 }
 
 // ---------------------------------------------------------------- app tokens

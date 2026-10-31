@@ -291,8 +291,8 @@ export const api = {
 
   // --- spaces
   listSpaces: () => request<{ spaces: Space[] }>("GET", "/api/spaces"),
-  createSpace: (name: string, storage?: StorageConfig) =>
-    request<Space>("POST", "/api/spaces", storage ? { name, storage } : { name }),
+  createSpace: (name: string, storage?: StorageConfig, slug?: string) =>
+    request<Space>("POST", "/api/spaces", { name, ...(slug ? { slug } : {}), ...(storage ? { storage } : {}) }),
   spaceStorage: (spaceId: string) =>
     request<StorageConfig>("GET", `/api/spaces/${spaceId}/storage`),
   testStorage: (s3: S3Settings) =>

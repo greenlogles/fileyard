@@ -217,9 +217,9 @@ func ValidateS3(ctx context.Context, set S3Settings, scratchDir string) error {
 //
 // The configuration is proved against the bucket before any row is written, so
 // a space that exists is a space that works.
-func (s *Service) CreateWithStorage(ctx context.Context, name, ownerID string, isPersonal bool, cfg StorageConfig) (*Space, error) {
+func (s *Service) CreateWithStorage(ctx context.Context, name, ownerID string, isPersonal bool, opt CreateOptions, cfg StorageConfig) (*Space, error) {
 	if cfg.Kind != BackendS3 {
-		return s.Create(ctx, name, ownerID, isPersonal)
+		return s.CreateWith(ctx, name, ownerID, isPersonal, opt)
 	}
 	if s.secrets == nil || s.scratchDir == "" {
 		return nil, ErrObjectStorageUnavailable
@@ -228,7 +228,7 @@ func (s *Service) CreateWithStorage(ctx context.Context, name, ownerID string, i
 		return nil, err
 	}
 
-	sp, err := s.Create(ctx, name, ownerID, isPersonal)
+	sp, err := s.CreateWith(ctx, name, ownerID, isPersonal, opt)
 	if err != nil {
 		return nil, err
 	}

@@ -342,7 +342,7 @@ func (s *Server) handleAdminCreateUser(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	// Every account needs somewhere to put files, exactly as with an invite.
-	if _, err := s.spaces.Create(r.Context(), displayNameFor(user), user.ID, true); err != nil {
+	if err := s.createPersonalSpace(r.Context(), user); err != nil {
 		s.writeServiceErr(w, r, err)
 		return
 	}
