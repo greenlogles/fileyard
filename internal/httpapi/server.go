@@ -188,6 +188,7 @@ func (s *Server) Handler() http.Handler {
 	authed.HandleFunc("POST /api/me/2fa/disable", s.handleTwoFADisable)
 	authed.HandleFunc("POST /api/me/2fa/recovery", s.handleTwoFARegenerateRecovery)
 
+	authed.HandleFunc("GET /api/me/sessions", s.handleListSessions)
 	authed.HandleFunc("GET /api/me/tokens", s.handleListAppTokens)
 	authed.HandleFunc("POST /api/me/tokens", s.handleCreateAppToken)
 	authed.HandleFunc("DELETE /api/me/tokens/{tokenId}", s.handleRevokeAppToken)
@@ -367,7 +368,7 @@ func (s *Server) requireSession(next http.Handler) http.Handler {
 			return
 		}
 
-		user, sess, err := s.auth.ValidateSession(r.Context(), cookie.Value)
+		user, sess, err := s.auth.ValidateSessionFrom(r.Context(), cookie.Value, s.clientIP(r))
 		if err != nil {
 			// Clear the cookie so the browser stops sending a dead session.
 			s.clearSessionCookie(w, r)

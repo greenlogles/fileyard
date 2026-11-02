@@ -503,9 +503,9 @@ func (s *Service) CreateSession(ctx context.Context, userID, userAgent, ip strin
 	id := HashToken(token)
 
 	_, err = s.db.ExecContext(ctx, `
-		INSERT INTO sessions (id, user_id, csrf_token, user_agent, ip, created_at, expires_at, last_seen_at)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
-		id, userID, csrf, truncate(userAgent, 255), ip, now, expires, now)
+		INSERT INTO sessions (id, user_id, csrf_token, user_agent, ip, last_ip, created_at, expires_at, last_seen_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		id, userID, csrf, truncate(userAgent, 255), ip, ip, now, expires, now)
 	if err != nil {
 		return "", nil, fmt.Errorf("create session: %w", err)
 	}
@@ -516,6 +516,12 @@ func (s *Service) CreateSession(ctx context.Context, userID, userAgent, ip strin
 // sessions and disabled accounts. The disabled check happens here, on every
 // request, so an admin disabling an account takes effect immediately.
 func (s *Service) ValidateSession(ctx context.Context, token string) (*User, *Session, error) {
+	return s.ValidateSessionFrom(ctx, token, "")
+}
+
+// ValidateSessionFrom is ValidateSession that also records the address the
+// request came from, so the account page can show where a session was last used.
+func (s *Service) ValidateSessionFrom(ctx context.Context, token, ip string) (*User, *Session, error) {
 	id := HashToken(token)
 
 	var (
@@ -527,13 +533,14 @@ func (s *Service) ValidateSession(ctx context.Context, token string) (*User, *Se
 		disabled     int
 		createdAt    int64
 		quotaBytes   int64
+		lastIP       string
 	)
 	err := s.db.QueryRowContext(ctx, `
-		SELECT s.user_id, s.csrf_token, s.expires_at, s.last_seen_at,
+		SELECT s.user_id, s.csrf_token, s.expires_at, s.last_seen_at, s.last_ip,
 		       u.email, u.display_name, u.is_admin, u.disabled, u.created_at, u.quota_bytes
 		FROM sessions s JOIN users u ON u.id = s.user_id
 		WHERE s.id = ?`, id).
-		Scan(&userID, &csrf, &expiresAt, &lastSeenAt, &email, &name, &isAdmin, &disabled, &createdAt, &quotaBytes)
+		Scan(&userID, &csrf, &expiresAt, &lastSeenAt, &lastIP, &email, &name, &isAdmin, &disabled, &createdAt, &quotaBytes)
 
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil, ErrSessionInvalid
@@ -551,8 +558,15 @@ func (s *Service) ValidateSession(ctx context.Context, token string) (*User, *Se
 
 	// Touch last_seen_at at most once a minute: writing on every request would
 	// serialize the whole server behind SQLite's single writer.
-	if now := db.Now(); now-lastSeenAt > time.Minute.Milliseconds() {
-		s.db.ExecContext(ctx, `UPDATE sessions SET last_seen_at = ? WHERE id = ?`, now, id)
+	// A changed address is written at once, so a stolen cookie replayed from
+	// elsewhere shows up on the next page load rather than a minute later.
+	now := db.Now()
+	moved := ip != "" && ip != lastIP
+	if moved || now-lastSeenAt > time.Minute.Milliseconds() {
+		if ip == "" {
+			ip = lastIP
+		}
+		s.db.ExecContext(ctx, `UPDATE sessions SET last_seen_at = ?, last_ip = ? WHERE id = ?`, now, ip, id)
 	}
 
 	return &User{
@@ -675,4 +689,40 @@ func truncate(s string, n int) string {
 		return s
 	}
 	return s[:n]
+}
+
+// SessionInfo is one signed-in browser, for the account page.
+type SessionInfo struct {
+	ID         string    `json:"id"`
+	UserAgent  string    `json:"userAgent"`
+	IP         string    `json:"ip"`
+	LastIP     string    `json:"lastIp"`
+	CreatedAt  time.Time `json:"createdAt"`
+	LastSeenAt time.Time `json:"lastSeenAt"`
+	Current    bool      `json:"current"`
+}
+
+// ListSessions returns a user's live sessions, most recently used first.
+// current is the caller's own session id, flagged so the UI can say "this one".
+func (s *Service) ListSessions(ctx context.Context, userID, current string) ([]SessionInfo, error) {
+	rows, err := s.db.QueryContext(ctx, `
+		SELECT id, user_agent, ip, last_ip, created_at, last_seen_at
+		FROM sessions WHERE user_id = ? AND expires_at > ?
+		ORDER BY last_seen_at DESC`, userID, db.Now())
+	if err != nil {
+		return nil, fmt.Errorf("list sessions: %w", err)
+	}
+	defer rows.Close()
+	var out []SessionInfo
+	for rows.Next() {
+		var si SessionInfo
+		var created, seen int64
+		if err := rows.Scan(&si.ID, &si.UserAgent, &si.IP, &si.LastIP, &created, &seen); err != nil {
+			return nil, fmt.Errorf("scan session: %w", err)
+		}
+		si.CreatedAt, si.LastSeenAt = db.ToTime(created), db.ToTime(seen)
+		si.Current = si.ID == current
+		out = append(out, si)
+	}
+	return out, rows.Err()
 }

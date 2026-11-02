@@ -385,6 +385,23 @@ func (s *Server) createPersonalSpace(ctx context.Context, u *auth.User) error {
 
 // ---------------------------------------------------------------- app tokens
 
+// handleListSessions answers with the caller's own address alongside each
+// session, so a user can compare "where I am now" with where a session was last
+// used. Tokens get a 401-equivalent empty current: they have no session.
+func (s *Server) handleListSessions(w http.ResponseWriter, r *http.Request) {
+	u := userFrom(r.Context())
+	cur := ""
+	if sess := sessionFrom(r.Context()); sess != nil {
+		cur = sess.ID
+	}
+	list, err := s.auth.ListSessions(r.Context(), u.ID, cur)
+	if err != nil {
+		s.writeServiceErr(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"current_ip": s.clientIP(r), "sessions": list})
+}
+
 func (s *Server) handleListAppTokens(w http.ResponseWriter, r *http.Request) {
 	u := userFrom(r.Context())
 	tokens, err := s.auth.ListAppTokens(r.Context(), u.ID)

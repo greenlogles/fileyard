@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState, type FormEvent } from "react";
-import { api, formatBytes, formatDate, type AppToken, type Grant, type MCPConnection, type ShareLink, type User } from "../api";
+import { api, formatBytes, formatDate, type AppToken, type Grant, type MCPConnection, type SessionInfo, type ShareLink, type User } from "../api";
 import { TwoFactorSettings } from "./TwoFactorSettings";
 
 // Account-level settings, including the one place that answers "what have I
@@ -11,6 +11,8 @@ export function SettingsView({ user, onSignOut }: { user: User; onSignOut: () =>
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
 
+  const [sessions, setSessions] = useState<SessionInfo[]>([]);
+  const [myIP, setMyIP] = useState("");
   const [tokens, setTokens] = useState<AppToken[]>([]);
   const [tokenName, setTokenName] = useState("");
   const [tokenDays, setTokenDays] = useState("");
@@ -29,9 +31,11 @@ export function SettingsView({ user, onSignOut }: { user: User; onSignOut: () =>
 
   const load = useCallback(async () => {
     try {
-      const [g, l, t] = await Promise.all([
-        api.mySharedGrants(), api.mySharedLinks(), api.listAppTokens(),
+      const [g, l, t, ss] = await Promise.all([
+        api.mySharedGrants(), api.mySharedLinks(), api.listAppTokens(), api.listSessions(),
       ]);
+      setSessions(ss.sessions ?? []);
+      setMyIP(ss.current_ip);
       setGrants(g.grants ?? []);
       setLinks((l.links ?? []).filter((x) => !x.revokedAt));
       setTokens(t.tokens ?? []);
@@ -109,6 +113,27 @@ export function SettingsView({ user, onSignOut }: { user: User; onSignOut: () =>
                 </td>
               </tr>
             )}
+          </tbody>
+        </table>
+
+        <h2>Signed-in browsers</h2>
+        <p className="hint" style={{ marginBottom: 10 }}>
+          Your address right now: <strong>{myIP || "unknown"}</strong>. If a session was last used from an
+          address you do not recognise, change your password &mdash; that signs every browser out.
+        </p>
+        <table className="table">
+          <thead>
+            <tr><th>Browser</th><th>Signed in from</th><th>Last used from</th><th>Last active</th></tr>
+          </thead>
+          <tbody>
+            {sessions.map((x) => (
+              <tr key={x.id}>
+                <td>{x.userAgent || <span className="hint">unknown</span>}{x.current && <> <span className="hint">(this one)</span></>}</td>
+                <td>{x.ip || <span className="hint">unknown</span>}</td>
+                <td>{x.lastIp || <span className="hint">unknown</span>}</td>
+                <td>{formatDate(x.lastSeenAt)}</td>
+              </tr>
+            ))}
           </tbody>
         </table>
 

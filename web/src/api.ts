@@ -102,6 +102,16 @@ export interface SearchHit extends Entry {
   spaceName: string;
 }
 
+export interface SessionInfo {
+  id: string;
+  userAgent: string;
+  ip: string;
+  lastIp: string;
+  createdAt: string;
+  lastSeenAt: string;
+  current: boolean;
+}
+
 export interface AppToken {
   id: string;
   name: string;
@@ -291,6 +301,8 @@ export const api = {
     request<void>("POST", "/api/me/password", { current, new: next }),
 
   // --- app tokens for WebDAV and other non-browser clients
+  listSessions: () =>
+    request<{ current_ip: string; sessions: SessionInfo[] | null }>("GET", "/api/me/sessions"),
   listAppTokens: () => request<{ tokens: AppToken[] | null }>("GET", "/api/me/tokens"),
   createAppToken: (name: string, days: number, scopes: string[]) =>
     request<{ token: AppToken; username: string; davURL: string; note: string }>(

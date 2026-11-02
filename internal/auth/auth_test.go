@@ -871,3 +871,30 @@ func TestConfiguredEntryCannotBeRemovedFromTheDatabase(t *testing.T) {
 		t.Error("removing the database copy dropped the configured exemption")
 	}
 }
+
+func TestSessionRecordsLastAddress(t *testing.T) {
+	ctx := context.Background()
+	s := newTestService(t)
+	u, _ := s.CreateUser(ctx, "erin@example.com", "password123", "", false)
+	token, sess, err := s.CreateSession(ctx, u.ID, "agent", "10.0.0.1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := s.ValidateSessionFrom(ctx, token, "203.0.113.9"); err != nil {
+		t.Fatal(err)
+	}
+	list, err := s.ListSessions(ctx, u.ID, sess.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(list) != 1 || list[0].IP != "10.0.0.1" || list[0].LastIP != "203.0.113.9" || !list[0].Current {
+		t.Errorf("sessions = %+v; want login ip kept and last ip updated at once", list)
+	}
+	if _, _, err := s.ValidateSession(ctx, token); err != nil {
+		t.Fatal(err)
+	}
+	list, _ = s.ListSessions(ctx, u.ID, "")
+	if list[0].LastIP != "203.0.113.9" || list[0].Current {
+		t.Errorf("a validation without an address must not blank it: %+v", list[0])
+	}
+}
