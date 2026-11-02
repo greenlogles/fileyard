@@ -235,6 +235,33 @@ dynamic client registration and OAuth Client ID Metadata Documents, with
 authorization code + PKCE. Existing `dmr_` app tokens are deliberately not
 accepted at `/mcp`.
 
+### Connecting a client
+
+Use the exact origin from `DORMER_BASE_URL`: `/mcp` answers 403 for any other
+`Host`.
+
+```bash
+# Claude Code (add --scope user to make it available in every project)
+claude mcp add --transport http dormer https://files.example.com/mcp
+
+# Codex CLI
+codex mcp add dormer --url https://files.example.com/mcp
+codex mcp login dormer
+```
+
+Then run `/mcp` in Claude Code and choose *Authenticate*; the browser opens
+Dormer's sign-in and consent page. `claude mcp list` / `codex mcp list` show the
+result, and `claude mcp remove dormer` / `codex mcp remove dormer` undo it.
+
+Claude Code and Codex run on your machine, so they can use a LAN or VPN address
+and need no public exposure. claude.ai and ChatGPT connect from their own cloud
+and need a public HTTPS URL for `/mcp`, the OAuth endpoints and `/.well-known/*`.
+Neither has a command: in claude.ai add a
+custom connector under **Settings → Connectors**; in ChatGPT enable developer
+mode and add a custom connector with the same `/mcp` URL and OAuth
+authentication. ChatGPT's menu names change between releases, so follow its
+current custom-connector instructions if a step differs.
+
 Consent is per space and optionally per folder, with separate read and write
 access. Every MCP call rechecks the user's current Dormer membership, so
 removing a member or narrowing a grant takes effect without waiting for a token
@@ -573,6 +600,20 @@ database itself; `--out` writes it 0600.
         ├── Photos/beach.jpg
         └── .yf/                     sidecar: trash, thumbnails, upload staging
 ```
+
+### Folder names, and bringing in existing folders
+
+A space's directory name (its slug) is chosen when the space is created: leave
+it empty and it is made from the name, or open **Advanced → Folder name on
+disk** in the New space dialog. It takes lowercase letters, digits and single
+hyphens, must be unused, and cannot be changed later. A personal space uses the
+account's display name, so "Alexander's Files" lives in `spaces/alexander/`.
+
+To bring in a folder you already have, put it at `spaces/<slug>/` and create a
+space with that exact folder name. Dormer keeps the files where they are,
+indexes them in place and adds only the hidden `.yf/` sidecar. A folder in
+`spaces/` with no space created for it is ignored. Files indexed this way have
+no version history until they are next changed through Dormer.
 
 Back up `/data` with any ordinary tool. To restore, put the tree back and start
 Dormer; if the database is missing it rebuilds the index by scanning.
