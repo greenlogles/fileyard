@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from "react";
-import { api, formatBytes, formatDate, type AdminUser, type AuditEntry, type Invite } from "../api";
+import { api, formatBytes, formatDate, type AdminUser, type AllowedNetwork, type AuditEntry, type BlockedIP, type Invite } from "../api";
 
 export function AdminView() {
   const [users, setUsers] = useState<AdminUser[]>([]);
@@ -309,6 +309,10 @@ export function AdminView() {
 
         <StorageCheck />
 
+        <BlockedIPs />
+
+        <LoginAllowlist />
+
         <AuditLog />
       </div>
     </div>
@@ -454,6 +458,167 @@ function RescanIntervalField({
   );
 }
 
+// Addresses the sign-in throttle is holding. Each time one uses up its attempts
+// the lock doubles (up to a day), and the address is only forgotten after a
+// quiet day, so this also lists ones that have served their time but would be
+// locked longer next time. A lock on an account is separate and not listed.
+function BlockedIPs() {
+  const [ips, setIps] = useState<BlockedIP[]>([]);
+  const [error, setError] = useState("");
+  const [loading, setLoading] = useState(false);
+
+  const load = useCallback(async () => {
+    setLoading(true);
+    try {
+      setIps((await api.adminBlockedIPs()).ips ?? []);
+      setError("");
+    } catch (err: any) {
+      setError(err.message || "Could not read blocked addresses");
+    } finally {
+      setLoading(false);
+    }
+  }, []);
+
+  useEffect(() => { void load(); }, [load]);
+
+  async function unblock(ip: string) {
+    try {
+      await api.adminUnblockIP(ip);
+      await load();
+    } catch (err: any) {
+      setError(err.message || "Could not unblock that address");
+    }
+  }
+
+  return (
+    <>
+      <h2>Blocked addresses</h2>
+      <p className="hint" style={{ marginBottom: 10 }}>
+        An address is blocked from signing in after 10 failed attempts, for 15 minutes,
+        then 30, 1 hour and so on up to 24 hours. People already signed in are not affected.
+      </p>
+      {error && <div className="banner error">{error}</div>}
+      <button className="btn" style={{ marginBottom: 10 }} onClick={() => void load()} disabled={loading}>
+        {loading ? <span className="spin" /> : "Refresh"}
+      </button>
+      {ips.length === 0 ? (
+        <p className="hint">No address is blocked or carrying recent lockouts.</p>
+      ) : (
+        <table className="table">
+          <thead>
+            <tr><th>Address</th><th>Status</th><th>Lockouts</th><th>Last attempt</th><th></th></tr>
+          </thead>
+          <tbody>
+            {ips.map((b) => (
+              <tr key={b.ip}>
+                <td style={{ fontFamily: "ui-monospace, monospace", fontSize: 12.5 }}>{b.ip}</td>
+                <td>
+                  {b.blocked
+                    ? <span className="badge">blocked until {formatDate(b.lockedUntil!)}</span>
+                    : <span className="hint">not blocked now</span>}
+                </td>
+                <td>{b.strikes}</td>
+                <td style={{ whiteSpace: "nowrap" }}>{formatDate(b.lastFailed)}</td>
+                <td style={{ textAlign: "right" }}>
+                  <button className="btn sm" onClick={() => void unblock(b.ip)}>
+                    {b.blocked ? "Unblock" : "Forget"}
+                  </button>
+                </td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      )}
+    </>
+  );
+}
+
+// Networks that are never locked out for failed sign-ins. The private ranges
+// are there from the start so a home network cannot lock itself out; they are
+// ordinary entries and can be removed. An account's own lockout still applies.
+function LoginAllowlist() {
+  const [entries, setEntries] = useState<AllowedNetwork[]>([]);
+  const [cidr, setCidr] = useState("");
+  const [note, setNote] = useState("");
+  const [error, setError] = useState("");
+
+  const load = useCallback(async () => {
+    try {
+      setEntries((await api.adminLoginAllowlist()).entries ?? []);
+      setError("");
+    } catch (err: any) {
+      setError(err.message || "Could not read the allowlist");
+    }
+  }, []);
+
+  useEffect(() => { void load(); }, [load]);
+
+  async function add() {
+    if (!cidr.trim()) return;
+    try {
+      await api.adminAllowNetwork(cidr.trim(), note.trim());
+      setCidr("");
+      setNote("");
+      await load();
+    } catch (err: any) {
+      setError(err.message || "Could not add that network");
+    }
+  }
+
+  async function remove(c: string) {
+    try {
+      await api.adminDisallowNetwork(c);
+      await load();
+    } catch (err: any) {
+      setError(err.message || "Could not remove that network");
+    }
+  }
+
+  return (
+    <>
+      <h2>Never-block list</h2>
+      <p className="hint" style={{ marginBottom: 10 }}>
+        Addresses here are not blocked for failed sign-ins. Each account still locks for
+        15 minutes after 10 wrong passwords. Behind a reverse proxy, turn on
+        <code> --trust-proxy</code>; otherwise every visitor appears to come from the proxy,
+        and these private ranges would exempt them all.
+      </p>
+      {error && <div className="banner error">{error}</div>}
+      <div style={{ display: "flex", gap: 6, marginBottom: 10, flexWrap: "wrap" }}>
+        <input className="input" style={{ width: 220 }} placeholder="203.0.113.7 or 203.0.113.0/24"
+          value={cidr} onChange={(e) => setCidr(e.target.value)} />
+        <input className="input" style={{ flex: 1, minWidth: 160 }} placeholder="Note (optional)"
+          value={note} onChange={(e) => setNote(e.target.value)} />
+        <button className="btn primary" onClick={() => void add()}>Add</button>
+      </div>
+      {entries.length > 0 && (
+        <table className="table">
+          <thead><tr><th>Network</th><th>Note</th><th></th></tr></thead>
+          <tbody>
+            {entries.map((e) => (
+              <tr key={`${e.source ?? "db"}:${e.cidr}`}>
+                <td style={{ fontFamily: "ui-monospace, monospace", fontSize: 12.5,
+                  textDecoration: e.offBy ? "line-through" : undefined }}>{e.cidr}</td>
+                <td>
+                  {e.note}
+                  {e.builtin && <span className="badge" style={{ marginLeft: 6 }}>built in</span>}
+                  {e.offBy && <span className="hint" style={{ marginLeft: 6 }}>ignored: {e.offBy}</span>}
+                  {e.source && <span className="hint" style={{ marginLeft: 6 }}>set by {e.source}</span>}
+                </td>
+                <td style={{ textAlign: "right" }}>
+                  {!e.source && (
+                    <button className="btn sm danger" onClick={() => void remove(e.cidr)}>Remove</button>
+                  )}
+                </td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      )}
+    </>
+  );
+}
+
 // Common actions, offered as a filter so the log is usable without knowing the
 // action names. The list is deliberately short: the full set lives in
 // internal/audit and grows, but these are what an admin actually looks for.
@@ -461,6 +626,7 @@ const AUDIT_FILTERS = [
   { value: "", label: "Everything" },
   { value: "login.failed", label: "Failed sign-ins" },
   { value: "login.success", label: "Successful sign-ins" },
+  { value: "login.blocked", label: "Blocked sign-ins" },
   { value: "2fa.failed", label: "Failed 2FA codes" },
   { value: "share.link_created", label: "Public links created" },
   { value: "share.grant_added", label: "Folders shared" },

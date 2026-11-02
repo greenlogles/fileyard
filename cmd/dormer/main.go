@@ -101,6 +101,9 @@ func run(args []string) error {
 	defer database.Close()
 
 	authSvc := auth.NewService(database).WithLogger(log)
+	if err := authSvc.ConfigureLoginAllowlist(cfg.LoginAllowCIDRs, cfg.LoginAllowPrivate); err != nil {
+		return err
+	}
 	spaceSvc := space.NewService(database, cfg.SpacesDir())
 	idx := index.NewScanner(database, spaceSvc, log)
 	versionSvc := fileversion.NewService(database, fileversion.Policy{

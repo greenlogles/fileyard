@@ -190,3 +190,34 @@ func TestMCPExtractionLimits(t *testing.T) {
 		}
 	}
 }
+
+func TestLoginAllowSettings(t *testing.T) {
+	tests := []struct {
+		name        string
+		cidrsEnv    string
+		privateEnv  string
+		args        []string
+		wantCIDRs   string
+		wantPrivate bool
+	}{
+		{name: "defaults keep the private ranges", wantPrivate: true},
+		{name: "environment", cidrsEnv: "203.0.113.0/24,198.51.100.7", privateEnv: "false", wantCIDRs: "203.0.113.0/24,198.51.100.7"},
+		// Compose files write `FOO: ${FOO:-}`; an empty value must mean unset,
+		// and must not switch the private ranges off.
+		{name: "empty environment is unset", cidrsEnv: "", privateEnv: "", wantPrivate: true},
+		{name: "flags", args: []string{"--login-allow-cidrs", "203.0.113.7", "--login-allow-private=false"}, wantCIDRs: "203.0.113.7"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Setenv("DORMER_LOGIN_ALLOW_CIDRS", tt.cidrsEnv)
+			t.Setenv("DORMER_LOGIN_ALLOW_PRIVATE", tt.privateEnv)
+			c, err := Load(tt.args)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if c.LoginAllowCIDRs != tt.wantCIDRs || c.LoginAllowPrivate != tt.wantPrivate {
+				t.Errorf("got %q / %v, want %q / %v", c.LoginAllowCIDRs, c.LoginAllowPrivate, tt.wantCIDRs, tt.wantPrivate)
+			}
+		})
+	}
+}

@@ -42,6 +42,8 @@ type fixtureConfig struct {
 	apiDocs string
 	scopes  []string
 	admin   bool
+	// allowCIDRs is the DORMER_LOGIN_ALLOW_CIDRS setting.
+	allowCIDRs string
 }
 
 func newAPIFixture(t *testing.T) *apiFixture {
@@ -60,6 +62,9 @@ func newAPIFixtureWith(t *testing.T, opts ...func(*fixtureConfig)) *apiFixture {
 	log := slog.New(slog.NewTextHandler(io.Discard, nil))
 
 	as := auth.NewService(d)
+	if err := as.ConfigureLoginAllowlist(fc.allowCIDRs, true); err != nil {
+		t.Fatal(err)
+	}
 	u, err := as.CreateUser(ctx, "sync@example.com", "password123", "Sync", fc.admin)
 	if err != nil {
 		t.Fatal(err)

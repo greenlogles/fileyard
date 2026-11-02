@@ -177,6 +177,8 @@ Every flag has a `DORMER_`-prefixed environment variable.
 | `--oidc-allow-signup` | `DORMER_OIDC_ALLOW_SIGNUP` | `false` | Create accounts for unknown identities. Off by default: an SSO provider is usually shared with other apps |
 | `--oidc-admin-groups` | `DORMER_OIDC_ADMIN_GROUPS` | — | Comma-separated groups granting admin. Empty keeps admin entirely local |
 | `--trust-proxy` | `DORMER_TRUST_PROXY` | `false` | Trust `X-Forwarded-For`. **Only enable behind a proxy you control** — otherwise clients spoof their address and bypass login throttling |
+| `--login-allow-cidrs` | `DORMER_LOGIN_ALLOW_CIDRS` | — | Comma-separated addresses or networks (`203.0.113.7,198.51.100.0/24`) never locked out for failed sign-ins. Shown read-only in Administration; an invalid entry stops startup |
+| `--login-allow-private` | `DORMER_LOGIN_ALLOW_PRIVATE` | `true` | Keep the built-in private and loopback ranges on that list. Set `false` behind a proxy that does not pass the client address |
 | — | `DORMER_ADMIN_EMAIL` / `_PASSWORD` | — | Creates the first admin, applied only while no users exist |
 | — | `DORMER_SETUP_TOKEN` | — | Enables browser first-run setup and protects it with this one-time token (16+ characters) |
 | — | `DORMER_SMTP_HOST` / `_PORT` / `_USER` / `_PASS` / `_FROM` | — | Optional. Sends notification and invite emails. Nothing breaks when unset — invites fall back to a link you copy yourself |
@@ -186,6 +188,26 @@ buffer or impose a request timeout on `/mcp`, `/api/spaces/*/zip`, or file
 downloads — streaming MCP responses and large transfers are legitimately
 long-lived. Preserve the original `Host` header (the normal proxy default), as
 MCP rejects requests for an origin other than the configured base URL.
+
+### Sign-in protection
+
+After 10 failed sign-ins an address is blocked for 15 minutes, then 30, 1 hour
+and so on up to 24 hours; it is forgotten after a day without attempts. Each
+account separately locks for a flat 15 minutes, so nobody can keep you out of your own
+account for longer by failing as you. People already signed in are not affected.
+**Administration** lists blocked addresses and can unblock them, and keeps a
+never-block list: the private ranges (`10.0.0.0/8`, `172.16.0.0/12`,
+`192.168.0.0/16`, `127.0.0.0/8`, `fc00::/7`) are on it from the start so a home
+network cannot lock itself out, and you can add single addresses or subnets.
+`DORMER_LOGIN_ALLOW_CIDRS` adds more from the environment (read-only in the
+panel, so editing the list there can never be undone by a restart), and
+`DORMER_LOGIN_ALLOW_PRIVATE=false` turns the built-in private ranges off. The
+environment is also the way back in if you lock yourself out: list your address
+and restart.
+
+This relies on seeing real client addresses. Behind a reverse proxy set
+`--trust-proxy`; without it every visitor looks like the proxy, which is a
+private address and therefore exempt.
 
 ### Cloudflare
 

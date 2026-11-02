@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/mail"
+	"net/netip"
 	"strings"
 	"time"
 
@@ -39,6 +40,14 @@ const (
 	// failureWindow resets the counter after a quiet period, so a user who
 	// mistypes twice a month is never locked out.
 	failureWindow = time.Hour
+
+	// An address that keeps exhausting its budget is locked for longer each
+	// time: lockoutTime, then double, up to maxLockout. strikeDecay is how long
+	// it must stay quiet before that history is forgotten.
+	maxLockout  = 24 * time.Hour
+	strikeDecay = 24 * time.Hour
+
+	ipKeyPrefix = "ip:"
 )
 
 type User struct {
@@ -64,10 +73,14 @@ type Service struct {
 	db     *db.DB
 	params Params
 	log    *slog.Logger
+
+	// Set once at startup from configuration, before the service is shared.
+	allowEnv     []netip.Prefix
+	allowPrivate bool
 }
 
 func NewService(database *db.DB) *Service {
-	return &Service{db: database, params: DefaultParams(), log: slog.Default()}
+	return &Service{db: database, params: DefaultParams(), log: slog.Default(), allowPrivate: true}
 }
 
 // WithLogger replaces the logger, so a failure on a best-effort path is not
@@ -284,7 +297,14 @@ func (s *Service) Authenticate(ctx context.Context, email, password, rateKey str
 	// Reserve attempts before spending Argon2 work. The conditional upsert is
 	// the synchronization: parallel requests cannot all observe an unlocked row
 	// and turn a ten-guess budget into hundreds of guesses.
-	for _, key := range []string{"ip:" + rateKey, "user:" + emailLower} {
+	// An allowlisted address skips only its own lockout. The account lockout
+	// still applies, so guessing one person's password from the LAN is as
+	// limited as from anywhere else.
+	keys := []string{"user:" + emailLower}
+	if !s.loginExempt(ctx, rateKey) {
+		keys = []string{ipKeyPrefix + rateKey, "user:" + emailLower}
+	}
+	for _, key := range keys {
 		if err := s.reserveLoginAttempt(ctx, key); err != nil {
 			return nil, err
 		}
@@ -328,7 +348,7 @@ func (s *Service) Authenticate(ctx context.Context, email, password, rateKey str
 		return nil, ErrAccountDisabled
 	}
 
-	s.clearFailures(ctx, "ip:"+rateKey)
+	s.clearIPFailures(ctx, ipKeyPrefix+rateKey)
 	s.clearFailures(ctx, "user:"+emailLower)
 
 	// Transparently upgrade a hash made with weaker parameters.
@@ -349,18 +369,37 @@ func (s *Service) Authenticate(ctx context.Context, email, password, rateKey str
 	}, nil
 }
 
+// ipLockout is how long the next lock lasts for an address that has already
+// been locked `strikes` times.
+func ipLockout(strikes int) time.Duration {
+	if strikes < 0 {
+		strikes = 0
+	}
+	if strikes >= 7 {
+		return maxLockout
+	}
+	if d := lockoutTime << strikes; d < maxLockout {
+		return d
+	}
+	return maxLockout
+}
+
 func (s *Service) reserveLoginAttempt(ctx context.Context, key string) error {
 	now := db.Now()
-	windowStart := now - failureWindow.Milliseconds()
+	escalate := strings.HasPrefix(key, ipKeyPrefix)
 
-	// Reset a stale counter or a completed lockout first. Once the fifteen-minute
-	// lock expires, a person gets a fresh budget rather than one guess followed
-	// immediately by another lock.
-	if _, err := s.db.ExecContext(ctx, `
-		DELETE FROM login_attempts
-		WHERE key = ? AND (last_failed < ? OR (locked_until IS NOT NULL AND locked_until <= ?))`,
-		key, windowStart, now); err != nil {
-		return fmt.Errorf("reset login attempt budget: %w", err)
+	if err := s.resetAttemptBudget(ctx, key, now, escalate); err != nil {
+		return err
+	}
+
+	lock, escalation := lockoutTime, 0
+	if escalate {
+		var strikes int
+		err := s.db.QueryRowContext(ctx, `SELECT strikes FROM login_attempts WHERE key = ?`, key).Scan(&strikes)
+		if err != nil && !errors.Is(err, sql.ErrNoRows) {
+			return fmt.Errorf("read login strikes: %w", err)
+		}
+		lock, escalation = ipLockout(strikes), 1
 	}
 
 	// Columns on the right-hand side are qualified with the table name.
@@ -368,18 +407,22 @@ func (s *Service) reserveLoginAttempt(ctx context.Context, key string) error {
 	// row and the proposed one; SQLite accepts either form. Leaving it
 	// unqualified silently disabled throttling on Postgres.
 	res, err := s.db.ExecContext(ctx, `
-		INSERT INTO login_attempts (key, failures, first_failed, last_failed, locked_until)
-		VALUES (?, 1, ?, ?, NULL)
+		INSERT INTO login_attempts (key, failures, first_failed, last_failed, locked_until, strikes)
+		VALUES (?, 1, ?, ?, NULL, 0)
 		ON CONFLICT (key) DO UPDATE SET
 			failures = login_attempts.failures + 1,
 			last_failed = excluded.last_failed,
 			locked_until = CASE
 				WHEN login_attempts.failures + 1 >= ? THEN ?
 				ELSE login_attempts.locked_until
+			END,
+			strikes = login_attempts.strikes + CASE
+				WHEN login_attempts.failures + 1 >= ? THEN ?
+				ELSE 0
 			END
 		WHERE login_attempts.failures < ?
 		  AND (login_attempts.locked_until IS NULL OR login_attempts.locked_until <= ?)`,
-		key, now, now, maxFailures, now+lockoutTime.Milliseconds(), maxFailures, now)
+		key, now, now, maxFailures, now+lock.Milliseconds(), maxFailures, escalation, maxFailures, now)
 	if err != nil {
 		return fmt.Errorf("reserve login attempt: %w", err)
 	}
@@ -389,8 +432,56 @@ func (s *Service) reserveLoginAttempt(ctx context.Context, key string) error {
 	return nil
 }
 
+// resetAttemptBudget gives a key a fresh budget once its lock has run out or it
+// has gone quiet. For an address the strike count survives that, which is the
+// whole point: otherwise every expiry hands an attacker a new set of guesses at
+// the same short lockout. It is forgotten only after strikeDecay of silence.
+func (s *Service) resetAttemptBudget(ctx context.Context, key string, now int64, escalate bool) error {
+	if !escalate {
+		// Once the lock expires, a person gets a fresh budget rather than one
+		// guess followed immediately by another lock.
+		if _, err := s.db.ExecContext(ctx, `
+			DELETE FROM login_attempts
+			WHERE key = ? AND (last_failed < ? OR (locked_until IS NOT NULL AND locked_until <= ?))`,
+			key, now-failureWindow.Milliseconds(), now); err != nil {
+			return fmt.Errorf("reset login attempt budget: %w", err)
+		}
+		return nil
+	}
+	forget := now - strikeDecay.Milliseconds()
+	if _, err := s.db.ExecContext(ctx, `
+		DELETE FROM login_attempts
+		WHERE key = ? AND last_failed < ? AND (locked_until IS NULL OR locked_until < ?)`,
+		key, forget, forget); err != nil {
+		return fmt.Errorf("forget quiet address: %w", err)
+	}
+	if _, err := s.db.ExecContext(ctx, `
+		UPDATE login_attempts SET failures = 0, first_failed = ?, locked_until = NULL
+		WHERE key = ? AND ((locked_until IS NOT NULL AND locked_until <= ?)
+		                OR (locked_until IS NULL AND last_failed < ?))`,
+		now, key, now, now-failureWindow.Milliseconds()); err != nil {
+		return fmt.Errorf("reset address attempt budget: %w", err)
+	}
+	return nil
+}
+
 func (s *Service) clearFailures(ctx context.Context, key string) {
 	s.db.ExecContext(ctx, `DELETE FROM login_attempts WHERE key = ?`, key)
+}
+
+// clearIPFailures runs after a correct password. It resets the budget but keeps
+// the strikes: otherwise an attacker holding one valid account of their own
+// could sign in between bursts and start from nothing every time. If a lock is
+// set at this point, the correct password was the tenth attempt of the run and
+// is what tripped it, so that one strike is not the person's fault and is
+// taken back.
+func (s *Service) clearIPFailures(ctx context.Context, key string) {
+	s.db.ExecContext(ctx, `
+		UPDATE login_attempts SET failures = 0,
+			strikes = CASE WHEN locked_until IS NOT NULL AND strikes > 0 THEN strikes - 1 ELSE strikes END,
+			locked_until = NULL
+		WHERE key = ?`, key)
+	s.db.ExecContext(ctx, `DELETE FROM login_attempts WHERE key = ? AND strikes = 0`, key)
 }
 
 // ---------------------------------------------------------------- sessions
@@ -496,17 +587,20 @@ func (s *Service) PurgeExpired(ctx context.Context) error {
 	stmts := []struct {
 		what string
 		sql  string
+		args []any
 	}{
-		{"sessions", `DELETE FROM sessions WHERE expires_at < ?`},
-		{"invites", `DELETE FROM invites WHERE accepted_at IS NULL AND expires_at < ?`},
-		{"login attempts", `DELETE FROM login_attempts WHERE last_failed < ?`},
+		{"sessions", `DELETE FROM sessions WHERE expires_at < ?`, []any{now}},
+		{"invites", `DELETE FROM invites WHERE accepted_at IS NULL AND expires_at < ?`, []any{now}},
+		// A row with strikes is an address being remembered, and may still be
+		// locked for far longer than failureWindow. Only strikeDecay of silence
+		// after the lock ends lets it go -- purging it sooner would unblock it.
+		{"login attempts", `DELETE FROM login_attempts WHERE last_failed < ? AND strikes = 0`,
+			[]any{now - failureWindow.Milliseconds()}},
+		{"login strikes", `DELETE FROM login_attempts WHERE last_failed < ? AND (locked_until IS NULL OR locked_until < ?)`,
+			[]any{now - strikeDecay.Milliseconds(), now - strikeDecay.Milliseconds()}},
 	}
 	for _, st := range stmts {
-		cutoff := now
-		if st.what == "login attempts" {
-			cutoff = now - failureWindow.Milliseconds()
-		}
-		if _, err := s.db.ExecContext(ctx, st.sql, cutoff); err != nil {
+		if _, err := s.db.ExecContext(ctx, st.sql, st.args...); err != nil {
 			return fmt.Errorf("purge %s: %w", st.what, err)
 		}
 	}

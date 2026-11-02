@@ -134,6 +134,26 @@ export interface Notification {
   createdAt: string;
 }
 
+export interface BlockedIP {
+  ip: string;
+  failures: number;
+  strikes: number;
+  lastFailed: string;
+  lockedUntil?: string;
+  blocked: boolean;
+}
+
+export interface AllowedNetwork {
+  cidr: string;
+  note: string;
+  createdAt: string;
+  builtin: boolean;
+  /** Set when the server's configuration lists this network; it is read-only here. */
+  source?: string;
+  /** Set when a built-in range is being ignored, naming the setting responsible. */
+  offBy?: string;
+}
+
 export interface AuditEntry {
   id: number;
   at: string;
@@ -426,6 +446,15 @@ export const api = {
     if (params.limit) q.set("limit", String(params.limit));
     return request<{ entries: AuditEntry[] | null }>("GET", `/api/admin/audit?${q}`);
   },
+  adminBlockedIPs: () => request<{ ips: BlockedIP[] | null }>("GET", "/api/admin/blocked-ips"),
+  adminUnblockIP: (ip: string) =>
+    request<void>("DELETE", `/api/admin/blocked-ips/${encodeURIComponent(ip)}`),
+  adminLoginAllowlist: () =>
+    request<{ entries: AllowedNetwork[] | null }>("GET", "/api/admin/login-allowlist"),
+  adminAllowNetwork: (cidr: string, note: string) =>
+    request<{ cidr: string }>("POST", "/api/admin/login-allowlist", { cidr, note }),
+  adminDisallowNetwork: (cidr: string) =>
+    request<void>("DELETE", `/api/admin/login-allowlist?cidr=${encodeURIComponent(cidr)}`),
   adminAuditArchives: () =>
     request<{
       archives: { name: string; bytes: number; modTime: string }[] | null;

@@ -75,6 +75,15 @@ type Config struct {
 	// logs. Off by default: when unset, a client can spoof its own address.
 	TrustProxy bool
 
+	// LoginAllowCIDRs are addresses and networks, comma-separated, that the
+	// per-address sign-in lockout never applies to. They add to what the admin
+	// panel keeps in the database and cannot be removed there.
+	LoginAllowCIDRs string
+	// LoginAllowPrivate keeps the built-in private and loopback ranges on that
+	// list. Turn it off when the server sits behind a proxy that does not pass
+	// the client address, where "private" would mean "everyone".
+	LoginAllowPrivate bool
+
 	// SecureCookies controls the Secure attribute on session cookies:
 	// CookieSecureAuto, CookieSecureOn, or CookieSecureOff.
 	//
@@ -246,6 +255,7 @@ func Default() Config {
 		DBDriver:             "sqlite",
 		LogLevel:             "info",
 		SecureCookies:        CookieSecureAuto,
+		LoginAllowPrivate:    true,
 		ThumbWorkers:         min(runtime.GOMAXPROCS(0), 4),
 		ThumbMaxPixels:       100 << 20, // 100 megapixels
 		TrashRetention:       30 * 24 * time.Hour,
@@ -309,6 +319,8 @@ func LoadWith(args []string, register func(*flag.FlagSet)) (Config, error) {
 	envStr("DORMER_SMTP_PASS", &c.SMTPPass)
 	envStr("DORMER_SMTP_FROM", &c.SMTPFrom)
 	envBool("DORMER_TRUST_PROXY", &c.TrustProxy)
+	envStr("DORMER_LOGIN_ALLOW_CIDRS", &c.LoginAllowCIDRs)
+	envBool("DORMER_LOGIN_ALLOW_PRIVATE", &c.LoginAllowPrivate)
 	envStr("DORMER_SECURE_COOKIES", &c.SecureCookies)
 	envBool("DORMER_SCAN_ON_START", &c.ScanOnStart)
 	envStr("DORMER_WATCH", &c.Watch)
@@ -337,6 +349,8 @@ func LoadWith(args []string, register func(*flag.FlagSet)) (Config, error) {
 	fs.StringVar(&c.DBDSN, "db-dsn", c.DBDSN, "database DSN (required for postgres)")
 	fs.StringVar(&c.LogLevel, "log-level", c.LogLevel, "debug, info, warn, or error")
 	fs.BoolVar(&c.TrustProxy, "trust-proxy", c.TrustProxy, "trust X-Forwarded-For (only behind a proxy you control)")
+	fs.StringVar(&c.LoginAllowCIDRs, "login-allow-cidrs", c.LoginAllowCIDRs, "comma-separated addresses or networks never locked out for failed sign-ins")
+	fs.BoolVar(&c.LoginAllowPrivate, "login-allow-private", c.LoginAllowPrivate, "keep the built-in private and loopback ranges on the never-lock-out list")
 	fs.StringVar(&c.SecureCookies, "secure-cookies", c.SecureCookies, "Secure attribute on session cookies: auto, true, or false")
 	fs.BoolVar(&c.ScanOnStart, "scan-on-start", c.ScanOnStart, "reconcile the index with disk at boot")
 	fs.StringVar(&c.Watch, "watch", c.Watch, "filesystem watcher: auto, true, or false")

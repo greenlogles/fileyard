@@ -279,6 +279,11 @@ func (s *Server) Handler() http.Handler {
 	authed.HandleFunc("POST /api/admin/selfcheck", s.requireAdmin(s.handleAdminSelfCheck))
 	authed.HandleFunc("GET /api/admin/settings", s.requireAdmin(s.handleAdminGetSettings))
 	authed.HandleFunc("PUT /api/admin/settings/{key}", s.requireAdmin(s.handleAdminUpdateSetting))
+	authed.HandleFunc("GET /api/admin/blocked-ips", s.requireAdmin(s.handleAdminBlockedIPs))
+	authed.HandleFunc("DELETE /api/admin/blocked-ips/{ip}", s.requireAdmin(s.handleAdminUnblockIP))
+	authed.HandleFunc("GET /api/admin/login-allowlist", s.requireAdmin(s.handleAdminListAllowlist))
+	authed.HandleFunc("POST /api/admin/login-allowlist", s.requireAdmin(s.handleAdminAddAllowlist))
+	authed.HandleFunc("DELETE /api/admin/login-allowlist", s.requireAdmin(s.handleAdminRemoveAllowlist))
 	authed.HandleFunc("GET /api/admin/audit", s.requireAdmin(s.handleAdminAuditLog))
 	authed.HandleFunc("GET /api/admin/audit/archives", s.requireAdmin(s.handleAdminAuditArchives))
 	authed.HandleFunc("GET /api/admin/audit/archives/{name}", s.requireAdmin(s.handleAdminAuditArchiveDownload))
@@ -737,7 +742,7 @@ func (s *Server) writeServiceErr(w http.ResponseWriter, r *http.Request, err err
 		errors.Is(err, vfs.ErrNameTooLong), errors.Is(err, vfs.ErrPathTooLong):
 		writeErr(w, http.StatusBadRequest, err.Error())
 	case errors.Is(err, auth.ErrWeakPassword), errors.Is(err, auth.ErrInvalidEmail),
-		errors.Is(err, space.ErrInvalidName), errors.Is(err, space.ErrInvalidSlug):
+		errors.Is(err, space.ErrInvalidName), errors.Is(err, space.ErrInvalidSlug), errors.Is(err, auth.ErrInvalidCIDR):
 		writeErr(w, http.StatusBadRequest, err.Error())
 	case errors.Is(err, space.ErrSlugTaken):
 		writeErr(w, http.StatusConflict, err.Error())

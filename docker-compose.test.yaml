@@ -31,6 +31,12 @@ services:
       DORMER_LOG_LEVEL: ${DORMER_LOG_LEVEL:-info}
       DORMER_BASE_URL: ${DORMER_BASE_URL:-}
       DORMER_TRUST_PROXY: ${DORMER_TRUST_PROXY:-false}
+      # Addresses or networks, comma-separated, never locked out for failed
+      # sign-ins (the admin panel lists them read-only), and whether the built-in
+      # private ranges count. Turn the latter off behind a proxy that does not
+      # pass the client address.
+      DORMER_LOGIN_ALLOW_CIDRS: ${DORMER_LOGIN_ALLOW_CIDRS:-}
+      DORMER_LOGIN_ALLOW_PRIVATE: ${DORMER_LOGIN_ALLOW_PRIVATE:-true}
       DORMER_PUBLIC_UPLOAD_MAX_BYTES: ${DORMER_PUBLIC_UPLOAD_MAX_BYTES:-268435456}
       DORMER_MCP: ${DORMER_MCP:-false}
       DORMER_MCP_WORKERS: ${DORMER_MCP_WORKERS:-}

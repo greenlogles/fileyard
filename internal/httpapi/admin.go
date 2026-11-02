@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"github.com/greenlogles/dormer/internal/audit"
+	"github.com/greenlogles/dormer/internal/auth"
 	"github.com/greenlogles/dormer/internal/config"
 	"github.com/greenlogles/dormer/internal/index"
 	"github.com/greenlogles/dormer/internal/notify"
@@ -215,6 +216,84 @@ func (s *Server) handleAdminRevokeInvite(w http.ResponseWriter, r *http.Request)
 		s.writeServiceErr(w, r, err)
 		return
 	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+func (s *Server) handleAdminBlockedIPs(w http.ResponseWriter, r *http.Request) {
+	ips, err := s.auth.ListBlockedIPs(r.Context())
+	if err != nil {
+		s.writeServiceErr(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ips": ips})
+}
+
+func (s *Server) handleAdminUnblockIP(w http.ResponseWriter, r *http.Request) {
+	admin := userFrom(r.Context())
+	ip := r.PathValue("ip")
+	if err := s.auth.UnblockIP(r.Context(), ip); err != nil {
+		if errors.Is(err, auth.ErrNotFound) {
+			writeErr(w, http.StatusNotFound, "that address is not blocked")
+			return
+		}
+		s.writeServiceErr(w, r, err)
+		return
+	}
+	s.audit.Record(r.Context(), audit.Entry{
+		UserID: admin.ID, Action: audit.ActionIPUnblocked, IP: s.clientIP(r), Detail: ip,
+	})
+	w.WriteHeader(http.StatusNoContent)
+}
+
+func (s *Server) handleAdminListAllowlist(w http.ResponseWriter, r *http.Request) {
+	entries, err := s.auth.ListAllowlist(r.Context())
+	if err != nil {
+		s.writeServiceErr(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"entries": entries})
+}
+
+func (s *Server) handleAdminAddAllowlist(w http.ResponseWriter, r *http.Request) {
+	admin := userFrom(r.Context())
+	var req struct {
+		CIDR string `json:"cidr"`
+		Note string `json:"note"`
+	}
+	if err := decodeJSON(r, &req); err != nil {
+		writeErr(w, http.StatusBadRequest, "invalid request body")
+		return
+	}
+	cidr, err := s.auth.AddAllowlist(r.Context(), req.CIDR, req.Note)
+	if err != nil {
+		s.writeServiceErr(w, r, err)
+		return
+	}
+	s.audit.Record(r.Context(), audit.Entry{
+		UserID: admin.ID, Action: audit.ActionAllowlistAdded, IP: s.clientIP(r), Detail: cidr,
+	})
+	writeJSON(w, http.StatusCreated, map[string]string{"cidr": cidr})
+}
+
+// The network is a query parameter, not a path segment: it contains a slash.
+func (s *Server) handleAdminRemoveAllowlist(w http.ResponseWriter, r *http.Request) {
+	admin := userFrom(r.Context())
+	cidr := r.URL.Query().Get("cidr")
+	if err := s.auth.RemoveAllowlist(r.Context(), cidr); err != nil {
+		if errors.Is(err, auth.ErrNotFound) {
+			writeErr(w, http.StatusNotFound, "that network is not on the list")
+			return
+		}
+		if errors.Is(err, auth.ErrAllowlistPinned) {
+			writeErr(w, http.StatusConflict, err.Error())
+			return
+		}
+		s.writeServiceErr(w, r, err)
+		return
+	}
+	s.audit.Record(r.Context(), audit.Entry{
+		UserID: admin.ID, Action: audit.ActionAllowlistGone, IP: s.clientIP(r), Detail: cidr,
+	})
 	w.WriteHeader(http.StatusNoContent)
 }
 
