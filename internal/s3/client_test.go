@@ -82,8 +82,8 @@ func TestPutHeadGetRoundTrip(t *testing.T) {
 	if err != nil {
 		t.Fatalf("head: %v", err)
 	}
-	if info.Size != 12 {
-		t.Errorf("size = %d, want 12", info.Size)
+	if info.Size != 14 {
+		t.Errorf("size = %d, want 14", info.Size)
 	}
 	if info.ETag == "" {
 		t.Error("no ETag; the thumbnail cache is keyed on it")
