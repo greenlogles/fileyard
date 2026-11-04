@@ -7,9 +7,9 @@ import (
 	"os"
 	"strconv"
 
-	"github.com/greenlogles/dormer/internal/space"
-	"github.com/greenlogles/dormer/internal/storage"
-	"github.com/greenlogles/dormer/internal/version"
+	"github.com/greenlogles/fileyard/internal/space"
+	"github.com/greenlogles/fileyard/internal/storage"
+	"github.com/greenlogles/fileyard/internal/version"
 )
 
 // versionsEnabled resolves whether a space keeps history.
@@ -51,7 +51,7 @@ func (s *Server) handleListVersions(w http.ResponseWriter, r *http.Request) {
 	// Said plainly rather than left for someone to discover: a file changed by
 	// rsync or SMB has no version, because the old bytes were gone before this
 	// server heard about it.
-	note := "Versions are kept when a file is replaced through Dormer. " +
+	note := "Versions are kept when a file is replaced through FileYard. " +
 		"Changes made directly on disk cannot be versioned."
 	if supported, reason := s.spaces.VersioningSupported(r.Context(), spaceID); !supported {
 		note = reason

@@ -15,9 +15,9 @@
 // engine and the materialization layer are separate processes, and the split
 // runs straight through this package:
 //
-//	dormer-sync (Go)          the engine: journal, transfers, conflicts
+//	fileyard-sync (Go)          the engine: journal, transfers, conflicts
 //	     |  local IPC
-//	DormerFileProvider.appex  a thin Swift extension the OS launches
+//	FileYardFileProvider.appex  a thin Swift extension the OS launches
 //
 // The extension must stay thin. Every decision -- what changed, what to fetch,
 // how to resolve a conflict -- belongs in the Go engine, because that is the

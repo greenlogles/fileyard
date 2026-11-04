@@ -18,8 +18,8 @@ import (
 	"log/slog"
 	"time"
 
-	"github.com/greenlogles/dormer/internal/auth"
-	"github.com/greenlogles/dormer/internal/db"
+	"github.com/greenlogles/fileyard/internal/auth"
+	"github.com/greenlogles/fileyard/internal/db"
 )
 
 type Kind string
@@ -49,7 +49,7 @@ var ErrMailNotConfigured = errors.New("email is not configured on this server")
 
 // appName is used in outgoing mail. Kept here rather than importing config to
 // avoid a cycle; config.AppName is the source of truth.
-const appName = "Dormer"
+const appName = "FileYard"
 
 // Mailer delivers a notification by email. Implementations must be safe to call
 // from a goroutine and must not block for long.
@@ -172,12 +172,12 @@ func render(e Event, baseURL string) (subject, body string) {
 		subject = fmt.Sprintf("%s accepted your invitation", who)
 		body = fmt.Sprintf("%s has created an account.", who)
 	default:
-		subject = "Notification from Dormer"
+		subject = "Notification from FileYard"
 		body = e.Detail
 	}
 
 	if baseURL != "" {
-		body += "\n\nOpen Dormer: " + baseURL
+		body += "\n\nOpen FileYard: " + baseURL
 	}
 	body += "\n"
 	return subject, body

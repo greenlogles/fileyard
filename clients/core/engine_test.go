@@ -13,7 +13,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/greenlogles/dormer/clients/vfs"
+	"github.com/greenlogles/fileyard/clients/vfs"
 )
 
 // These cover the engine on its own: a fake server on one side and a recording
@@ -107,7 +107,7 @@ type fakeServer struct {
 func (s *fakeServer) start(t *testing.T) *Client {
 	t.Helper()
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Header.Get("Authorization") != "Bearer dmr_test" {
+		if r.Header.Get("Authorization") != "Bearer fyd_test" {
 			w.WriteHeader(http.StatusUnauthorized)
 			json.NewEncoder(w).Encode(map[string]string{"error": "bad token"})
 			return
@@ -146,7 +146,7 @@ func (s *fakeServer) start(t *testing.T) *Client {
 	}))
 	t.Cleanup(srv.Close)
 
-	c, err := New(srv.URL, "dmr_test")
+	c, err := New(srv.URL, "fyd_test")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -529,7 +529,7 @@ func TestARejectedCredentialStopsTheLoop(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	c, err := New(srv.URL, "dmr_revoked")
+	c, err := New(srv.URL, "fyd_revoked")
 	if err != nil {
 		t.Fatal(err)
 	}

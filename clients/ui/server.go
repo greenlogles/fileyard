@@ -356,7 +356,7 @@ func (s *Server) checkHost(next http.Handler) http.Handler {
 // it does, without a CORS preflight this server never answers.
 func (s *Server) guard(next http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		got := r.Header.Get("X-Dormer-Local-Token")
+		got := r.Header.Get("X-FileYard-Local-Token")
 		if subtle.ConstantTimeCompare([]byte(got), []byte(s.token)) != 1 {
 			http.Error(w, "unauthorized", http.StatusUnauthorized)
 			return
@@ -575,7 +575,7 @@ func (s *Server) handleLogs(w http.ResponseWriter, r *http.Request) {
 
 // --- where the address and token live ---------------------------------------
 
-// Endpoint is what a second process -- the tray, or `dormer-sync ui` -- needs to
+// Endpoint is what a second process -- the tray, or `fileyard-sync ui` -- needs to
 // reach a running daemon.
 type Endpoint struct {
 	URL   string `json:"url"`
@@ -639,10 +639,10 @@ func ConfigDir() (string, error) {
 	if err != nil {
 		return "", fmt.Errorf("locate the configuration directory: %w", err)
 	}
-	name := "dormer-sync"
+	name := "fileyard-sync"
 	if runtime.GOOS == "windows" || runtime.GOOS == "darwin" {
 		// Both conventionally use a capitalised vendor-style directory name.
-		name = "Dormer"
+		name = "FileYard"
 	}
 	return filepath.Join(base, name), nil
 }

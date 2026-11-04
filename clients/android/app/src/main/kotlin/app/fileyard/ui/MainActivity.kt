@@ -1,0 +1,172 @@
+package app.fileyard.ui
+
+import android.Manifest
+import android.os.Build
+import android.os.Bundle
+import android.content.Intent
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.compose.setContent
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.layout.padding
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.Backup
+import androidx.compose.material.icons.outlined.Folder
+import androidx.compose.material.icons.outlined.Sync
+import androidx.compose.material3.Icon
+import androidx.compose.material3.NavigationBar
+import androidx.compose.material3.NavigationBarItem
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.platform.LocalContext
+import androidx.lifecycle.viewmodel.compose.viewModel
+import app.fileyard.backup.BackupWorker
+import app.fileyard.sync.SyncWorker
+
+class MainActivity : ComponentActivity() {
+    var conflictIntent by mutableStateOf(-1L)
+        private set
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        conflictIntent = intent?.getLongExtra("sync_conflict", -1L) ?: -1L
+        setContent {
+            FileYardTheme {
+                Surface {
+                    App()
+                }
+            }
+        }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        conflictIntent = intent.getLongExtra("sync_conflict", -1L)
+    }
+}
+
+@androidx.compose.runtime.Composable
+private fun App() {
+    val vm: AppViewModel = viewModel()
+    val activity = LocalContext.current as MainActivity
+
+    LaunchedEffect(activity.conflictIntent) {
+        if (activity.conflictIntent != -1L) {
+            vm.openSync()
+        }
+    }
+
+    val permissions = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestMultiplePermissions()
+    ) { /* A refusal is not fatal: the backup reports what it could not read. */ }
+
+    val filePicker = rememberLauncherForActivityResult(
+        ActivityResultContracts.OpenMultipleDocuments()
+    ) { uris -> if (uris.isNotEmpty()) vm.uploadFiles(uris) }
+
+    val folderUploadPicker = rememberLauncherForActivityResult(
+        ActivityResultContracts.OpenDocumentTree()
+    ) { uri -> if (uri != null) vm.uploadFolder(uri) }
+
+    val vaultPicker = rememberLauncherForActivityResult(
+        ActivityResultContracts.OpenDocumentTree()
+    ) { uri -> if (uri != null) {
+        vm.selectedVault(uri)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) permissions.launch(arrayOf(Manifest.permission.POST_NOTIFICATIONS))
+    } }
+
+    LaunchedEffect(vm.prefs.signedIn) {
+        if (vm.prefs.signedIn) {
+            vm.refresh()
+            // Re-assert the schedule on every launch. WorkManager keeps it
+            // across reboots, but an app that was force-stopped has had its
+            // work cancelled by the system and would otherwise show a switch
+            // that says "on" above nothing at all.
+            BackupWorker.schedule(vm.getApplication(), vm.prefs)
+            SyncWorker.schedule(vm.getApplication())
+        }
+    }
+
+    val current = vm.screen
+    if (current is Screen.SignIn) {
+        SignInScreen(vm)
+        return
+    }
+
+    Scaffold(
+        bottomBar = {
+            NavigationBar {
+                NavigationBarItem(
+                    selected = current is Screen.Sync,
+                    onClick = { vm.openSync() },
+                    icon = { Icon(Icons.Outlined.Sync, contentDescription = null) },
+                    label = { Text("Sync") },
+                )
+                NavigationBarItem(
+                    selected = current is Screen.Home || current is Screen.Browse,
+                    onClick = { vm.openFiles() },
+                    icon = { Icon(Icons.Outlined.Folder, contentDescription = null) },
+                    label = { Text("Files") },
+                )
+                NavigationBarItem(
+                    selected = current is Screen.Settings,
+                    onClick = { vm.openSettings() },
+                    icon = { Icon(Icons.Outlined.Backup, contentDescription = null) },
+                    label = { Text("Backup") },
+                )
+            }
+        },
+    ) { contentPadding ->
+        Surface(modifier = androidx.compose.ui.Modifier.padding(contentPadding)) {
+            when (val screen = current) {
+                is Screen.SignIn -> Unit
+                is Screen.Home -> HomeScreen(vm)
+                is Screen.Settings -> {
+                    BackHandler { vm.closeSettings() }
+                    SettingsScreen(vm, onRequestPermissions = { permissions.launch(mediaPermissions()) }, onBack = { vm.closeSettings() })
+                }
+                is Screen.Sync -> SyncScreen(vm, onChooseVault = { vaultPicker.launch(null) })
+                is Screen.Browse -> {
+                    // Built here rather than alongside the view model: a client cannot
+                    // be constructed before there is a server address, and on first
+                    // launch there is not one.
+                    val thumbs = remember(vm.prefs.serverUrl, vm.prefs.token) { ThumbLoader(vm.client()) }
+                    // Disabled at the space root: there is nothing above it to go
+                    // "up" to, so back falls through to the system's own behavior.
+                    BackHandler(enabled = screen.path.isNotEmpty()) { vm.up() }
+                    BrowseScreen(
+                        vm, screen.space, screen.path, thumbs,
+                        onUploadFiles = { filePicker.launch(arrayOf("*/*")) },
+                        onUploadFolder = { folderUploadPicker.launch(null) },
+                    )
+                }
+            }
+        }
+    }
+}
+
+/**
+ * The camera-roll permissions for this device.
+ *
+ * Split at 33, where one storage permission became per-type ones, and
+ * notifications became a runtime permission -- without which a foreground
+ * upload has no notification to show and the OS refuses to start it.
+ */
+private fun mediaPermissions(): Array<String> = buildList {
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+        add(Manifest.permission.READ_MEDIA_IMAGES)
+        add(Manifest.permission.READ_MEDIA_VIDEO)
+        add(Manifest.permission.POST_NOTIFICATIONS)
+    } else {
+        add(Manifest.permission.READ_EXTERNAL_STORAGE)
+    }
+    add(Manifest.permission.ACCESS_MEDIA_LOCATION)
+}.toTypedArray()

@@ -50,7 +50,7 @@ RUN --mount=type=cache,target=/go/pkg/mod \
     go build \
       -trimpath \
       -ldflags="-s -w -X main.version=${VERSION} -X main.commit=${COMMIT}" \
-      -o /out/dormer ./cmd/dormer
+      -o /out/fileyard ./cmd/fileyard
 
 
 # ---- stage 3: test runner (docker compose run --rm test) -------------------
@@ -73,7 +73,7 @@ CMD ["go", "test", "./...", "-count=1"]
 # LAST stage, and a scratch image with no entrypoint fails at `docker run` with
 # a bare "no command specified". The runnable image must come last.
 FROM scratch AS export
-COPY --from=go-builder /out/dormer /dormer
+COPY --from=go-builder /out/fileyard /fileyard
 
 
 # ---- stage 5: runtime (default target) -------------------------------------
@@ -82,9 +82,9 @@ FROM alpine:3.21 AS runtime
 # su-exec drops privileges in the entrypoint when PUID/PGID are used. Everything
 # else is a runtime necessity, not a convenience.
 RUN apk add --no-cache ca-certificates tzdata wget su-exec && \
-    adduser -D -u 1000 -h /data dormer
+    adduser -D -u 1000 -h /data fileyard
 
-COPY --from=go-builder /out/dormer /usr/local/bin/dormer
+COPY --from=go-builder /out/fileyard /usr/local/bin/fileyard
 COPY docker-entrypoint.sh /usr/local/bin/docker-entrypoint.sh
 RUN chmod +x /usr/local/bin/docker-entrypoint.sh
 
@@ -95,11 +95,11 @@ WORKDIR /data
 # Non-root by default. Override with `user:` in compose to run as another uid,
 # or start as root with PUID/PGID and the entrypoint will adopt those ids and
 # drop privileges before starting the server. The server never runs as root.
-USER dormer
+USER fileyard
 
 EXPOSE 8080
-ENV DORMER_ADDR=":8080" \
-    DORMER_DATA="/data"
+ENV FILEYARD_ADDR=":8080" \
+    FILEYARD_DATA="/data"
 
 HEALTHCHECK --interval=30s --timeout=3s --start-period=5s --retries=3 \
     CMD wget -qO- http://127.0.0.1:8080/healthz || exit 1

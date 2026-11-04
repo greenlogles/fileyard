@@ -12,7 +12,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/greenlogles/dormer/internal/s3"
+	"github.com/greenlogles/fileyard/internal/s3"
 )
 
 // Every backend has to behave the same way, or a feature written against the
@@ -22,8 +22,8 @@ import (
 // The S3 pass needs a real server, since object-store semantics cannot be
 // faked convincingly enough to be worth trusting:
 //
-//	DORMER_TEST_S3_ENDPOINT=http://127.0.0.1:19000 \
-//	  DORMER_TEST_S3_KEY=... DORMER_TEST_S3_SECRET=... go test ./internal/storage/
+//	FILEYARD_TEST_S3_ENDPOINT=http://127.0.0.1:19000 \
+//	  FILEYARD_TEST_S3_KEY=... FILEYARD_TEST_S3_SECRET=... go test ./internal/storage/
 func eachBackend(t *testing.T, fn func(t *testing.T, b Backend)) {
 	t.Helper()
 
@@ -36,16 +36,16 @@ func eachBackend(t *testing.T, fn func(t *testing.T, b Backend)) {
 	})
 
 	t.Run("s3", func(t *testing.T) {
-		endpoint := os.Getenv("DORMER_TEST_S3_ENDPOINT")
+		endpoint := os.Getenv("FILEYARD_TEST_S3_ENDPOINT")
 		if endpoint == "" {
-			t.Skip("set DORMER_TEST_S3_ENDPOINT to run the S3 conformance pass")
+			t.Skip("set FILEYARD_TEST_S3_ENDPOINT to run the S3 conformance pass")
 		}
-		bucket := fmt.Sprintf("dormer-conf-%d", time.Now().UnixNano())
+		bucket := fmt.Sprintf("fileyard-conf-%d", time.Now().UnixNano())
 		client, err := s3.New(s3.Config{
 			Endpoint:  endpoint,
 			Bucket:    bucket,
-			AccessKey: os.Getenv("DORMER_TEST_S3_KEY"),
-			SecretKey: os.Getenv("DORMER_TEST_S3_SECRET"),
+			AccessKey: os.Getenv("FILEYARD_TEST_S3_KEY"),
+			SecretKey: os.Getenv("FILEYARD_TEST_S3_SECRET"),
 			PathStyle: true,
 		}, nil)
 		if err != nil {
@@ -70,8 +70,8 @@ func createBucket(c *s3.Client) error {
 	}
 	req.ContentLength = 0
 	s3.Sign(req, s3.Credentials{
-		AccessKey: os.Getenv("DORMER_TEST_S3_KEY"),
-		SecretKey: os.Getenv("DORMER_TEST_S3_SECRET"),
+		AccessKey: os.Getenv("FILEYARD_TEST_S3_KEY"),
+		SecretKey: os.Getenv("FILEYARD_TEST_S3_SECRET"),
 	}, "us-east-1", s3.EmptyPayload, time.Now())
 	resp, err := http.DefaultClient.Do(req)
 	if err != nil {

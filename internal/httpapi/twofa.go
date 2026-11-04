@@ -4,8 +4,8 @@ import (
 	"errors"
 	"net/http"
 
-	"github.com/greenlogles/dormer/internal/audit"
-	"github.com/greenlogles/dormer/internal/twofa"
+	"github.com/greenlogles/fileyard/internal/audit"
+	"github.com/greenlogles/fileyard/internal/twofa"
 )
 
 // handleLoginTwoFactor completes a sign-in that stopped at the second factor.

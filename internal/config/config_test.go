@@ -13,7 +13,7 @@ func TestNormalizeCookieSecure(t *testing.T) {
 		{"AUTO", CookieSecureAuto, true},
 		{" auto ", CookieSecureAuto, true},
 		// The old boolean spellings still parse: an existing compose file or
-		// systemd unit carrying DORMER_SECURE_COOKIES=true must not fail to
+		// systemd unit carrying FILEYARD_SECURE_COOKIES=true must not fail to
 		// start after the flag became tri-state.
 		{"true", CookieSecureOn, true},
 		{"1", CookieSecureOn, true},
@@ -84,7 +84,7 @@ func TestRescanIntervalPinning(t *testing.T) {
 		{
 			name: "environment pins it",
 			env:  "45m", envSet: true,
-			editable: false, pinnedBy: "DORMER_RESCAN_INTERVAL",
+			editable: false, pinnedBy: "FILEYARD_RESCAN_INTERVAL",
 		},
 		{
 			name:     "flag pins it",
@@ -104,7 +104,7 @@ func TestRescanIntervalPinning(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			if tt.envSet {
-				t.Setenv("DORMER_RESCAN_INTERVAL", tt.env)
+				t.Setenv("FILEYARD_RESCAN_INTERVAL", tt.env)
 			}
 			c, err := Load(tt.args)
 			if err != nil {
@@ -209,8 +209,8 @@ func TestLoginAllowSettings(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			t.Setenv("DORMER_LOGIN_ALLOW_CIDRS", tt.cidrsEnv)
-			t.Setenv("DORMER_LOGIN_ALLOW_PRIVATE", tt.privateEnv)
+			t.Setenv("FILEYARD_LOGIN_ALLOW_CIDRS", tt.cidrsEnv)
+			t.Setenv("FILEYARD_LOGIN_ALLOW_PRIVATE", tt.privateEnv)
 			c, err := Load(tt.args)
 			if err != nil {
 				t.Fatal(err)

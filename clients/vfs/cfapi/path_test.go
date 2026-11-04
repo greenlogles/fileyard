@@ -93,8 +93,8 @@ func TestIsWindowsAbs(t *testing.T) {
 }
 
 func TestRelFromNormalizedPathOrdinaryFile(t *testing.T) {
-	root := `\Device\HarddiskVolume3\Users\alex\AppData\Local\Temp\dormer-abc123`
-	normalized := `\Device\HarddiskVolume3\Users\alex\AppData\Local\Temp\dormer-abc123\Documents\report.pdf`
+	root := `\Device\HarddiskVolume3\Users\alex\AppData\Local\Temp\fileyard-abc123`
+	normalized := `\Device\HarddiskVolume3\Users\alex\AppData\Local\Temp\fileyard-abc123\Documents\report.pdf`
 	got, err := relFromNormalizedPath(normalized, root)
 	if err != nil {
 		t.Fatalf("relFromNormalizedPath: %v", err)
@@ -105,8 +105,8 @@ func TestRelFromNormalizedPathOrdinaryFile(t *testing.T) {
 }
 
 func TestRelFromNormalizedPathMountRootItself(t *testing.T) {
-	root := `\Device\HarddiskVolume3\Users\alex\AppData\Local\Temp\dormer-abc123`
-	normalized := `\Device\HarddiskVolume3\Users\alex\AppData\Local\Temp\dormer-abc123`
+	root := `\Device\HarddiskVolume3\Users\alex\AppData\Local\Temp\fileyard-abc123`
+	normalized := `\Device\HarddiskVolume3\Users\alex\AppData\Local\Temp\fileyard-abc123`
 	got, err := relFromNormalizedPath(normalized, root)
 	if err != nil {
 		t.Fatalf("relFromNormalizedPath: %v", err)
@@ -117,7 +117,7 @@ func TestRelFromNormalizedPathMountRootItself(t *testing.T) {
 }
 
 func TestRelFromNormalizedPathRejectsOutsideMount(t *testing.T) {
-	root := `\Device\HarddiskVolume3\Users\alex\AppData\Local\Temp\dormer-abc123`
+	root := `\Device\HarddiskVolume3\Users\alex\AppData\Local\Temp\fileyard-abc123`
 	normalized := `\Device\HarddiskVolume3\Users\alex\Documents\somethingElse.txt`
 	if _, err := relFromNormalizedPath(normalized, root); err == nil {
 		t.Error("relFromNormalizedPath succeeded for a path outside the mount root")
@@ -125,26 +125,26 @@ func TestRelFromNormalizedPathRejectsOutsideMount(t *testing.T) {
 }
 
 // A sibling folder that merely shares the mount root as a string prefix
-// (dormer-abc123-old vs dormer-abc123) must not be treated as being under
+// (fileyard-abc123-old vs fileyard-abc123) must not be treated as being under
 // the mount -- this is the same class of bug descend's own "/" check
 // guards against.
 func TestRelFromNormalizedPathRejectsPrefixCollision(t *testing.T) {
-	root := `\Device\HarddiskVolume3\Users\alex\AppData\Local\Temp\dormer-abc123`
-	normalized := `\Device\HarddiskVolume3\Users\alex\AppData\Local\Temp\dormer-abc123-old\file.txt`
+	root := `\Device\HarddiskVolume3\Users\alex\AppData\Local\Temp\fileyard-abc123`
+	normalized := `\Device\HarddiskVolume3\Users\alex\AppData\Local\Temp\fileyard-abc123-old\file.txt`
 	if _, err := relFromNormalizedPath(normalized, root); err == nil {
 		t.Error("relFromNormalizedPath accepted a sibling directory that merely shares a string prefix")
 	}
 }
 
 func TestRelFromNormalizedPathRejectsEmpty(t *testing.T) {
-	if _, err := relFromNormalizedPath("", `\Device\HarddiskVolume3\Users\alex\dormer`); err == nil {
+	if _, err := relFromNormalizedPath("", `\Device\HarddiskVolume3\Users\alex\fileyard`); err == nil {
 		t.Error("relFromNormalizedPath succeeded on an empty NormalizedPath")
 	}
 }
 
 func TestRelFromNormalizedPathIsCaseInsensitive(t *testing.T) {
-	root := `\Device\HarddiskVolume3\Users\Alex\Dormer`
-	normalized := `\device\harddiskvolume3\users\alex\dormer\REPORT.PDF`
+	root := `\Device\HarddiskVolume3\Users\Alex\FileYard`
+	normalized := `\device\harddiskvolume3\users\alex\fileyard\REPORT.PDF`
 	got, err := relFromNormalizedPath(normalized, root)
 	if err != nil || got != "REPORT.PDF" {
 		t.Errorf("relFromNormalizedPath = %q, %v", got, err)
@@ -152,8 +152,8 @@ func TestRelFromNormalizedPathIsCaseInsensitive(t *testing.T) {
 }
 
 func TestRelFromVolumePathHandlesRenameSource(t *testing.T) {
-	root := "/Users/alex/AppData/Local/Temp/dormer-abc123"
-	source := `\Users\alex\AppData\Local\Temp\dormer-abc123\Documents\report.pdf`
+	root := "/Users/alex/AppData/Local/Temp/fileyard-abc123"
+	source := `\Users\alex\AppData\Local\Temp\fileyard-abc123\Documents\report.pdf`
 	got, err := relFromVolumePath(source, root)
 	if err != nil || got != "Documents/report.pdf" {
 		t.Errorf("relFromVolumePath = %q, %v", got, err)

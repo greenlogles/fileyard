@@ -27,7 +27,7 @@ function currentRoute(): Route {
 // Dismissal is keyed by the message, so a genuinely new mismatch warns again
 // rather than staying hidden behind an old dismissal.
 function OriginBanner({ hint }: { hint: string }) {
-  const key = "dormer.dismissedOriginHint";
+  const key = "fileyard.dismissedOriginHint";
   const [dismissed, setDismissed] = useState(() => localStorage.getItem(key) || "");
 
   if (!hint || dismissed === hint) return null;

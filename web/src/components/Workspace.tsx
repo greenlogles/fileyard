@@ -147,7 +147,7 @@ export function Workspace({ user, onSignOut }: { user: User; onSignOut: () => vo
       <aside id="primary-navigation" className={`sidebar${sidebarOpen ? " open" : ""}`}>
         <div className="sidebar-header">
           <span className="brand-mark"><Icon name="home" size={18} /></span>
-          <span className="grow">Dormer</span>
+          <span className="grow">FileYard</span>
         </div>
 
         <div className="sidebar-section">
@@ -392,7 +392,7 @@ function StorageUsage({ storage }: { storage: StorageSummary }) {
   const total = quota ? storage.quotaBytes : storage.usageBytes + storage.freeBytes;
   const percent = total > 0 ? Math.min(100, Math.max(0, used / total * 100)) : 0;
   return (
-    <div className="storage-summary" title={quota ? "Your account quota" : "Dormer usage and writable capacity"}>
+    <div className="storage-summary" title={quota ? "Your account quota" : "FileYard usage and writable capacity"}>
       <div className="storage-summary-row">
         <span>Your storage</span>
         <span>{Math.round(percent)}%</span>

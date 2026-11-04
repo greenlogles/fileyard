@@ -8,8 +8,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/greenlogles/dormer/internal/db"
-	"github.com/greenlogles/dormer/internal/dbtest"
+	"github.com/greenlogles/fileyard/internal/db"
+	"github.com/greenlogles/fileyard/internal/dbtest"
 )
 
 type fakeMailer struct {
@@ -240,7 +240,7 @@ func TestRenderCoversEveryKind(t *testing.T) {
 
 	// With no base URL configured, no broken relative link is emitted.
 	_, body := render(Event{Kind: KindShareGrant, ActorName: "A", Path: "x"}, "")
-	if contains(body, "Open Dormer:") {
+	if contains(body, "Open FileYard:") {
 		t.Error("a link was rendered with no base URL configured")
 	}
 }

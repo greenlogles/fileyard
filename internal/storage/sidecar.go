@@ -10,8 +10,8 @@ import (
 	"sort"
 	"strings"
 
-	"github.com/greenlogles/dormer/internal/s3"
-	"github.com/greenlogles/dormer/internal/vfs"
+	"github.com/greenlogles/fileyard/internal/s3"
+	"github.com/greenlogles/fileyard/internal/vfs"
 )
 
 // SidecarStore moves user data between the visible tree and the per-space

@@ -1,15 +1,14 @@
-# Dormer
+# FileYard
 
 Self-hosted file server for homelabs. Single Go binary, embedded React UI, SQLite by
 default. See `SCOPE.md` for the full feature plan and the reasoning behind the
 architecture — read it before making design decisions.
 
-"Dormer" is a working name and may change; keep the name in one place
-(`internal/config`) rather than hardcoding it across the tree.
-
-**Naming candidate:** **Filestead** — evokes a stable, dependable home for files.
-A preliminary search found no relevant software or storage product using the name;
-trademark, domain, package, and registry availability still need formal verification.
+The name is **FileYard** (domain `fileyard.app`). Keep it in one place
+(`internal/config`) rather than hardcoding it across the tree. It replaced the
+working name "Dormer", which collided with an existing iOS app of that name.
+The GitHub user and Docker Hub user `fileyard` are held by others, so publish
+under a suffixed or org name. A trademark search (USPTO, EUIPO) has not been done.
 
 ## Build and run
 
@@ -106,7 +105,7 @@ restart the short settling period simply begins again.
 ## Layout
 
 ```
-cmd/dormer/          entrypoint, wiring, janitor
+cmd/fileyard/          entrypoint, wiring, janitor
 internal/vfs/        path validation -- everything from a client goes through this
 internal/storage/    Backend interface, local mirrored tree, and S3 object store
 internal/s3/         SigV4 signing and a minimal S3 client over net/http
@@ -225,9 +224,9 @@ scanning code works either way.
 Run the suite against Postgres before claiming a schema change works:
 
 ```bash
-docker run -d --name pg -e POSTGRES_PASSWORD=dormer -e POSTGRES_USER=dormer \
-  -e POSTGRES_DB=dormer -p 55432:5432 postgres:17-alpine
-DORMER_TEST_POSTGRES_DSN='postgres://dormer:dormer@127.0.0.1:55432/dormer?sslmode=disable' \
+docker run -d --name pg -e POSTGRES_PASSWORD=fileyard -e POSTGRES_USER=fileyard \
+  -e POSTGRES_DB=fileyard -p 55432:5432 postgres:17-alpine
+FILEYARD_TEST_POSTGRES_DSN='postgres://fileyard:fileyard@127.0.0.1:55432/fileyard?sslmode=disable' \
   go test ./...
 ```
 
@@ -259,7 +258,7 @@ Dialect traps already hit once each, so they are worth knowing:
   localStorage. `Secure` is per-request (`--secure-cookies=auto`), not
   unconditional: a browser discards a Secure cookie sent over plain HTTP, which
   breaks every LAN install while protecting nothing there.
-- App tokens (`dmr_` prefix) authenticate the JSON API as well as WebDAV, via
+- App tokens (`fyd_` prefix) authenticate the JSON API as well as WebDAV, via
   `Authorization: Bearer`. Bearer requests skip CSRF; **cookie requests never
   do**. The exemption is keyed on the header being present, not on the user or
   the route, because CSRF exists to defend ambient authority and a browser
@@ -495,7 +494,7 @@ pinned-configuration rule above exists to prevent.
 
 ## The container is never root
 
-`docker-entrypoint.sh` runs as `dormer` (uid 1000) by default. `PUID`/`PGID` are
+`docker-entrypoint.sh` runs as `fileyard` (uid 1000) by default. `PUID`/`PGID` are
 honoured only when the container is started as root, and the script drops
 privileges with `su-exec` before exec'ing the server. It deliberately does not
 chown the tree recursively: on a large library that costs minutes at every
@@ -566,7 +565,7 @@ Three things there are load-bearing:
   confident wrong number that costs the user's trust in every other number on
   the screen.
 
-Its `ProtocolTest` runs against a **real server** (`DORMER_TEST_URL`, skipped
+Its `ProtocolTest` runs against a **real server** (`FILEYARD_TEST_URL`, skipped
 without it) rather than a fake. That is what caught `POST /folder`: the spec
 documented a JSON body, the handler reads `?path=`, and a body-shaped request
 is not refused -- it creates the space root and returns 201. A fake written from
@@ -589,11 +588,11 @@ These are real and currently unfinished. Do not describe them as working.
   photo folder is visibly gradual.
 - **Canon CR3, Fuji RAF, Olympus ORF and Panasonic RW2 are written from their
   container formats and have never been tested against a real file.** DNG, NEF,
-  CR2 and ARW have. Point `DORMER_TEST_SAMPLES` at real files to check.
+  CR2 and ARW have. Point `FILEYARD_TEST_SAMPLES` at real files to check.
 - **Video transcoding**: none. Direct play only.
 - **Quotas**: not built.
 - **The virtual drive**: implemented for Windows (`clients/vfs/cfapi`), wired
-  into `cmd/dormer-sync`'s `startRunner` behind a GOOS split
+  into `cmd/fileyard-sync`'s `startRunner` behind a GOOS split
   (`virtual_windows.go` / `virtual_other.go`), but **not proven on real
   hardware** beyond the sync-root registration and `CfCreatePlaceholders`
   round trip -- see `clients/vfs/cfapi/doc.go` for exactly what has and has

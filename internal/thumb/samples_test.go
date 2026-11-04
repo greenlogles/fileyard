@@ -9,7 +9,7 @@ package thumb
 // preview in strip offsets, Canon's sensor data also beginning with a JPEG
 // marker) is one a hand-made fixture would not have contained.
 //
-// Point DORMER_TEST_SAMPLES at a directory of real photographs to run them.
+// Point FILEYARD_TEST_SAMPLES at a directory of real photographs to run them.
 // They skip otherwise, because the files are large and belong to whoever shot
 // them.
 
@@ -26,9 +26,9 @@ import (
 
 func samplesDir(t *testing.T) string {
 	t.Helper()
-	dir := os.Getenv("DORMER_TEST_SAMPLES")
+	dir := os.Getenv("FILEYARD_TEST_SAMPLES")
 	if dir == "" {
-		t.Skip("DORMER_TEST_SAMPLES is not set")
+		t.Skip("FILEYARD_TEST_SAMPLES is not set")
 	}
 	return dir
 }
@@ -117,7 +117,7 @@ func TestRealRawFilesYieldAPreview(t *testing.T) {
 		tested++
 	}
 	if tested == 0 {
-		t.Skip("no RAW files in DORMER_TEST_SAMPLES")
+		t.Skip("no RAW files in FILEYARD_TEST_SAMPLES")
 	}
 }
 
@@ -170,7 +170,7 @@ func TestRealFilesThumbnailEndToEnd(t *testing.T) {
 		tested++
 	}
 	if tested == 0 {
-		t.Skip("no thumbnailable files in DORMER_TEST_SAMPLES")
+		t.Skip("no thumbnailable files in FILEYARD_TEST_SAMPLES")
 	}
 }
 

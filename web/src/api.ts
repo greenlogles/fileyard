@@ -1,4 +1,4 @@
-// Typed client for the Dormer API.
+// Typed client for the FileYard API.
 //
 // The CSRF token is held in module scope and attached to every unsafe request.
 // It is deliberately not persisted: it lives as long as the tab, and a reload

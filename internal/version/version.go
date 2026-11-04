@@ -46,9 +46,9 @@ import (
 	"sync"
 	"time"
 
-	"github.com/greenlogles/dormer/internal/auth"
-	"github.com/greenlogles/dormer/internal/db"
-	"github.com/greenlogles/dormer/internal/vfs"
+	"github.com/greenlogles/fileyard/internal/auth"
+	"github.com/greenlogles/fileyard/internal/db"
+	"github.com/greenlogles/fileyard/internal/vfs"
 )
 
 // DirName is the sidecar subdirectory holding versions.

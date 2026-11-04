@@ -40,13 +40,13 @@ func TestParseIDTokenClaims(t *testing.T) {
 // The claim checks are what stand in for signature verification here, so each
 // one has to actually reject.
 func TestCheckClaims(t *testing.T) {
-	p := New(Config{Issuer: "https://auth.example.com", ClientID: "dormer"})
+	p := New(Config{Issuer: "https://auth.example.com", ClientID: "fileyard"})
 	future := float64(time.Now().Add(time.Hour).Unix())
 
 	base := func() map[string]any {
 		return map[string]any{
 			"iss": "https://auth.example.com", "sub": "person-1",
-			"aud": "dormer", "exp": future,
+			"aud": "fileyard", "exp": future,
 			"iat": float64(time.Now().Unix()), "nonce": "n1",
 		}
 	}
@@ -90,9 +90,9 @@ func TestCheckClaims(t *testing.T) {
 
 // A trailing slash on the issuer is a configuration detail, not a mismatch.
 func TestCheckClaimsIgnoresTrailingSlash(t *testing.T) {
-	p := New(Config{Issuer: "https://auth.example.com/", ClientID: "dormer"})
+	p := New(Config{Issuer: "https://auth.example.com/", ClientID: "fileyard"})
 	claims := map[string]any{
-		"iss": "https://auth.example.com", "sub": "person-1", "aud": "dormer",
+		"iss": "https://auth.example.com", "sub": "person-1", "aud": "fileyard",
 		"exp": float64(time.Now().Add(time.Hour).Unix()),
 		"iat": float64(time.Now().Unix()), "nonce": "n",
 	}
@@ -117,9 +117,9 @@ func TestClaimAudiences(t *testing.T) {
 		aud  any
 		want bool
 	}{
-		{"dormer", true},
+		{"fileyard", true},
 		{"other", false},
-		{[]any{"other", "dormer"}, true},
+		{[]any{"other", "fileyard"}, true},
 		{[]any{"other"}, false},
 		{[]any{}, false},
 		{nil, false},
@@ -127,18 +127,18 @@ func TestClaimAudiences(t *testing.T) {
 	}
 	for _, tt := range tests {
 		got, ok := claimAudiences(tt.aud)
-		contains := ok && containsString(got, "dormer")
+		contains := ok && containsString(got, "fileyard")
 		if contains != tt.want {
-			t.Errorf("claimAudiences(%#v) contains dormer = %v, want %v", tt.aud, contains, tt.want)
+			t.Errorf("claimAudiences(%#v) contains fileyard = %v, want %v", tt.aud, contains, tt.want)
 		}
 	}
 }
 
 func TestAuthorizedPartyIsRequiredForMultipleAudiences(t *testing.T) {
-	p := New(Config{Issuer: "https://auth.example.com", ClientID: "dormer"})
+	p := New(Config{Issuer: "https://auth.example.com", ClientID: "fileyard"})
 	base := map[string]any{
 		"iss": "https://auth.example.com", "sub": "person-1",
-		"aud": []any{"dormer", "another-client"},
+		"aud": []any{"fileyard", "another-client"},
 		"exp": float64(time.Now().Add(time.Hour).Unix()),
 		"iat": float64(time.Now().Unix()), "nonce": "n",
 	}
@@ -149,7 +149,7 @@ func TestAuthorizedPartyIsRequiredForMultipleAudiences(t *testing.T) {
 	if err := p.checkClaims(base, "n"); err == nil {
 		t.Fatal("an azp naming another client was accepted")
 	}
-	base["azp"] = "dormer"
+	base["azp"] = "fileyard"
 	if err := p.checkClaims(base, "n"); err != nil {
 		t.Fatalf("the correct azp was rejected: %v", err)
 	}
@@ -202,11 +202,11 @@ func TestIsAdminAndManagesAdmin(t *testing.T) {
 		t.Error("without configured groups nothing confers admin")
 	}
 
-	p := New(Config{Issuer: "https://x", ClientID: "c", AdminGroups: []string{"dormer-admins"}})
+	p := New(Config{Issuer: "https://x", ClientID: "c", AdminGroups: []string{"fileyard-admins"}})
 	if !p.ManagesAdmin() {
 		t.Error("configured admin groups should manage admin")
 	}
-	if !p.IsAdmin(&Identity{Groups: []string{"other", "DORMER-ADMINS"}}) {
+	if !p.IsAdmin(&Identity{Groups: []string{"other", "FILEYARD-ADMINS"}}) {
 		t.Error("group matching should be case-insensitive")
 	}
 	if p.IsAdmin(&Identity{Groups: []string{"users"}}) {

@@ -11,8 +11,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/greenlogles/dormer/internal/db"
-	"github.com/greenlogles/dormer/internal/dbtest"
+	"github.com/greenlogles/fileyard/internal/db"
+	"github.com/greenlogles/fileyard/internal/dbtest"
 )
 
 func newLogger(t *testing.T, archive string) (*Logger, *db.DB) {
@@ -168,7 +168,7 @@ func TestOpenArchiveRejectsTraversal(t *testing.T) {
 	l, _ := newLogger(t, t.TempDir())
 	for _, name := range []string{
 		"../../etc/passwd", "audit-../../x.jsonl", "/etc/passwd",
-		"dormer.db", "audit.txt", "",
+		"fileyard.db", "audit.txt", "",
 	} {
 		if f, err := l.OpenArchive(name); err == nil {
 			f.Close()

@@ -6,7 +6,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/greenlogles/dormer/internal/db"
+	"github.com/greenlogles/fileyard/internal/db"
 )
 
 // The change journal answers a sync client's only interesting question: what

@@ -13,12 +13,12 @@ import (
 	"strings"
 	"time"
 
-	"github.com/greenlogles/dormer/internal/apidocs"
+	"github.com/greenlogles/fileyard/internal/apidocs"
 )
 
 // AppName is the product name. It is referenced here rather than hardcoded across
 // the tree because the name is still provisional (see SCOPE.md 8).
-const AppName = "Dormer"
+const AppName = "FileYard"
 
 // Accepted values for Watch. The same spellings as SecureCookies, so a user
 // does not have to remember which knob takes which words.
@@ -280,14 +280,14 @@ func Default() Config {
 }
 
 // Load resolves configuration. Flags win over environment, environment wins over
-// defaults. Every flag has a DORMER_-prefixed environment equivalent.
+// defaults. Every flag has a FILEYARD_-prefixed environment equivalent.
 func Load(args []string) (Config, error) {
 	return LoadWith(args, nil)
 }
 
 // LoadWith is Load plus a hook to register extra flags on the same FlagSet.
 //
-// Subcommands use this so that `dormer backup --data /srv --out f.db` parses in
+// Subcommands use this so that `fileyard backup --data /srv --out f.db` parses in
 // one pass. Giving a subcommand its own FlagSet does not work: Go's flag package
 // stops at the first flag it does not recognise, so --data would be rejected
 // before the shared loader ever saw it.
@@ -295,51 +295,51 @@ func LoadWith(args []string, register func(*flag.FlagSet)) (Config, error) {
 	c := Default()
 
 	// Environment first so flags can override it.
-	envStr("DORMER_ADDR", &c.Addr)
-	envStr("DORMER_DATA", &c.Data)
-	envStr("DORMER_BASE_URL", &c.BaseURL)
-	envStr("DORMER_DB_DRIVER", &c.DBDriver)
-	envStr("DORMER_DB_DSN", &c.DBDSN)
-	envStr("DORMER_LOG_LEVEL", &c.LogLevel)
-	envStr("DORMER_ADMIN_EMAIL", &c.AdminEmail)
-	envStr("DORMER_ADMIN_PASSWORD", &c.AdminPassword)
-	envStr("DORMER_SETUP_TOKEN", &c.SetupToken)
-	envStr("DORMER_SECRET_KEY", &c.SecretKey)
-	envStr("DORMER_OIDC_ISSUER", &c.OIDCIssuer)
-	envStr("DORMER_OIDC_CLIENT_ID", &c.OIDCClientID)
-	envStr("DORMER_OIDC_CLIENT_SECRET", &c.OIDCClientSecret)
-	envStr("DORMER_OIDC_REDIRECT_URL", &c.OIDCRedirectURL)
-	envStr("DORMER_OIDC_NAME", &c.OIDCName)
-	envStr("DORMER_OIDC_SCOPES", &c.OIDCScopes)
-	envStr("DORMER_OIDC_ADMIN_GROUPS", &c.OIDCAdminGroups)
-	envStr("DORMER_OIDC_GROUPS_CLAIM", &c.OIDCGroupsClaim)
-	envBool("DORMER_OIDC_ALLOW_SIGNUP", &c.OIDCAllowSignup)
-	envStr("DORMER_SMTP_HOST", &c.SMTPHost)
-	envStr("DORMER_SMTP_USER", &c.SMTPUser)
-	envStr("DORMER_SMTP_PASS", &c.SMTPPass)
-	envStr("DORMER_SMTP_FROM", &c.SMTPFrom)
-	envBool("DORMER_TRUST_PROXY", &c.TrustProxy)
-	envStr("DORMER_LOGIN_ALLOW_CIDRS", &c.LoginAllowCIDRs)
-	envBool("DORMER_LOGIN_ALLOW_PRIVATE", &c.LoginAllowPrivate)
-	envStr("DORMER_SECURE_COOKIES", &c.SecureCookies)
-	envBool("DORMER_SCAN_ON_START", &c.ScanOnStart)
-	envStr("DORMER_WATCH", &c.Watch)
-	envInt("DORMER_THUMB_WORKERS", &c.ThumbWorkers)
-	envInt("DORMER_THUMB_MAX_PIXELS", &c.ThumbMaxPixels)
-	envInt("DORMER_SMTP_PORT", &c.SMTPPort)
-	envInt64("DORMER_MAX_UPLOAD_BYTES", &c.MaxUploadBytes)
-	envInt64("DORMER_PUBLIC_UPLOAD_MAX_BYTES", &c.PublicUploadMaxBytes)
-	envDur("DORMER_TRASH_RETENTION", &c.TrashRetention)
-	envDur("DORMER_RESCAN_INTERVAL", &c.RescanInterval)
-	envDur("DORMER_AUDIT_RETENTION", &c.AuditRetention)
-	envBool("DORMER_AUDIT_ARCHIVE", &c.AuditArchive)
-	envBool("DORMER_VERSIONING", &c.Versioning)
-	envInt("DORMER_VERSION_KEEP", &c.VersionKeep)
-	envDur("DORMER_VERSION_RETENTION", &c.VersionRetention)
-	envBool("DORMER_MCP", &c.MCP)
-	envInt("DORMER_MCP_WORKERS", &c.MCPWorkers)
-	envInt64("DORMER_MCP_MAX_ANALYZE_BYTES", &c.MCPMaxAnalyzeBytes)
-	envInt64("DORMER_MCP_MAX_TEXT_BYTES", &c.MCPMaxTextBytes)
+	envStr("FILEYARD_ADDR", &c.Addr)
+	envStr("FILEYARD_DATA", &c.Data)
+	envStr("FILEYARD_BASE_URL", &c.BaseURL)
+	envStr("FILEYARD_DB_DRIVER", &c.DBDriver)
+	envStr("FILEYARD_DB_DSN", &c.DBDSN)
+	envStr("FILEYARD_LOG_LEVEL", &c.LogLevel)
+	envStr("FILEYARD_ADMIN_EMAIL", &c.AdminEmail)
+	envStr("FILEYARD_ADMIN_PASSWORD", &c.AdminPassword)
+	envStr("FILEYARD_SETUP_TOKEN", &c.SetupToken)
+	envStr("FILEYARD_SECRET_KEY", &c.SecretKey)
+	envStr("FILEYARD_OIDC_ISSUER", &c.OIDCIssuer)
+	envStr("FILEYARD_OIDC_CLIENT_ID", &c.OIDCClientID)
+	envStr("FILEYARD_OIDC_CLIENT_SECRET", &c.OIDCClientSecret)
+	envStr("FILEYARD_OIDC_REDIRECT_URL", &c.OIDCRedirectURL)
+	envStr("FILEYARD_OIDC_NAME", &c.OIDCName)
+	envStr("FILEYARD_OIDC_SCOPES", &c.OIDCScopes)
+	envStr("FILEYARD_OIDC_ADMIN_GROUPS", &c.OIDCAdminGroups)
+	envStr("FILEYARD_OIDC_GROUPS_CLAIM", &c.OIDCGroupsClaim)
+	envBool("FILEYARD_OIDC_ALLOW_SIGNUP", &c.OIDCAllowSignup)
+	envStr("FILEYARD_SMTP_HOST", &c.SMTPHost)
+	envStr("FILEYARD_SMTP_USER", &c.SMTPUser)
+	envStr("FILEYARD_SMTP_PASS", &c.SMTPPass)
+	envStr("FILEYARD_SMTP_FROM", &c.SMTPFrom)
+	envBool("FILEYARD_TRUST_PROXY", &c.TrustProxy)
+	envStr("FILEYARD_LOGIN_ALLOW_CIDRS", &c.LoginAllowCIDRs)
+	envBool("FILEYARD_LOGIN_ALLOW_PRIVATE", &c.LoginAllowPrivate)
+	envStr("FILEYARD_SECURE_COOKIES", &c.SecureCookies)
+	envBool("FILEYARD_SCAN_ON_START", &c.ScanOnStart)
+	envStr("FILEYARD_WATCH", &c.Watch)
+	envInt("FILEYARD_THUMB_WORKERS", &c.ThumbWorkers)
+	envInt("FILEYARD_THUMB_MAX_PIXELS", &c.ThumbMaxPixels)
+	envInt("FILEYARD_SMTP_PORT", &c.SMTPPort)
+	envInt64("FILEYARD_MAX_UPLOAD_BYTES", &c.MaxUploadBytes)
+	envInt64("FILEYARD_PUBLIC_UPLOAD_MAX_BYTES", &c.PublicUploadMaxBytes)
+	envDur("FILEYARD_TRASH_RETENTION", &c.TrashRetention)
+	envDur("FILEYARD_RESCAN_INTERVAL", &c.RescanInterval)
+	envDur("FILEYARD_AUDIT_RETENTION", &c.AuditRetention)
+	envBool("FILEYARD_AUDIT_ARCHIVE", &c.AuditArchive)
+	envBool("FILEYARD_VERSIONING", &c.Versioning)
+	envInt("FILEYARD_VERSION_KEEP", &c.VersionKeep)
+	envDur("FILEYARD_VERSION_RETENTION", &c.VersionRetention)
+	envBool("FILEYARD_MCP", &c.MCP)
+	envInt("FILEYARD_MCP_WORKERS", &c.MCPWorkers)
+	envInt64("FILEYARD_MCP_MAX_ANALYZE_BYTES", &c.MCPMaxAnalyzeBytes)
+	envInt64("FILEYARD_MCP_MAX_TEXT_BYTES", &c.MCPMaxTextBytes)
 
 	fs := flag.NewFlagSet(strings.ToLower(AppName), flag.ContinueOnError)
 	fs.StringVar(&c.Addr, "addr", c.Addr, "listen address")
@@ -420,11 +420,11 @@ func LoadWith(args []string, register func(*flag.FlagSet)) (Config, error) {
 // environment variable that pins them. A setting absent here is not editable at
 // runtime at all.
 var editableEnv = map[string]string{
-	"rescan-interval": "DORMER_RESCAN_INTERVAL",
+	"rescan-interval": "FILEYARD_RESCAN_INTERVAL",
 }
 
 // PinnedBy returns how a setting was fixed at startup ("--rescan-interval" or
-// "DORMER_RESCAN_INTERVAL"), or "" when it was left at its default and is
+// "FILEYARD_RESCAN_INTERVAL"), or "" when it was left at its default and is
 // therefore safe to edit at runtime.
 func (c Config) PinnedBy(name string) string { return c.pinned[name] }
 
@@ -455,7 +455,7 @@ func (c *Config) validate() error {
 	switch c.DBDriver {
 	case "sqlite":
 		if c.DBDSN == "" {
-			c.DBDSN = filepath.Join(c.Data, "dormer.db")
+			c.DBDSN = filepath.Join(c.Data, "fileyard.db")
 		}
 	case "postgres":
 		if c.DBDSN == "" {

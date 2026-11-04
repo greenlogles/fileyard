@@ -20,5 +20,5 @@ dependencyResolutionManagement {
     }
 }
 
-rootProject.name = "dormer-android"
+rootProject.name = "fileyard-android"
 include(":app")

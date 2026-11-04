@@ -7,13 +7,13 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/greenlogles/dormer/internal/audit"
-	"github.com/greenlogles/dormer/internal/auth"
-	"github.com/greenlogles/dormer/internal/config"
-	"github.com/greenlogles/dormer/internal/index"
-	"github.com/greenlogles/dormer/internal/notify"
-	"github.com/greenlogles/dormer/internal/settings"
-	"github.com/greenlogles/dormer/internal/storage"
+	"github.com/greenlogles/fileyard/internal/audit"
+	"github.com/greenlogles/fileyard/internal/auth"
+	"github.com/greenlogles/fileyard/internal/config"
+	"github.com/greenlogles/fileyard/internal/index"
+	"github.com/greenlogles/fileyard/internal/notify"
+	"github.com/greenlogles/fileyard/internal/settings"
+	"github.com/greenlogles/fileyard/internal/storage"
 )
 
 // adminUserDTO adds quota and current usage to the ordinary user DTO. Kept

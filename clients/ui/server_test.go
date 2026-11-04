@@ -84,7 +84,7 @@ func (f *fakeState) SyncNow(context.Context) error {
 }
 func (f *fakeState) Logs(_ context.Context, lines int) (LogView, error) {
 	f.lastCall = "logs:" + strconv.Itoa(lines)
-	return LogView{Path: "/tmp/dormer-sync.log", Lines: []string{"started"}}, nil
+	return LogView{Path: "/tmp/fileyard-sync.log", Lines: []string{"started"}}, nil
 }
 
 func (f *fakeState) SetDebugLogging(_ context.Context, enabled bool) error {
@@ -118,7 +118,7 @@ func req(t *testing.T, h http.Handler, method, path, token, host, body string) *
 		r = httptest.NewRequest(method, path, nil)
 	}
 	if token != "" {
-		r.Header.Set("X-Dormer-Local-Token", token)
+		r.Header.Set("X-FileYard-Local-Token", token)
 	}
 	if host != "" {
 		r.Host = host
@@ -258,7 +258,7 @@ func TestSignInReportsAFailureRatherThanStoringIt(t *testing.T) {
 	st.signInOK = false
 
 	w := req(t, h, "POST", "/api/signin", s.Token(), "127.0.0.1:1234",
-		`{"serverUrl":"https://example.com","token":"dmr_x"}`)
+		`{"serverUrl":"https://example.com","token":"fyd_x"}`)
 	if w.Code != http.StatusBadRequest {
 		t.Fatalf("a rejected credential = %d, want 400", w.Code)
 	}
@@ -276,7 +276,7 @@ func TestSignInRequiresBothFields(t *testing.T) {
 	s, _, h := newTestServer(t)
 
 	for _, body := range []string{
-		`{"serverUrl":"","token":"dmr_x"}`,
+		`{"serverUrl":"","token":"fyd_x"}`,
 		`{"serverUrl":"https://example.com","token":""}`,
 		`{}`,
 	} {
@@ -292,7 +292,7 @@ func TestMountLifecycle(t *testing.T) {
 	st.signedIn = true
 
 	w := req(t, h, "POST", "/api/mounts", s.Token(), "127.0.0.1:1234",
-		`{"spaceId":"sp1","localPath":"/home/u/Dormer","mode":"virtual"}`)
+		`{"spaceId":"sp1","localPath":"/home/u/FileYard","mode":"virtual"}`)
 	if w.Code != http.StatusCreated {
 		t.Fatalf("add = %d, body %s", w.Code, w.Body.String())
 	}
@@ -300,7 +300,7 @@ func TestMountLifecycle(t *testing.T) {
 	w = req(t, h, "GET", "/api/mounts", s.Token(), "127.0.0.1:1234", "")
 	var mounts []MountView
 	json.Unmarshal(w.Body.Bytes(), &mounts)
-	if len(mounts) != 1 || mounts[0].LocalPath != "/home/u/Dormer" {
+	if len(mounts) != 1 || mounts[0].LocalPath != "/home/u/FileYard" {
 		t.Fatalf("mounts = %+v", mounts)
 	}
 

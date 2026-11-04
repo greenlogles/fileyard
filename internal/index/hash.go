@@ -10,7 +10,7 @@ import (
 	"hash"
 	"io"
 
-	"github.com/greenlogles/dormer/internal/vfs"
+	"github.com/greenlogles/fileyard/internal/vfs"
 )
 
 // Content hashing, for the one question the etag cannot answer.

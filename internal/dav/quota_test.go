@@ -10,12 +10,12 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/greenlogles/dormer/internal/auth"
-	"github.com/greenlogles/dormer/internal/dbtest"
-	"github.com/greenlogles/dormer/internal/index"
-	"github.com/greenlogles/dormer/internal/quota"
-	"github.com/greenlogles/dormer/internal/space"
-	"github.com/greenlogles/dormer/internal/storage"
+	"github.com/greenlogles/fileyard/internal/auth"
+	"github.com/greenlogles/fileyard/internal/dbtest"
+	"github.com/greenlogles/fileyard/internal/index"
+	"github.com/greenlogles/fileyard/internal/quota"
+	"github.com/greenlogles/fileyard/internal/space"
+	"github.com/greenlogles/fileyard/internal/storage"
 )
 
 // A fake webdav.File write, exactly what golang.org/x/net/webdav does: Write

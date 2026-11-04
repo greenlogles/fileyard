@@ -8,7 +8,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/greenlogles/dormer/internal/db"
+	"github.com/greenlogles/fileyard/internal/db"
 )
 
 var ErrTokenInvalid = errors.New("app token is invalid or expired")
@@ -26,7 +26,7 @@ var ClientTokenScopes = []string{ScopeFilesRead, ScopeFilesWrite, ScopeSharesWri
 // AppTokenPrefix makes a leaked token recognisable in a log or a config file,
 // and lets the WebDAV handler tell a token from an account password without
 // trying both.
-const AppTokenPrefix = "dmr_"
+const AppTokenPrefix = "fyd_"
 
 type AppToken struct {
 	ID         string     `json:"id"`

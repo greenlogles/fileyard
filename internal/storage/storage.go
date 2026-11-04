@@ -67,7 +67,7 @@ func (c Caps) Has(want Caps) bool { return c&want == want }
 // it better than this application could from the outside. The right answer is
 // to turn that on, not to emulate it -- so the text names the setting rather
 // than only stating the refusal.
-const ObjectStoreVersioningNote = "File history is not kept by Dormer for object storage, " +
+const ObjectStoreVersioningNote = "File history is not kept by FileYard for object storage, " +
 	"because there is no moment between writing a new object and replacing the old one to " +
 	"capture it in. The store does this natively and better: enable versioning on the bucket " +
 	"(S3: Properties → Bucket Versioning → Enable; MinIO: mc version enable " +

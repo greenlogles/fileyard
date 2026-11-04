@@ -4,7 +4,7 @@
 # The server does not need root and the image does not run as root by default.
 # This script exists for the one case that cannot be solved with the image
 # alone: a bind-mounted host directory owned by some other uid, where the files
-# already on disk must stay readable both to Dormer and to whatever put them
+# already on disk must stay readable both to FileYard and to whatever put them
 # there over rsync or SMB.
 #
 # Two ways to set the identity, and they do not overlap:
@@ -25,26 +25,26 @@ set -e
 # is nothing to adopt and no privilege to drop.
 if [ "$(id -u)" != "0" ]; then
     if [ -n "${PUID}${PGID}" ]; then
-        echo "dormer: PUID/PGID are ignored because the container is not running as root;" >&2
+        echo "fileyard: PUID/PGID are ignored because the container is not running as root;" >&2
         echo "        it is already running as uid $(id -u) gid $(id -g)." >&2
         echo "        Use either 'user:' in compose or PUID/PGID with user: \"0:0\", not both." >&2
     fi
-    exec /usr/local/bin/dormer "$@"
+    exec /usr/local/bin/fileyard "$@"
 fi
 
 PUID="${PUID:-1000}"
 PGID="${PGID:-1000}"
-DATA="${DORMER_DATA:-/data}"
+DATA="${FILEYARD_DATA:-/data}"
 
 # Reshape the built-in account to the requested ids rather than creating a new
-# one, so the name in logs and file listings stays "dormer".
-if [ "$(id -g dormer)" != "$PGID" ]; then
-    delgroup dormer 2>/dev/null || true
-    addgroup -g "$PGID" dormer 2>/dev/null || true
+# one, so the name in logs and file listings stays "fileyard".
+if [ "$(id -g fileyard)" != "$PGID" ]; then
+    delgroup fileyard 2>/dev/null || true
+    addgroup -g "$PGID" fileyard 2>/dev/null || true
 fi
-if [ "$(id -u dormer)" != "$PUID" ]; then
-    deluser dormer 2>/dev/null || true
-    adduser -D -H -u "$PUID" -G dormer -h "$DATA" dormer 2>/dev/null || true
+if [ "$(id -u fileyard)" != "$PUID" ]; then
+    deluser fileyard 2>/dev/null || true
+    adduser -D -H -u "$PUID" -G fileyard -h "$DATA" fileyard 2>/dev/null || true
 fi
 
 # Only the data root and its immediate scaffolding, never a recursive chown of
@@ -57,5 +57,5 @@ if [ -d "$DATA" ]; then
     [ -d "$DATA/spaces" ] && chown "$PUID:$PGID" "$DATA/spaces" 2>/dev/null || true
 fi
 
-echo "dormer: starting as uid $PUID gid $PGID"
-exec su-exec "$PUID:$PGID" /usr/local/bin/dormer "$@"
+echo "fileyard: starting as uid $PUID gid $PGID"
+exec su-exec "$PUID:$PGID" /usr/local/bin/fileyard "$@"

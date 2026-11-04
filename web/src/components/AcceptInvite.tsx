@@ -54,7 +54,7 @@ export function AcceptInvite({ token, onAccepted }: { token: string; onAccepted:
       <form className="auth-card" onSubmit={submit}>
         <h1>Create your account</h1>
         <p className="sub">
-          You have been invited to this Dormer server
+          You have been invited to this FileYard server
           {invite.isAdmin ? " as an administrator." : "."}
         </p>
 

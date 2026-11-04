@@ -14,7 +14,7 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/greenlogles/dormer/clients/vfs"
+	"github.com/greenlogles/fileyard/clients/vfs"
 )
 
 // The upload direction, against a server that behaves like the real one on the
@@ -262,7 +262,7 @@ func (s *spaceServer) start(t *testing.T) *Client {
 	}))
 	t.Cleanup(srv.Close)
 
-	c, err := New(srv.URL, "dmr_test", WithDevice("laptop"))
+	c, err := New(srv.URL, "fyd_test", WithDevice("laptop"))
 	if err != nil {
 		t.Fatal(err)
 	}

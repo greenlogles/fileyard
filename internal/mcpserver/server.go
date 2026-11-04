@@ -1,4 +1,4 @@
-// Package mcpserver exposes Dormer's file capabilities through the official Go
+// Package mcpserver exposes FileYard's file capabilities through the official Go
 // MCP SDK. Authorization is evaluated inside every handler, after the HTTP
 // bearer check, so a long-lived token cannot retain a removed space grant.
 package mcpserver
@@ -16,12 +16,12 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"github.com/greenlogles/dormer/internal/config"
-	"github.com/greenlogles/dormer/internal/content"
-	"github.com/greenlogles/dormer/internal/files"
-	"github.com/greenlogles/dormer/internal/index"
-	"github.com/greenlogles/dormer/internal/mcpauth"
-	fileversion "github.com/greenlogles/dormer/internal/version"
+	"github.com/greenlogles/fileyard/internal/config"
+	"github.com/greenlogles/fileyard/internal/content"
+	"github.com/greenlogles/fileyard/internal/files"
+	"github.com/greenlogles/fileyard/internal/index"
+	"github.com/greenlogles/fileyard/internal/mcpauth"
+	fileversion "github.com/greenlogles/fileyard/internal/version"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 

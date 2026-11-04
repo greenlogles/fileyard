@@ -1,6 +1,6 @@
 // Package secret encrypts the few values that must be stored recoverably.
 //
-// Almost everything sensitive in Dormer is hashed and never read back:
+// Almost everything sensitive in FileYard is hashed and never read back:
 // passwords with argon2id, session and share and app tokens with SHA-256. A
 // TOTP shared secret is the exception — verifying a code requires the original
 // bytes, so it cannot be hashed.
@@ -43,7 +43,7 @@ type Box struct {
 // Load reads the key from dataDir, creating one on first run.
 //
 // The key file is 0600 and the parent directory is left as-is; a homelab admin
-// who wants it elsewhere can symlink it or supply DORMER_SECRET_KEY.
+// who wants it elsewhere can symlink it or supply FILEYARD_SECRET_KEY.
 func Load(dataDir string, envKey string) (*Box, error) {
 	var key []byte
 

@@ -1,15 +1,15 @@
-# Dormer unified product design
+# FileYard unified product design
 
 Status: product and interaction design specification  
 Audience: web, Android, and future iOS/desktop contributors  
 Scope: a shared design language and experience model; this document does not claim that every described state is implemented  
 Last reviewed: 2026-08-19
 
-> “Dormer” is a working name. Product code must obtain the name from configuration; examples in this document use Dormer only for readability.
+> “FileYard” is a working name. Product code must obtain the name from configuration; examples in this document use FileYard only for readability.
 
 ## 1. Product promise
 
-Dormer is the calm, fast file home for people who run their own server. It should feel as trustworthy as a native file manager, as understandable as a household appliance, and as capable as a focused professional tool.
+FileYard is the calm, fast file home for people who run their own server. It should feel as trustworthy as a native file manager, as understandable as a household appliance, and as capable as a focused professional tool.
 
 The experience must make four things obvious:
 
@@ -18,7 +18,7 @@ The experience must make four things obvious:
 3. **What is happening to my bytes?** Transfers, conflicts, offline state, and destructive actions are explicit and recoverable.
 4. **Who can see or change this?** Roles and public-link capabilities are stated in plain language.
 
-Dormer is not a productivity suite, social feed, or abstract object store. The ordinary folder tree remains the central model. The interface may help a user find and act on files, but it must not obscure the real path on disk.
+FileYard is not a productivity suite, social feed, or abstract object store. The ordinary folder tree remains the central model. The interface may help a user find and act on files, but it must not obscure the real path on disk.
 
 ## 2. Experience principles
 
@@ -38,7 +38,7 @@ Use conventions people already know from Explorer, Finder, Android, Nextcloud, S
 - trash means recoverable deletion;
 - search is visually prominent and remains search, not a command launcher.
 
-“Space” is Dormer’s one necessary new concept. Explain it once as “a top-level folder tree with its own members and storage,” then make it behave like a dependable top-level location.
+“Space” is FileYard’s one necessary new concept. Explain it once as “a top-level folder tree with its own members and storage,” then make it behave like a dependable top-level location.
 
 ### 2.3 Honest system state
 
@@ -88,13 +88,13 @@ Adopt:
 Avoid:
 
 - app-suite navigation unrelated to files;
-- many overlapping global views before Dormer has real data to support them;
+- many overlapping global views before FileYard has real data to support them;
 - per-row action clutter that appears unpredictably only on hover;
 - exposing optional server modules as if every installation has them.
 
 ### Seafile
 
-Seafile’s libraries map closely to Dormer spaces: each is a top-level container that users can enter, manage, and share. Its documentation also distinguishes internal shares, public share links, and upload-only links particularly well. See [managing libraries](https://help.seafile.com/file_folder_managing/libraries_managing/) and [sharing files and folders](https://help.seafile.com/sharing_collaboration/sharing_files_and_folders/).
+Seafile’s libraries map closely to FileYard spaces: each is a top-level container that users can enter, manage, and share. Its documentation also distinguishes internal shares, public share links, and upload-only links particularly well. See [managing libraries](https://help.seafile.com/file_folder_managing/libraries_managing/) and [sharing files and folders](https://help.seafile.com/sharing_collaboration/sharing_files_and_folders/).
 
 Adopt:
 
@@ -106,7 +106,7 @@ Adopt:
 Avoid:
 
 - the word “library,” because it suggests media or managed content rather than a plain mirrored tree;
-- complex permission variants Dormer does not enforce;
+- complex permission variants FileYard does not enforce;
 - hiding permission caveats in documentation instead of showing them at the decision point.
 
 ### Google Drive
@@ -134,7 +134,7 @@ Avoid:
 
 ### Synthesis
 
-The target is **Seafile’s understandable roots + Nextcloud’s capable file workspace + Google Drive’s search and mobile fluency**, reduced to Dormer’s focused feature set.
+The target is **Seafile’s understandable roots + Nextcloud’s capable file workspace + Google Drive’s search and mobile fluency**, reduced to FileYard’s focused feature set.
 
 ## 4. Core product language
 
@@ -478,7 +478,7 @@ Search/add a registered user and choose Viewer, Editor, or Manager where permitt
 
 #### Share link
 
-Create an unguessable public link. Options supported by Dormer appear before creation or in link settings: password, expiry, maximum downloads, revoke. The summary sentence updates live, for example: “Anyone with this link and password can view and download until 30 Sep 2026.” Copy uses one primary button and confirms success.
+Create an unguessable public link. Options supported by FileYard appear before creation or in link settings: password, expiry, maximum downloads, revoke. The summary sentence updates live, for example: “Anyone with this link and password can view and download until 30 Sep 2026.” Copy uses one primary button and confirms success.
 
 #### File request
 
@@ -490,7 +490,7 @@ Broken public links show a neutral, branded not-found state, not a server error 
 
 Preview opens in an immersive surface but retains filename, close/back, download, share, and details. Web supports arrow-key next/previous within the currently loaded folder; never imply navigation into unloaded pages without fetching them. Mobile supports horizontal navigation only if it does not conflict with media gestures.
 
-If a format cannot preview, show type, size, modified date, and **Download** / **Open in another app**. For incompatible video say that Dormer does not transcode and identify that the browser/device cannot play the file.
+If a format cannot preview, show type, size, modified date, and **Download** / **Open in another app**. For incompatible video say that FileYard does not transcode and identify that the browser/device cannot play the file.
 
 Versions list newest first with date, size, and actor where known. Restore is described as creating the next current version, not erasing the intervening history. When unsupported by storage, show one concise explanation in space settings; do not render disabled version buttons on every file.
 

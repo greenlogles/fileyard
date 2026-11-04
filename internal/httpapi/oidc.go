@@ -7,8 +7,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/greenlogles/dormer/internal/audit"
-	"github.com/greenlogles/dormer/internal/oidc"
+	"github.com/greenlogles/fileyard/internal/audit"
+	"github.com/greenlogles/fileyard/internal/oidc"
 )
 
 // The sign-in round trip leaves this server entirely, so the three values that
@@ -22,10 +22,10 @@ import (
 // navigation from the provider, and Strict would withhold the cookies exactly
 // when they are needed, making every sign-in fail.
 const (
-	oidcStateCookie    = "dormer_oidc_state"
-	oidcNonceCookie    = "dormer_oidc_nonce"
-	oidcVerifierCookie = "dormer_oidc_verifier"
-	oidcReturnCookie   = "dormer_oidc_return"
+	oidcStateCookie    = "fileyard_oidc_state"
+	oidcNonceCookie    = "fileyard_oidc_nonce"
+	oidcVerifierCookie = "fileyard_oidc_verifier"
+	oidcReturnCookie   = "fileyard_oidc_return"
 	// oidcFlowTTL bounds an abandoned sign-in.
 	oidcFlowTTL = 10 * time.Minute
 )

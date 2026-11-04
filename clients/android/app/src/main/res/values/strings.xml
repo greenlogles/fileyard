@@ -1,5 +1,5 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="app_name">Dormer</string>
-    <string name="share_label">Send to Dormer</string>
+    <string name="app_name">FileYard</string>
+    <string name="share_label">Send to FileYard</string>
 </resources>

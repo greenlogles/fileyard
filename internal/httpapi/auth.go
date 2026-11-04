@@ -10,13 +10,13 @@ import (
 	"strings"
 	"time"
 
-	"github.com/greenlogles/dormer/internal/audit"
-	"github.com/greenlogles/dormer/internal/auth"
-	"github.com/greenlogles/dormer/internal/config"
-	"github.com/greenlogles/dormer/internal/dav"
-	"github.com/greenlogles/dormer/internal/notify"
-	"github.com/greenlogles/dormer/internal/space"
-	"github.com/greenlogles/dormer/internal/twofa"
+	"github.com/greenlogles/fileyard/internal/audit"
+	"github.com/greenlogles/fileyard/internal/auth"
+	"github.com/greenlogles/fileyard/internal/config"
+	"github.com/greenlogles/fileyard/internal/dav"
+	"github.com/greenlogles/fileyard/internal/notify"
+	"github.com/greenlogles/fileyard/internal/space"
+	"github.com/greenlogles/fileyard/internal/twofa"
 )
 
 type userDTO struct {
@@ -243,7 +243,7 @@ func (s *Server) handleSetup(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if s.cfg.SetupToken == "" {
-		writeErr(w, http.StatusForbidden, "browser setup is disabled; configure bootstrap admin credentials or DORMER_SETUP_TOKEN")
+		writeErr(w, http.StatusForbidden, "browser setup is disabled; configure bootstrap admin credentials or FILEYARD_SETUP_TOKEN")
 		return
 	}
 	want := sha256.Sum256([]byte(s.cfg.SetupToken))
@@ -253,7 +253,7 @@ func (s *Server) handleSetup(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Serialize the check and create. Dormer is a single server process; this
+	// Serialize the check and create. FileYard is a single server process; this
 	// closes the only race in which two simultaneous first-run requests both
 	// observed an empty user table.
 	s.setupMu.Lock()
@@ -492,7 +492,7 @@ func (s *Server) originHint(r *http.Request) string {
 		// reasonable single-origin install and a warning would be noise.
 		if isLocalOrigin(r.Host) {
 			return "This server has no configured address, so invite and share links are " +
-				"built from whatever address you used (" + here + "). Set DORMER_BASE_URL " +
+				"built from whatever address you used (" + here + "). Set FILEYARD_BASE_URL " +
 				"if those links need to work from another machine."
 		}
 		return ""

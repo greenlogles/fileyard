@@ -27,7 +27,7 @@ import (
 
 	"fyne.io/systray"
 
-	"github.com/greenlogles/dormer/clients/ui"
+	"github.com/greenlogles/fileyard/clients/ui"
 )
 
 // Icons. Windows wants an ICO; the others take a PNG.
@@ -78,7 +78,7 @@ func Run(ctx context.Context, opts Options) {
 	onReady := func() {
 		systray.SetIcon(icon())
 		systray.SetTitle("")
-		systray.SetTooltip("Dormer Sync")
+		systray.SetTooltip("FileYard Sync")
 
 		status := systray.AddMenuItem("Connecting…", "")
 		// A label, not a button. Disabling it is what stops it looking
@@ -88,7 +88,7 @@ func Run(ctx context.Context, opts Options) {
 		systray.AddSeparator()
 		openFolder := systray.AddMenuItem("Open folder", "Open the synced folder")
 		syncNow := systray.AddMenuItem("Sync now", "Check for changes immediately")
-		settings := systray.AddMenuItem("Settings…", "Open Dormer Sync settings")
+		settings := systray.AddMenuItem("Settings…", "Open FileYard Sync settings")
 		systray.AddSeparator()
 		quit := systray.AddMenuItem("Quit", "Stop syncing and exit")
 
@@ -134,7 +134,7 @@ func loop(ctx context.Context, opts Options, m menu) {
 			// while nothing is syncing at all.
 			m.status.SetTitle("Not running")
 			m.status.SetTooltip(err.Error())
-			systray.SetTooltip("Dormer Sync — not running")
+			systray.SetTooltip("FileYard Sync — not running")
 			m.openFolder.Disable()
 			m.syncNow.Disable()
 			return
@@ -144,7 +144,7 @@ func loop(ctx context.Context, opts Options, m menu) {
 		title, tooltip := describe(st)
 		m.status.SetTitle(title)
 		m.status.SetTooltip(tooltip)
-		systray.SetTooltip("Dormer Sync — " + title)
+		systray.SetTooltip("FileYard Sync — " + title)
 
 		folder = ""
 		if len(st.Mounts) > 0 {

@@ -54,7 +54,7 @@ func TestCheckSpaceTreeChecksSidecarButDoesNotCountIt(t *testing.T) {
 	}
 	var leftovers []string
 	if err := filepath.WalkDir(root, func(path string, d os.DirEntry, err error) error {
-		if err == nil && strings.HasPrefix(d.Name(), ".dormer-write-test-") {
+		if err == nil && strings.HasPrefix(d.Name(), ".fileyard-write-test-") {
 			leftovers = append(leftovers, path)
 		}
 		return err

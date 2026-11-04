@@ -9,7 +9,7 @@ import (
 	"path"
 	"time"
 
-	"github.com/greenlogles/dormer/clients/vfs"
+	"github.com/greenlogles/fileyard/clients/vfs"
 )
 
 // The sync loop.

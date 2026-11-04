@@ -18,7 +18,7 @@ import (
 	"fmt"
 	"time"
 
-	"github.com/greenlogles/dormer/internal/db"
+	"github.com/greenlogles/fileyard/internal/db"
 )
 
 // Keys of the settings this package understands.

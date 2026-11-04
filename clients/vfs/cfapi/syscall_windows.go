@@ -590,7 +590,7 @@ func openPlaceholderHandle(native string, access uint32, exclusive bool) (window
 // NormalizedPathForRoot returns path in CF_CALLBACK_INFO.NormalizedPath's
 // device namespace. CF_CALLBACK_INFO does not return a drive-letter or a
 // volume-relative path; it returns a fully resolved path such as
-// \Device\HarddiskVolume3\Users\alex\Dormer. GetFinalPathNameByHandle with
+// \Device\HarddiskVolume3\Users\alex\FileYard. GetFinalPathNameByHandle with
 // VOLUME_NAME_NT is the matching namespace, and obtaining it from the actual
 // root handle also handles a root beneath a volume mount point correctly.
 func NormalizedPathForRoot(path string) (string, error) {

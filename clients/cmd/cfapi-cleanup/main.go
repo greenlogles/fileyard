@@ -5,14 +5,14 @@
 // unregistering reverts or deletes every placeholder, which Stop's contract
 // forbids). RemoveMount is the only path in the app itself that releases a
 // registration (see (*daemon).RemoveMount and releaseVirtualMount in
-// cmd/dormer-sync), so any folder that was registered outside that path --
+// cmd/fileyard-sync), so any folder that was registered outside that path --
 // a probe run, a test build, a config wiped or swapped out from under a
 // running mount -- leaves its sync root registered with nothing left in any
 // config to ever release it. That folder then behaves like an active mount
 // (Explorer refuses to delete it, or the delete silently fails) even though
 // nothing is managing it any more.
 //
-// Run on the same Windows machine, with dormer-sync NOT running (quit the
+// Run on the same Windows machine, with fileyard-sync NOT running (quit the
 // tray icon / stop the process first -- an active CF connection to the path
 // will otherwise interfere):
 //
@@ -28,7 +28,7 @@ import (
 	"fmt"
 	"os"
 
-	"github.com/greenlogles/dormer/clients/vfs/cfapi"
+	"github.com/greenlogles/fileyard/clients/vfs/cfapi"
 )
 
 func main() {

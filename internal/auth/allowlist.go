@@ -9,7 +9,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/greenlogles/dormer/internal/db"
+	"github.com/greenlogles/fileyard/internal/db"
 )
 
 var (
@@ -21,8 +21,8 @@ var (
 
 const (
 	// AllowCIDRsEnv and AllowPrivateEnv name the settings, for messages.
-	AllowCIDRsEnv   = "DORMER_LOGIN_ALLOW_CIDRS"
-	AllowPrivateEnv = "DORMER_LOGIN_ALLOW_PRIVATE"
+	AllowCIDRsEnv   = "FILEYARD_LOGIN_ALLOW_CIDRS"
+	AllowPrivateEnv = "FILEYARD_LOGIN_ALLOW_PRIVATE"
 )
 
 // Prefixes shorter than this would exempt a large part of the internet. The

@@ -7,7 +7,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/greenlogles/dormer/internal/db"
+	"github.com/greenlogles/fileyard/internal/db"
 )
 
 // BlockedIP is an address the login throttle is holding or remembers.

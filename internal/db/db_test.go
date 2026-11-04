@@ -66,8 +66,8 @@ func TestSQLiteFilePath(t *testing.T) {
 		{dsn: ":memory:"},
 		{dsn: "file::memory:?cache=shared"},
 		{dsn: "file:temporary?mode=memory"},
-		{dsn: "/srv/dormer.db", path: "/srv/dormer.db", disk: true},
-		{dsn: "file:/srv/dormer%20data.db?cache=shared", path: "/srv/dormer data.db", disk: true},
+		{dsn: "/srv/fileyard.db", path: "/srv/fileyard.db", disk: true},
+		{dsn: "file:/srv/fileyard%20data.db?cache=shared", path: "/srv/fileyard data.db", disk: true},
 		{dsn: "file:relative%20data.db", path: "relative data.db", disk: true},
 	}
 	for _, tt := range tests {

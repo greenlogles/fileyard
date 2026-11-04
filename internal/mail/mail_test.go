@@ -9,8 +9,8 @@ import (
 func TestDisabledWhenUnconfigured(t *testing.T) {
 	cases := []Config{
 		{},
-		{Host: "smtp.example.com"},   // no From
-		{From: "dormer@example.com"}, // no Host
+		{Host: "smtp.example.com"},     // no From
+		{From: "fileyard@example.com"}, // no Host
 	}
 	for _, c := range cases {
 		if New(c).Enabled() {
@@ -31,7 +31,7 @@ func TestDisabledWhenUnconfigured(t *testing.T) {
 // A display name or subject carrying CR/LF would otherwise inject extra headers
 // or a second message body into the SMTP stream.
 func TestHeaderInjectionIsRejected(t *testing.T) {
-	s := New(Config{Host: "smtp.example.com", Port: 587, From: "dormer@example.com"})
+	s := New(Config{Host: "smtp.example.com", Port: 587, From: "fileyard@example.com"})
 	ctx := context.Background()
 
 	bad := []string{

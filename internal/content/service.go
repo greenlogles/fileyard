@@ -14,9 +14,9 @@ import (
 	"sync"
 	"time"
 
-	"github.com/greenlogles/dormer/internal/db"
-	"github.com/greenlogles/dormer/internal/files"
-	"github.com/greenlogles/dormer/internal/index"
+	"github.com/greenlogles/fileyard/internal/db"
+	"github.com/greenlogles/fileyard/internal/files"
+	"github.com/greenlogles/fileyard/internal/index"
 )
 
 type Config struct {
@@ -278,7 +278,7 @@ func (s *Service) analyze(ctx context.Context, f pendingFile) error {
 			} else {
 				result, entries, extractErr = extract(f.Ext, data, s.cfg.MaxTextBytes)
 				// Content sniffing sees every ZIP-based document as application/zip.
-				// Prefer Dormer's explicit type for known extensions while retaining
+				// Prefer FileYard's explicit type for known extensions while retaining
 				// the sniffed value for unknown files.
 				if declared := files.MimeType(f.Ext); declared != "application/octet-stream" {
 					result.MIMEType = declared

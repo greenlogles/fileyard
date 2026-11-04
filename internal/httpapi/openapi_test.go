@@ -8,7 +8,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/greenlogles/dormer/internal/apidocs"
+	"github.com/greenlogles/fileyard/internal/apidocs"
 )
 
 // The spec is hand-written, so nothing stops it describing an endpoint that was

@@ -8,7 +8,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/greenlogles/dormer/internal/auth"
+	"github.com/greenlogles/fileyard/internal/auth"
 )
 
 func (f *apiFixture) sessionDo(t *testing.T, method, path, body string) *httptest.ResponseRecorder {
@@ -129,11 +129,11 @@ func TestConfiguredNetworkIsListedAndCannotBeRemoved(t *testing.T) {
 	})
 
 	w := f.sessionDo(t, http.MethodGet, "/api/admin/login-allowlist", "")
-	if !strings.Contains(w.Body.String(), `"source":"DORMER_LOGIN_ALLOW_CIDRS"`) {
+	if !strings.Contains(w.Body.String(), `"source":"FILEYARD_LOGIN_ALLOW_CIDRS"`) {
 		t.Fatalf("list = %s, want the configured network marked with its source", w.Body.String())
 	}
 	if w = f.sessionDo(t, http.MethodDelete, "/api/admin/login-allowlist?cidr=203.0.113.0%2F24", ""); w.Code != http.StatusConflict ||
-		!strings.Contains(w.Body.String(), "DORMER_LOGIN_ALLOW_CIDRS") {
+		!strings.Contains(w.Body.String(), "FILEYARD_LOGIN_ALLOW_CIDRS") {
 		t.Errorf("removing it = %d %s, want 409 naming the setting", w.Code, w.Body.String())
 	}
 }

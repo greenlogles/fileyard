@@ -477,7 +477,7 @@ OIDC → S3 backend → mobile uploader. Everything except SFTP has since shippe
 
    | Name | GitHub top hit | npm | Verdict |
    |---|---|---|---|
-   | **Dormer** | `olajowon/dormer-web`, 3★ | free | **Recommended.** Effectively unclaimed. `dormer.io` available |
+   | **FileYard** | `olajowon/fileyard-web`, 3★ | free | **Recommended.** Effectively unclaimed. `fileyard.io` available |
    | **Larder** | `theycallmemac/larder`, 20★ | taken (irrelevant to Go) | Strong second. `larder.io`, `larder.sh` available |
    | Rafter | `andrewjstone/rafter`, 270★ (dormant) | taken | Drop — reads as Raft consensus to infra people |
    | Loft | `loft-sh/devpod` 15,065★, `loft-sh/vcluster` 11,260★ | taken | **Drop.** Loft Labs is an active company in adjacent self-hosted dev-infra |
@@ -491,7 +491,7 @@ OIDC → S3 backend → mobile uploader. Everything except SFTP has since shippe
    back to "Attic". The suffix is also the same generic filler as the `YourFiles`
    placeholder, and it must lowercase to `atticfiles` for a Docker image.
 
-   **Dormer** is the recommendation: a dormer is the window projecting from a sloping
+   **FileYard** is the recommendation: a fileyard is the window projecting from a sloping
    roof — an attic window. It keeps the attic imagery, adds a "lets light into where
    you keep your things" reading that suits a file browser, and is unclaimed.
 
@@ -537,7 +537,7 @@ escape, grant boundaries, invite races, share-link limits under concurrency.
 - **SMTP is optional and wired for notifications and 2FA codes.** Invite email
   delivery is still not implemented: admins copy the invite link themselves.
 
-**Still open from §8:** the name (Dormer is provisional), and whether personal
+**Still open from §8:** the name (FileYard is provisional), and whether personal
 spaces should stay ordinary spaces (they do today, and the single code path has
 held up well).
 
@@ -557,7 +557,7 @@ release gates rather than being inferred from compilation.
 
 Workspace navigation is URL-backed: folders and global views survive refresh
 and participate in browser Back/Forward history. User-facing storage meters show
-only Dormer-managed data against quota or writable remaining capacity. Physical
+only FileYard-managed data against quota or writable remaining capacity. Physical
 host-disk totals and the breakdown for trash, versions, previews, temporary
 uploads, and database/index overhead are restricted to Administration.
 
@@ -605,7 +605,7 @@ need. Two of those are cheap now and painful later, because every write path
 added afterwards has to honour them:
 
 1. **Change journal** — built. `GET /api/spaces/{id}/changes?since=N`.
-2. **App tokens on the JSON API** — built. `Authorization: Bearer dmr_...` is
+2. **App tokens on the JSON API** — built. `Authorization: Bearer fyd_...` is
    accepted by `requireSession` alongside the session cookie. Until then the
    journal existed but nothing that was not a browser could reach it: the API
    was cookie-only and app tokens were honoured solely by WebDAV, which carries
@@ -709,9 +709,9 @@ Versioning and OIDC are built.
 dedicated OAuth authorization-code flow with PKCE; dynamic client registration
 and Client ID Metadata Documents cover Claude, ChatGPT, and other conforming
 clients without pre-provisioned secrets. MCP credentials are deliberately
-distinct from `dmr_` app tokens. Consent records read or write access per space
+distinct from `fyd_` app tokens. Consent records read or write access per space
 (and preserves any live folder cap), while every tool call intersects that cap
-with the user's current Dormer role.
+with the user's current FileYard role.
 
 The read surface combines live directory listings with a rebuildable, bounded
 content index: full-text/document extraction, filename/extension/date filters,
@@ -734,7 +734,7 @@ the product.
 | ~~**Token scopes**~~ | **Built.** Central bearer scope enforcement, scoped WebDAV, least-privilege client issuance, visible/revocable authorities, and a compatibility scope for existing tokens. |
 | ~~**User quotas**~~ | **Built.** Usage includes live files, versions, trash, and in-progress uploads; enforcement covers direct/resumable uploads and WebDAV. |
 | **`.deb` package** | `make release` already cross-compiles the binaries; this is packaging, a systemd unit, and a postinst that creates the service user. |
-| ~~**`examples/` deployment recipes**~~ | **Built.** `examples/sqlite`, `examples/postgres`, `examples/s3-garage` -- each a take-and-run compose file with a bind-mounted `./data` (not a named volume) and `DORMER_UID`/`DORMER_GID` defaulting to the invoking user. The Garage one ships a `setup.sh`, since Garage needs a one-time cluster layout, bucket and key before it serves anything and `docker compose up` alone can't do that part. |
+| ~~**`examples/` deployment recipes**~~ | **Built.** `examples/sqlite`, `examples/postgres`, `examples/s3-garage` -- each a take-and-run compose file with a bind-mounted `./data` (not a named volume) and `FILEYARD_UID`/`FILEYARD_GID` defaulting to the invoking user. The Garage one ships a `setup.sh`, since Garage needs a one-time cluster layout, bucket and key before it serves anything and `docker compose up` alone can't do that part. |
 | **ARM builds** | Already done — CI publishes `linux/arm64`, and `make release` covers arm64 for Linux and macOS. Nothing outstanding unless 32-bit armv7 is wanted. |
 | **Public link that both lists and accepts uploads** | Today a link is read-only or a blind drop. A combined mode is a real gap, but it is also the one that most easily leaks a folder to the internet, so it wants a deliberate design. |
 | **Chunked WebDAV uploads** | A WebDAV `PUT` is a single request, so a large file fails behind a proxy with a request-size cap (Cloudflare's is 100 MB). The browser client already chunks at 8 MB and is unaffected. No clean fix inside WebDAV itself; document the proxy setting instead. |

@@ -9,10 +9,10 @@ import (
 	"testing"
 	"time"
 
-	"github.com/greenlogles/dormer/internal/auth"
-	"github.com/greenlogles/dormer/internal/dbtest"
-	"github.com/greenlogles/dormer/internal/index"
-	"github.com/greenlogles/dormer/internal/space"
+	"github.com/greenlogles/fileyard/internal/auth"
+	"github.com/greenlogles/fileyard/internal/dbtest"
+	"github.com/greenlogles/fileyard/internal/index"
+	"github.com/greenlogles/fileyard/internal/space"
 )
 
 // The trash moves the user's data rather than copying it, so these cover the

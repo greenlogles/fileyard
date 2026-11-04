@@ -1,7 +1,7 @@
-# Dormer against Postgres instead of SQLite. Start it:
+# FileYard against Postgres instead of SQLite. Start it:
 #
 #   mkdir -p data
-#   export DORMER_UID=$(id -u) DORMER_GID=$(id -g)
+#   export FILEYARD_UID=$(id -u) FILEYARD_GID=$(id -g)
 #   docker compose up -d
 #
 # Then open http://localhost:8080 and create the admin account.
@@ -10,36 +10,36 @@
 # outside Postgres itself is meant to read those files directly, unlike
 # ./data/spaces, which is the actual point of the mirrored layout.
 services:
-  dormer:
-    image: ${DORMER_IMAGE:-git.lagoland.xyz/greenlogles/dormer}:${DORMER_TAG:-latest}
+  fileyard:
+    image: ${FILEYARD_IMAGE:-git.lagoland.xyz/greenlogles/fileyard}:${FILEYARD_TAG:-latest}
     restart: unless-stopped
-    user: "${DORMER_UID:-1000}:${DORMER_GID:-1000}"
+    user: "${FILEYARD_UID:-1000}:${FILEYARD_GID:-1000}"
     depends_on:
       postgres:
         condition: service_healthy
     ports:
-      - "${DORMER_PORT:-8080}:8080"
+      - "${FILEYARD_PORT:-8080}:8080"
     volumes:
       - ./data:/data
     environment:
-      DORMER_DATA: /data
-      DORMER_ADDR: ":8080"
-      DORMER_LOG_LEVEL: ${DORMER_LOG_LEVEL:-info}
-      DORMER_DB_DRIVER: postgres
-      DORMER_DB_DSN: postgres://dormer:${POSTGRES_PASSWORD:-dormer}@postgres:5432/dormer?sslmode=disable
-      DORMER_BASE_URL: ${DORMER_BASE_URL:-}
+      FILEYARD_DATA: /data
+      FILEYARD_ADDR: ":8080"
+      FILEYARD_LOG_LEVEL: ${FILEYARD_LOG_LEVEL:-info}
+      FILEYARD_DB_DRIVER: postgres
+      FILEYARD_DB_DSN: postgres://fileyard:${POSTGRES_PASSWORD:-fileyard}@postgres:5432/fileyard?sslmode=disable
+      FILEYARD_BASE_URL: ${FILEYARD_BASE_URL:-}
 
   postgres:
     image: postgres:17-alpine
     restart: unless-stopped
     environment:
-      POSTGRES_USER: dormer
-      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-dormer}
-      POSTGRES_DB: dormer
+      POSTGRES_USER: fileyard
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-fileyard}
+      POSTGRES_DB: fileyard
     volumes:
       - postgres-data:/var/lib/postgresql/data
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U dormer"]
+      test: ["CMD-SHELL", "pg_isready -U fileyard"]
       interval: 5s
       timeout: 5s
       retries: 10

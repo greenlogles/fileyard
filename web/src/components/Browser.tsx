@@ -55,7 +55,7 @@ export function Browser({
   // what stalls. "All" is offered because sorting and select-all only cover
   // what has actually been loaded.
   const [pageSize, setPageSize] = useState<number>(() => {
-    const saved = Number(localStorage.getItem("dormer.pageSize"));
+    const saved = Number(localStorage.getItem("fileyard.pageSize"));
     return PAGE_SIZES.includes(saved) ? saved : 100;
   });
   const [loading, setLoading] = useState(true);
@@ -67,7 +67,7 @@ export function Browser({
   const [dragOver, setDragOver] = useState<string | null>(null);
   const [viewing, setViewing] = useState<Entry | null>(null);
   const [layout, setLayout] = useState<"list" | "grid">(() =>
-    (localStorage.getItem("dormer.layout") as "list" | "grid") || "list",
+    (localStorage.getItem("fileyard.layout") as "list" | "grid") || "list",
   );
   const [sort, setSort] = useState<{ by: "name" | "size" | "modTime"; dir: 1 | -1 }>({ by: "name", dir: 1 });
 
@@ -241,7 +241,7 @@ export function Browser({
   }, [spaceId, path, cursor, loadingMore]);
 
   const changePageSize = useCallback((n: number) => {
-    localStorage.setItem("dormer.pageSize", String(n));
+    localStorage.setItem("fileyard.pageSize", String(n));
     setPageSize(n);
   }, []);
 
@@ -250,7 +250,7 @@ export function Browser({
   }, [load]);
 
   useEffect(() => {
-    localStorage.setItem("dormer.layout", layout);
+    localStorage.setItem("fileyard.layout", layout);
   }, [layout]);
 
   // Keyboard navigation. Bound to the window rather than a focused list so it
@@ -519,7 +519,7 @@ export function Browser({
   // with a real path in the same dragOver state.
   function crumbDragOver(ev: React.DragEvent, target: string, marker: string) {
     if (!canWrite) return;
-    if (!ev.dataTransfer.types.includes("application/x-dormer-paths")) return;
+    if (!ev.dataTransfer.types.includes("application/x-fileyard-paths")) return;
     // Dropping into the folder you are already in would be a no-op.
     if (target === path) return;
     ev.preventDefault();
@@ -528,7 +528,7 @@ export function Browser({
   }
 
   function crumbDrop(ev: React.DragEvent, target: string) {
-    const raw = ev.dataTransfer.getData("application/x-dormer-paths");
+    const raw = ev.dataTransfer.getData("application/x-fileyard-paths");
     if (!raw || target === path) return;
     ev.preventDefault();
     ev.stopPropagation();
@@ -782,19 +782,19 @@ export function Browser({
                     // Drag the whole selection when the dragged row is part of
                     // it; otherwise drag just this row.
                     const paths = selected.has(e.path) ? Array.from(selected) : [e.path];
-                    ev.dataTransfer.setData("application/x-dormer-paths", JSON.stringify(paths));
+                    ev.dataTransfer.setData("application/x-fileyard-paths", JSON.stringify(paths));
                     ev.dataTransfer.effectAllowed = "move";
                   }}
                   onDragOver={(ev) => {
                     if (!canWrite || !e.isDir) return;
-                    if (!ev.dataTransfer.types.includes("application/x-dormer-paths")) return;
+                    if (!ev.dataTransfer.types.includes("application/x-fileyard-paths")) return;
                     ev.preventDefault();
                     ev.stopPropagation();
                     setDragOver(e.path);
                   }}
                   onDragLeave={() => setDragOver((d) => (d === e.path ? null : d))}
                   onDrop={(ev) => {
-                    const raw = ev.dataTransfer.getData("application/x-dormer-paths");
+                    const raw = ev.dataTransfer.getData("application/x-fileyard-paths");
                     if (!raw || !e.isDir) return;
                     ev.preventDefault();
                     ev.stopPropagation();

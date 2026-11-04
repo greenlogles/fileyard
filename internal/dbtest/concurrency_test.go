@@ -6,8 +6,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/greenlogles/dormer/internal/db"
-	"github.com/greenlogles/dormer/internal/dbtest"
+	"github.com/greenlogles/fileyard/internal/db"
+	"github.com/greenlogles/fileyard/internal/dbtest"
 )
 
 // A write transaction must not stall unrelated reads.

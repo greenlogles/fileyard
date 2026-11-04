@@ -12,8 +12,8 @@ import (
 	"sort"
 	"strings"
 
-	"github.com/greenlogles/dormer/internal/s3"
-	"github.com/greenlogles/dormer/internal/vfs"
+	"github.com/greenlogles/fileyard/internal/s3"
+	"github.com/greenlogles/fileyard/internal/vfs"
 )
 
 // S3 is a Backend over an object store.

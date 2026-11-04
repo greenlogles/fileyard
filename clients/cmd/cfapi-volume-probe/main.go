@@ -33,8 +33,8 @@ import (
 	"path/filepath"
 	"time"
 
-	"github.com/greenlogles/dormer/clients/vfs"
-	"github.com/greenlogles/dormer/clients/vfs/cfapi"
+	"github.com/greenlogles/fileyard/clients/vfs"
+	"github.com/greenlogles/fileyard/clients/vfs/cfapi"
 )
 
 func main() {
@@ -46,7 +46,7 @@ func main() {
 }
 
 func run() error {
-	dir, err := os.MkdirTemp("", "dormer-cfapi-volume-probe-*")
+	dir, err := os.MkdirTemp("", "fileyard-cfapi-volume-probe-*")
 	if err != nil {
 		return fmt.Errorf("create temp dir: %w", err)
 	}
@@ -61,7 +61,7 @@ func run() error {
 	// not by the path a file was originally created under -- see the
 	// rename-before-read step below.
 	content := map[string][]byte{
-		"renamed.txt":    []byte("hello from dormer, after a rename\n"),
+		"renamed.txt":    []byte("hello from fileyard, after a rename\n"),
 		"sub/nested.txt": []byte("nested file content\n"),
 	}
 	fetcher := vfs.FetcherFunc(func(ctx context.Context, path string, offset, length int64, w io.Writer) error {
@@ -93,7 +93,7 @@ func run() error {
 	}
 	defer os.RemoveAll(rawDir)
 	fmt.Println("cross-check: calling raw cfapi.RegisterSyncRoot on", rawDir, "...")
-	if err := cfapi.RegisterSyncRoot(rawDir, "Dormer (probe)", "0.0.0-probe"); err != nil {
+	if err := cfapi.RegisterSyncRoot(rawDir, "FileYard (probe)", "0.0.0-probe"); err != nil {
 		fmt.Println("cross-check: raw RegisterSyncRoot FAILED:", err)
 	} else {
 		fmt.Println("cross-check: raw RegisterSyncRoot SUCCEEDED")
@@ -143,7 +143,7 @@ func run() error {
 
 	// --- file, renamed before it is ever read ---------------------------
 
-	helloSize := int64(len("hello from dormer, before a rename\n"))
+	helloSize := int64(len("hello from fileyard, before a rename\n"))
 	fmt.Println("calling CreatePlaceholder(hello.txt)...")
 	if err := vol.CreatePlaceholder(ctx, vfs.Item{
 		Path: "hello.txt", Size: helloSize, ModTime: time.Now(),

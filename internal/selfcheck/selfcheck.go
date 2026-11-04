@@ -1,7 +1,7 @@
 // Package selfcheck verifies that the server can actually reach and write the
 // files it is responsible for.
 //
-// This exists because the failure it detects is quiet. Dormer runs as one uid;
+// This exists because the failure it detects is quiet. FileYard runs as one uid;
 // the files arrive from rsync, SMB, a restored backup, or another container
 // running as a different one. Nothing announces the mismatch. A folder simply
 // appears empty, an upload fails with a permission error the user cannot act
@@ -24,9 +24,9 @@ import (
 	"strings"
 	"time"
 
-	"github.com/greenlogles/dormer/internal/space"
-	"github.com/greenlogles/dormer/internal/storage"
-	"github.com/greenlogles/dormer/internal/vfs"
+	"github.com/greenlogles/fileyard/internal/space"
+	"github.com/greenlogles/fileyard/internal/storage"
+	"github.com/greenlogles/fileyard/internal/vfs"
 )
 
 // Status grades a check.
@@ -69,7 +69,7 @@ type Runner struct {
 	spaces  *space.Service
 }
 
-// StorageBreakdown reports Dormer's on-disk overhead that is not represented
+// StorageBreakdown reports FileYard's on-disk overhead that is not represented
 // by the live-file index. User data totals come from the database; walking only
 // sidecars keeps the admin stats request proportional to generated/history data
 // rather than every file in a large library.
@@ -126,7 +126,7 @@ func (r *Runner) StorageUsage(ctx context.Context) (StorageBreakdown, error) {
 		return out, fmt.Errorf("list data directory: %w", err)
 	}
 	for _, entry := range entries {
-		if entry.IsDir() || !strings.HasPrefix(entry.Name(), "dormer.db") {
+		if entry.IsDir() || !strings.HasPrefix(entry.Name(), "fileyard.db") {
 			continue
 		}
 		info, err := entry.Info()
@@ -347,7 +347,7 @@ func (r *Runner) checkRemoteSpace(ctx context.Context, name string, backend stor
 		}
 	}
 
-	probe := ".dormer-selfcheck"
+	probe := ".fileyard-selfcheck"
 	w, err := backend.Create(ctx, probe)
 	if err == nil {
 		_, werr := w.Write([]byte("ok"))
@@ -459,7 +459,7 @@ func (r *Runner) checkSpaceTree(ctx context.Context, name, root string) Check {
 		return Check{
 			Name: "Space: " + name, Status: StatusError, Detail: detail,
 			Fix: fmt.Sprintf("Those entries are not readable and writable by uid %d. Fix ownership on the host, "+
-				"or run Dormer as the uid that owns them (PUID/PGID). Unreadable entries are invisible "+
+				"or run FileYard as the uid that owns them (PUID/PGID). Unreadable entries are invisible "+
 				"to scans; unwritable directories reject uploads, moves, and deletes.", os.Getuid()),
 		}
 	}
@@ -489,7 +489,7 @@ func insideSidecar(root, p string) bool {
 // inferring it from the mode bits -- which say nothing about ACLs, a read-only
 // mount, or a full disk.
 func writable(dir string) error {
-	f, err := os.CreateTemp(dir, ".dormer-write-test-*")
+	f, err := os.CreateTemp(dir, ".fileyard-write-test-*")
 	if err != nil {
 		return err
 	}

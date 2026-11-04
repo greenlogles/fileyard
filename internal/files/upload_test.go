@@ -10,10 +10,10 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/greenlogles/dormer/internal/auth"
-	"github.com/greenlogles/dormer/internal/dbtest"
-	"github.com/greenlogles/dormer/internal/index"
-	"github.com/greenlogles/dormer/internal/space"
+	"github.com/greenlogles/fileyard/internal/auth"
+	"github.com/greenlogles/fileyard/internal/dbtest"
+	"github.com/greenlogles/fileyard/internal/index"
+	"github.com/greenlogles/fileyard/internal/space"
 )
 
 func newUploadFixture(t *testing.T, maxBytes int64) (*UploadService, *Service, string, string) {

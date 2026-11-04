@@ -1,7 +1,7 @@
 // Package mail sends outbound email over SMTP, or does nothing at all when SMTP
 // is not configured — which is the common case for a homelab.
 //
-// Nothing in Dormer depends on email working. Invites are copy-paste links and
+// Nothing in FileYard depends on email working. Invites are copy-paste links and
 // notifications land in the UI regardless; mail is strictly an enhancement.
 package mail
 

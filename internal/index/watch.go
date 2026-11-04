@@ -13,9 +13,9 @@ import (
 	"time"
 
 	"github.com/fsnotify/fsnotify"
-	"github.com/greenlogles/dormer/internal/space"
-	"github.com/greenlogles/dormer/internal/storage"
-	"github.com/greenlogles/dormer/internal/vfs"
+	"github.com/greenlogles/fileyard/internal/space"
+	"github.com/greenlogles/fileyard/internal/storage"
+	"github.com/greenlogles/fileyard/internal/vfs"
 )
 
 // The watcher is an optimization, never a correctness mechanism.

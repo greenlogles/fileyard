@@ -1,4 +1,4 @@
-# Dormer for Android
+# FileYard for Android
 
 Background camera-roll backup, full two-way folder sync, and a browser for the
 spaces you can see.
@@ -17,7 +17,7 @@ toolchain, or a second runtime to the APK.
   Uploads are resumable and survive the process being killed mid-file.
 - **Browsing.** Spaces, folders, server-rendered thumbnails, and tapping a file
   saves it to Downloads.
-- **Share sheet.** "Send to Dormer" from any app puts files in `Shared/`.
+- **Share sheet.** "Send to FileYard" from any app puts files in `Shared/`.
 - **Full folder sync.** A user-selected Android document tree maps to either a
   folder in an existing space or the root of a new space. Every file is included,
   so an Obsidian vault retains attachments, plugins, and `.obsidian` settings.
@@ -27,7 +27,7 @@ toolchain, or a second runtime to the APK.
 ## Getting a build to test with
 
 CI builds a debug APK on every push and attaches it to the run as an artifact
-named `dormer-android-<version>`. Download it from the Gitea Actions run and
+named `fileyard-android-<version>`. Download it from the Gitea Actions run and
 sideload it -- that is the intended way to try a change on a real device, and
 it needs no toolchain at all.
 
@@ -67,20 +67,20 @@ sign it yourself if you want one.
 
 `NamingTest` is pure JVM and always runs.
 
-`ProtocolTest` talks to a **real Dormer server** and skips when one is not
+`ProtocolTest` talks to a **real FileYard server** and skips when one is not
 configured. There is no fake server on purpose -- a hand-written fake agrees
 with whatever the client misunderstands, which is exactly how the request shape
 for `POST /folder` was wrong in the OpenAPI spec and in this client at the same
 time, and passed.
 
 ```bash
-go build -o /tmp/dormer ./cmd/dormer          # from the repository root
-/tmp/dormer --data /tmp/dormer-data --addr 127.0.0.1:8099
+go build -o /tmp/fileyard ./cmd/fileyard          # from the repository root
+/tmp/fileyard --data /tmp/fileyard-data --addr 127.0.0.1:8099
 # complete setup in a browser, then:
 
-export DORMER_TEST_URL=http://127.0.0.1:8099
-export DORMER_TEST_EMAIL=you@example.com
-export DORMER_TEST_PASSWORD='...'
+export FILEYARD_TEST_URL=http://127.0.0.1:8099
+export FILEYARD_TEST_EMAIL=you@example.com
+export FILEYARD_TEST_PASSWORD='...'
 ./gradlew testDebugUnitTest
 ```
 
@@ -143,7 +143,7 @@ Remote renames carry a stable file ID and are applied as local SAF moves where
 the document provider permits it. A tracked path that changed on both sides is
 instead frozen as a durable conflict, and unrelated paths keep syncing.
 Local deletions carry the remote etag last recorded for that path. If the server
-copy was edited or renamed first, Dormer refuses the delete and records a
+copy was edited or renamed first, FileYard refuses the delete and records a
 conflict instead of moving the newer copy to trash.
 Replacement downloads are staged as sibling documents before the old document
 is removed, because SAF does not expose POSIX `rename(2)`. The local document
@@ -207,7 +207,7 @@ not overlap, and the selected mount/conflict survives rotation.
   document providers; physical-device testing is required before calling it
   production-ready.
 - **A provider that cannot perform a remote directory move is stopped as a
-  conflict.** Dormer does not emulate the move by deleting and rebuilding the
+  conflict.** FileYard does not emulate the move by deleting and rebuilding the
   tree, because interruption could lose data.
 - **No item-level backup progress in the UI** beyond the notification, and no
   list of what failed -- the queue records it, nothing displays it yet.

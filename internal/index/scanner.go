@@ -15,10 +15,10 @@ import (
 	"sync"
 	"time"
 
-	"github.com/greenlogles/dormer/internal/auth"
-	"github.com/greenlogles/dormer/internal/db"
-	"github.com/greenlogles/dormer/internal/space"
-	"github.com/greenlogles/dormer/internal/storage"
+	"github.com/greenlogles/fileyard/internal/auth"
+	"github.com/greenlogles/fileyard/internal/db"
+	"github.com/greenlogles/fileyard/internal/space"
+	"github.com/greenlogles/fileyard/internal/storage"
 )
 
 // Entry is one indexed file or directory.

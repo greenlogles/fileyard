@@ -9,9 +9,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/greenlogles/dormer/internal/db"
-	"github.com/greenlogles/dormer/internal/dbtest"
-	"github.com/greenlogles/dormer/internal/secret"
+	"github.com/greenlogles/fileyard/internal/db"
+	"github.com/greenlogles/fileyard/internal/dbtest"
+	"github.com/greenlogles/fileyard/internal/secret"
 )
 
 type fakeMailer struct {
@@ -37,7 +37,7 @@ func newSvc(t *testing.T, m Mailer) (*Service, *db.DB) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	return NewService(d, box, m, "Dormer"), d
+	return NewService(d, box, m, "FileYard"), d
 }
 
 func currentCode(t *testing.T, secretVal string) string {

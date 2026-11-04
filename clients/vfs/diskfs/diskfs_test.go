@@ -11,7 +11,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/greenlogles/dormer/clients/vfs"
+	"github.com/greenlogles/fileyard/clients/vfs"
 )
 
 // fetcher serves content by path, standing in for the server.
@@ -479,7 +479,7 @@ func TestPathsCannotEscapeTheMountFolder(t *testing.T) {
 			if err != nil && !strings.Contains(err.Error(), "no such") {
 				continue
 			}
-			if _, statErr := os.Stat("/etc/passwd.dormer"); statErr == nil {
+			if _, statErr := os.Stat("/etc/passwd.fileyard"); statErr == nil {
 				t.Fatal("wrote outside the mount folder")
 			}
 			continue

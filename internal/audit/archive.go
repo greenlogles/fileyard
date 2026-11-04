@@ -10,7 +10,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/greenlogles/dormer/internal/db"
+	"github.com/greenlogles/fileyard/internal/db"
 )
 
 // Audit history has two homes, because the database and a file are good at
@@ -23,7 +23,7 @@ import (
 // A file holds everything older: append-only JSONL, one file per month. That is
 // cheap to keep indefinitely, trivial to grep, and already the shape every log
 // shipper expects, so an operator running Loki or Vector can ingest it without
-// Dormer knowing anything about them.
+// FileYard knowing anything about them.
 //
 // Rotation moves rows from the first to the second. Nothing is destroyed until
 // it has been written to the archive and that write has been synced.

@@ -19,24 +19,24 @@ import (
 // amount of self-consistent unit testing detects a shared misunderstanding.
 //
 //	docker run -d --rm --name s3 -p 127.0.0.1:19000:8333 \
-//	  -e AWS_ACCESS_KEY_ID=dormertest -e AWS_SECRET_ACCESS_KEY=dormertest123 \
+//	  -e AWS_ACCESS_KEY_ID=fileyardtest -e AWS_SECRET_ACCESS_KEY=fileyardtest123 \
 //	  chrislusf/seaweedfs:latest server -s3 -dir=/data \
 //	  -volume.max=0 -master.volumeSizeLimitMB=64
-//	DORMER_TEST_S3_ENDPOINT=http://127.0.0.1:19000 \
-//	  DORMER_TEST_S3_KEY=dormertest DORMER_TEST_S3_SECRET=dormertest123 go test ./internal/s3/
+//	FILEYARD_TEST_S3_ENDPOINT=http://127.0.0.1:19000 \
+//	  FILEYARD_TEST_S3_KEY=fileyardtest FILEYARD_TEST_S3_SECRET=fileyardtest123 go test ./internal/s3/
 func testClient(t *testing.T) *Client {
 	t.Helper()
-	endpoint := os.Getenv("DORMER_TEST_S3_ENDPOINT")
+	endpoint := os.Getenv("FILEYARD_TEST_S3_ENDPOINT")
 	if endpoint == "" {
-		t.Skip("set DORMER_TEST_S3_ENDPOINT to run S3 integration tests")
+		t.Skip("set FILEYARD_TEST_S3_ENDPOINT to run S3 integration tests")
 	}
-	bucket := fmt.Sprintf("dormer-test-%d", time.Now().UnixNano())
+	bucket := fmt.Sprintf("fileyard-test-%d", time.Now().UnixNano())
 
 	c, err := New(Config{
 		Endpoint:  endpoint,
 		Bucket:    bucket,
-		AccessKey: os.Getenv("DORMER_TEST_S3_KEY"),
-		SecretKey: os.Getenv("DORMER_TEST_S3_SECRET"),
+		AccessKey: os.Getenv("FILEYARD_TEST_S3_KEY"),
+		SecretKey: os.Getenv("FILEYARD_TEST_S3_SECRET"),
 		PathStyle: true,
 	}, nil)
 	if err != nil {
@@ -76,7 +76,7 @@ func put(t *testing.T, c *Client, key, body string) {
 func TestPutHeadGetRoundTrip(t *testing.T) {
 	c := testClient(t)
 	ctx := context.Background()
-	put(t, c, "docs/report.txt", "hello dormer")
+	put(t, c, "docs/report.txt", "hello fileyard")
 
 	info, err := c.Head(ctx, "docs/report.txt")
 	if err != nil {
@@ -98,7 +98,7 @@ func TestPutHeadGetRoundTrip(t *testing.T) {
 	}
 	defer rc.Close()
 	got, _ := io.ReadAll(rc)
-	if string(got) != "hello dormer" {
+	if string(got) != "hello fileyard" {
 		t.Errorf("body = %q", got)
 	}
 }

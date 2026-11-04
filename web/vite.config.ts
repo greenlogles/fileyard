@@ -12,7 +12,7 @@ export default defineConfig({
     assetsDir: "assets",
   },
   server: {
-    // `npm run dev` proxies to a locally running dormer so the UI can be
+    // `npm run dev` proxies to a locally running fileyard so the UI can be
     // iterated on without rebuilding the binary.
     proxy: {
       "/api": "http://127.0.0.1:8080",

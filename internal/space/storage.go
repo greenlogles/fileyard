@@ -9,9 +9,9 @@ import (
 	"path/filepath"
 	"strings"
 
-	"github.com/greenlogles/dormer/internal/s3"
-	"github.com/greenlogles/dormer/internal/secret"
-	"github.com/greenlogles/dormer/internal/storage"
+	"github.com/greenlogles/fileyard/internal/s3"
+	"github.com/greenlogles/fileyard/internal/secret"
+	"github.com/greenlogles/fileyard/internal/storage"
 )
 
 // Backend kinds. Stored as text so a new one does not need a migration to
@@ -199,7 +199,7 @@ func ValidateS3(ctx context.Context, set S3Settings, scratchDir string) error {
 
 	// Listing can succeed on a read-only key, which would leave every upload
 	// failing later. Prove a write too, and clean up after it.
-	probe := ".dormer-connection-test"
+	probe := ".fileyard-connection-test"
 	w, err := b.Create(ctx, probe)
 	if err == nil {
 		_, werr := w.Write([]byte("ok"))

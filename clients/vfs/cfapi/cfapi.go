@@ -25,7 +25,7 @@ import (
 
 	"golang.org/x/sys/windows"
 
-	"github.com/greenlogles/dormer/clients/vfs"
+	"github.com/greenlogles/fileyard/clients/vfs"
 )
 
 var (
@@ -36,7 +36,7 @@ var (
 	_ vfs.SpaceReclaimer   = (*Volume)(nil)
 )
 
-const providerName = "Dormer"
+const providerName = "FileYard"
 
 // localChangesBuffer bounds how many locally-observed edits this backend
 // holds before the engine's next drainLocalChanges call. Unlike diskfs's
@@ -50,7 +50,7 @@ const localChangesBuffer = 4096
 // Volume is one mount served through the Cloud Filter API: a real NTFS
 // directory tree of placeholders, hydrated on demand.
 type Volume struct {
-	root string // absolute native path, e.g. C:\Users\alex\Dormer
+	root string // absolute native path, e.g. C:\Users\alex\FileYard
 	// rootVol is root relative to its volume. Windows supplies this form for
 	// RENAME_COMPLETION's SourcePath.
 	rootVol string
@@ -318,7 +318,7 @@ var _ vfs.Uninstaller = (*Volume)(nil)
 // Must be called after Stop -- the connection CfConnectSyncRoot opened has to
 // be gone before the registration underneath it is torn down; the daemon's
 // runner supervisor already guarantees this ordering (see
-// (*daemon).RemoveMount in cmd/dormer-sync).
+// (*daemon).RemoveMount in cmd/fileyard-sync).
 func (v *Volume) Uninstall(ctx context.Context) error {
 	return UnregisterSyncRoot(v.root)
 }

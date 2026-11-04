@@ -10,8 +10,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/greenlogles/dormer/internal/db"
-	"github.com/greenlogles/dormer/internal/dbtest"
+	"github.com/greenlogles/fileyard/internal/db"
+	"github.com/greenlogles/fileyard/internal/dbtest"
 )
 
 func seed(t *testing.T, d *db.DB) {
@@ -219,7 +219,7 @@ func TestBackupAdviceMatchesBackend(t *testing.T) {
 		if !strings.Contains(advice, "pg_dump") {
 			t.Error("postgres advice does not mention pg_dump")
 		}
-	} else if !strings.Contains(advice, "dormer backup") {
+	} else if !strings.Contains(advice, "fileyard backup") {
 		t.Error("sqlite advice does not mention the snapshot command")
 	}
 }

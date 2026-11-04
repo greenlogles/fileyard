@@ -5,11 +5,11 @@ plugins {
 }
 
 android {
-    namespace = "xyz.lagoland.dormer"
+    namespace = "app.fileyard"
     compileSdk = 35
 
     defaultConfig {
-        applicationId = "xyz.lagoland.dormer"
+        applicationId = "app.fileyard"
         // Scoped storage is mandatory from 29, so there is one storage model to
         // write against instead of two. Older devices lose the app, not data.
         minSdk = 29

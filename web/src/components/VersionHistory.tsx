@@ -4,7 +4,7 @@ import { Modal } from "./Modal";
 
 type Version = NonNullable<Awaited<ReturnType<typeof api.listVersions>>["versions"]>[number];
 
-// Previous copies of a file, kept when it is replaced through Dormer.
+// Previous copies of a file, kept when it is replaced through FileYard.
 //
 // The empty state is the important one. A user who edits files over SMB will
 // find no history here, and the reason is not obvious — the old bytes were gone

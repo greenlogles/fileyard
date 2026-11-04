@@ -1,10 +1,10 @@
-# Dormer
+# FileYard
 
 A fast, self-hosted file server for homelabs. One Go binary, an embedded web UI,
 SQLite by default (Postgres optional) — no PHP, no Redis, no separate worker
 process.
 
-Your files are stored as **plain files in a mirrored directory tree**. If Dormer
+Your files are stored as **plain files in a mirrored directory tree**. If FileYard
 disappears tomorrow, `/data` is still an ordinary folder you can open with `ls`,
 back up with `restic`, or serve over SMB. The database is an index over that
 tree and can be rebuilt from it.
@@ -12,7 +12,7 @@ tree and can be rebuilt from it.
 ```bash
 docker compose up -d
 # or
-./dormer --data /srv/files --addr :8080
+./fileyard --data /srv/files --addr :8080
 ```
 
 Then open <http://localhost:8080>. On first run you create the admin account.
@@ -58,7 +58,7 @@ panel for users, invites, storage usage, runtime settings, and the audit log.
 the default. Charged to whoever owns a space, so a shared space's storage cost
 belongs to the person who created it. A user sees their own usage in Settings;
 an admin sets and sees everyone's from Administration. The web sidebar and
-Android account area always show Dormer-managed usage against the user's quota,
+Android account area always show FileYard-managed usage against the user's quota,
 or against that usage plus the server's currently writable free space when no
 quota is set. Host-wide disk use is admin-only; Administration separates live
 files, trash, versions, generated previews, temporary uploads, and database/index
@@ -66,7 +66,7 @@ overhead.
 
 **Restorable navigation** — web locations have durable URLs. Opening a space,
 folder, Trash, search, Settings, or Administration adds browser history, so
-Back/Forward work within Dormer and refreshing restores the same location.
+Back/Forward work within FileYard and refreshing restores the same location.
 
 **File history** — turn on versioning and replacing a file keeps the old copy,
 restorable from the file's history. On most filesystems a version is a *second
@@ -92,7 +92,7 @@ files you can grep or ship elsewhere.
 your file-drop link, or accepts your invite. Email copies go out too if SMTP is
 configured; nothing depends on it working.
 
-**WebDAV** — mount Dormer in Finder, Windows Explorer, the iOS Files app, or
+**WebDAV** — mount FileYard in Finder, Windows Explorer, the iOS Files app, or
 rclone at `/dav/`. Generate a per-device token in Settings; account passwords
 are not accepted because HTTP Basic cannot complete a second factor. The
 password never reaches the client, and each device is revocable on its own.
@@ -150,38 +150,38 @@ bar while it downloads. That is inherent to generating it on the fly.
 
 ## Configuration
 
-Every flag has a `DORMER_`-prefixed environment variable.
+Every flag has a `FILEYARD_`-prefixed environment variable.
 
 | Flag | Env | Default | Purpose |
 |---|---|---|---|
-| `--addr` | `DORMER_ADDR` | `:8080` | Listen address |
-| `--data` | `DORMER_DATA` | `./data` | Holds `spaces/` and `dormer.db` |
-| `--base-url` | `DORMER_BASE_URL` | derived | External origin for share and invite links |
-| `--mcp` | `DORMER_MCP` | `false` | Expose the OAuth-protected remote MCP endpoint. Requires an HTTPS base URL |
-| `--mcp-workers` | `DORMER_MCP_WORKERS` | `min(NumCPU,2)` | Bounded document and media analysis workers |
-| `--mcp-max-analyze-bytes` | `DORMER_MCP_MAX_ANALYZE_BYTES` | `67108864` | Skip content/format analysis above this size; `0` is unlimited |
-| `--mcp-max-text-bytes` | `DORMER_MCP_MAX_TEXT_BYTES` | `1048576` | Maximum extracted or AI-created text per file |
-| `--trash-retention` | `DORMER_TRASH_RETENTION` | `720h` | How long deleted files survive |
-| `--max-upload-bytes` | `DORMER_MAX_UPLOAD_BYTES` | `0` | Per-file cap, 0 for unlimited |
-| `--public-upload-max-bytes` | `DORMER_PUBLIC_UPLOAD_MAX_BYTES` | `268435456` | Per-file cap for anonymous file-drop links; `0` disables this additional cap |
-| `--watch` | `DORMER_WATCH` | `auto` | Filesystem watcher. `auto` disables it on NFS/SMB/FUSE, where inotify misses other machines' changes |
-| `--rescan-interval` | `DORMER_RESCAN_INTERVAL` | `1h` | Full reconcile with disk, regardless of the watcher. Minimum `1m`. **Editable in Administration when neither the flag nor the variable is set** — set either one and the field becomes read-only, naming what pinned it |
-| `--thumb-workers` | `DORMER_THUMB_WORKERS` | `min(NumCPU,4)` | Bounded: a PNG decode peaks at 48–78 MB |
-| `--thumb-max-pixels` | `DORMER_THUMB_MAX_PIXELS` | `104857600` | Rejects decompression bombs before decoding |
-| `--secure-cookies` | `DORMER_SECURE_COOKIES` | `auto` | `auto` sets `Secure` only when the request arrived over TLS, so a plain-HTTP LAN install still logs in. `true` forces it, `false` never sets it |
-| `--versioning` | `DORMER_VERSIONING` | `false` | Keep previous copies of overwritten files (server-wide default; a space can override) |
-| `--version-keep` | `DORMER_VERSION_KEEP` | `10` | Versions kept per file, 0 for unlimited |
-| `--version-retention` | `DORMER_VERSION_RETENTION` | `720h` | Discard versions older than this, 0 to keep by count only |
-| `--oidc-issuer` | `DORMER_OIDC_ISSUER` | — | HTTPS OpenID Connect provider URL. Empty disables SSO; plaintext HTTP is refused |
-| `--oidc-client-id` / `--oidc-client-secret` | `DORMER_OIDC_CLIENT_ID` / `_SECRET` | — | Credentials registered with the provider |
-| `--oidc-allow-signup` | `DORMER_OIDC_ALLOW_SIGNUP` | `false` | Create accounts for unknown identities. Off by default: an SSO provider is usually shared with other apps |
-| `--oidc-admin-groups` | `DORMER_OIDC_ADMIN_GROUPS` | — | Comma-separated groups granting admin. Empty keeps admin entirely local |
-| `--trust-proxy` | `DORMER_TRUST_PROXY` | `false` | Trust `X-Forwarded-For`. **Only enable behind a proxy you control** — otherwise clients spoof their address and bypass login throttling |
-| `--login-allow-cidrs` | `DORMER_LOGIN_ALLOW_CIDRS` | — | Comma-separated addresses or networks (`203.0.113.7,198.51.100.0/24`) never locked out for failed sign-ins. Shown read-only in Administration; an invalid entry stops startup |
-| `--login-allow-private` | `DORMER_LOGIN_ALLOW_PRIVATE` | `true` | Keep the built-in private and loopback ranges on that list. Set `false` behind a proxy that does not pass the client address |
-| — | `DORMER_ADMIN_EMAIL` / `_PASSWORD` | — | Creates the first admin, applied only while no users exist |
-| — | `DORMER_SETUP_TOKEN` | — | Enables browser first-run setup and protects it with this one-time token (16+ characters) |
-| — | `DORMER_SMTP_HOST` / `_PORT` / `_USER` / `_PASS` / `_FROM` | — | Optional. Sends notification and invite emails. Nothing breaks when unset — invites fall back to a link you copy yourself |
+| `--addr` | `FILEYARD_ADDR` | `:8080` | Listen address |
+| `--data` | `FILEYARD_DATA` | `./data` | Holds `spaces/` and `fileyard.db` |
+| `--base-url` | `FILEYARD_BASE_URL` | derived | External origin for share and invite links |
+| `--mcp` | `FILEYARD_MCP` | `false` | Expose the OAuth-protected remote MCP endpoint. Requires an HTTPS base URL |
+| `--mcp-workers` | `FILEYARD_MCP_WORKERS` | `min(NumCPU,2)` | Bounded document and media analysis workers |
+| `--mcp-max-analyze-bytes` | `FILEYARD_MCP_MAX_ANALYZE_BYTES` | `67108864` | Skip content/format analysis above this size; `0` is unlimited |
+| `--mcp-max-text-bytes` | `FILEYARD_MCP_MAX_TEXT_BYTES` | `1048576` | Maximum extracted or AI-created text per file |
+| `--trash-retention` | `FILEYARD_TRASH_RETENTION` | `720h` | How long deleted files survive |
+| `--max-upload-bytes` | `FILEYARD_MAX_UPLOAD_BYTES` | `0` | Per-file cap, 0 for unlimited |
+| `--public-upload-max-bytes` | `FILEYARD_PUBLIC_UPLOAD_MAX_BYTES` | `268435456` | Per-file cap for anonymous file-drop links; `0` disables this additional cap |
+| `--watch` | `FILEYARD_WATCH` | `auto` | Filesystem watcher. `auto` disables it on NFS/SMB/FUSE, where inotify misses other machines' changes |
+| `--rescan-interval` | `FILEYARD_RESCAN_INTERVAL` | `1h` | Full reconcile with disk, regardless of the watcher. Minimum `1m`. **Editable in Administration when neither the flag nor the variable is set** — set either one and the field becomes read-only, naming what pinned it |
+| `--thumb-workers` | `FILEYARD_THUMB_WORKERS` | `min(NumCPU,4)` | Bounded: a PNG decode peaks at 48–78 MB |
+| `--thumb-max-pixels` | `FILEYARD_THUMB_MAX_PIXELS` | `104857600` | Rejects decompression bombs before decoding |
+| `--secure-cookies` | `FILEYARD_SECURE_COOKIES` | `auto` | `auto` sets `Secure` only when the request arrived over TLS, so a plain-HTTP LAN install still logs in. `true` forces it, `false` never sets it |
+| `--versioning` | `FILEYARD_VERSIONING` | `false` | Keep previous copies of overwritten files (server-wide default; a space can override) |
+| `--version-keep` | `FILEYARD_VERSION_KEEP` | `10` | Versions kept per file, 0 for unlimited |
+| `--version-retention` | `FILEYARD_VERSION_RETENTION` | `720h` | Discard versions older than this, 0 to keep by count only |
+| `--oidc-issuer` | `FILEYARD_OIDC_ISSUER` | — | HTTPS OpenID Connect provider URL. Empty disables SSO; plaintext HTTP is refused |
+| `--oidc-client-id` / `--oidc-client-secret` | `FILEYARD_OIDC_CLIENT_ID` / `_SECRET` | — | Credentials registered with the provider |
+| `--oidc-allow-signup` | `FILEYARD_OIDC_ALLOW_SIGNUP` | `false` | Create accounts for unknown identities. Off by default: an SSO provider is usually shared with other apps |
+| `--oidc-admin-groups` | `FILEYARD_OIDC_ADMIN_GROUPS` | — | Comma-separated groups granting admin. Empty keeps admin entirely local |
+| `--trust-proxy` | `FILEYARD_TRUST_PROXY` | `false` | Trust `X-Forwarded-For`. **Only enable behind a proxy you control** — otherwise clients spoof their address and bypass login throttling |
+| `--login-allow-cidrs` | `FILEYARD_LOGIN_ALLOW_CIDRS` | — | Comma-separated addresses or networks (`203.0.113.7,198.51.100.0/24`) never locked out for failed sign-ins. Shown read-only in Administration; an invalid entry stops startup |
+| `--login-allow-private` | `FILEYARD_LOGIN_ALLOW_PRIVATE` | `true` | Keep the built-in private and loopback ranges on that list. Set `false` behind a proxy that does not pass the client address |
+| — | `FILEYARD_ADMIN_EMAIL` / `_PASSWORD` | — | Creates the first admin, applied only while no users exist |
+| — | `FILEYARD_SETUP_TOKEN` | — | Enables browser first-run setup and protects it with this one-time token (16+ characters) |
+| — | `FILEYARD_SMTP_HOST` / `_PORT` / `_USER` / `_PASS` / `_FROM` | — | Optional. Sends notification and invite emails. Nothing breaks when unset — invites fall back to a link you copy yourself |
 
 Behind a reverse proxy, set `--base-url` so share links are correct, and do not
 buffer or impose a request timeout on `/mcp`, `/api/spaces/*/zip`, or file
@@ -199,9 +199,9 @@ account for longer by failing as you. People already signed in are not affected.
 never-block list: the private ranges (`10.0.0.0/8`, `172.16.0.0/12`,
 `192.168.0.0/16`, `127.0.0.0/8`, `fc00::/7`) are on it from the start so a home
 network cannot lock itself out, and you can add single addresses or subnets.
-`DORMER_LOGIN_ALLOW_CIDRS` adds more from the environment (read-only in the
+`FILEYARD_LOGIN_ALLOW_CIDRS` adds more from the environment (read-only in the
 panel, so editing the list there can never be undone by a restart), and
-`DORMER_LOGIN_ALLOW_PRIVATE=false` turns the built-in private ranges off. The
+`FILEYARD_LOGIN_ALLOW_PRIVATE=false` turns the built-in private ranges off. The
 environment is also the way back in if you lock yourself out: list your address
 and restart.
 
@@ -212,7 +212,7 @@ private address and therefore exempt.
 ### Cloudflare
 
 Prefer a Cloudflare Tunnel over exposing port 8080 to the internet. If
-`cloudflared` runs on the Docker host, bind Dormer's published port to loopback:
+`cloudflared` runs on the Docker host, bind FileYard's published port to loopback:
 
 ```yaml
 ports:
@@ -220,21 +220,21 @@ ports:
 ```
 
 If `cloudflared` runs in the same Compose project, remove `ports:` entirely and
-point the tunnel at `http://dormer:8080` on their private Docker network. In
-either layout, set `DORMER_BASE_URL=https://files.example.com` and
-`DORMER_TRUST_PROXY=true`; the latter makes login throttles and audit entries
+point the tunnel at `http://fileyard:8080` on their private Docker network. In
+either layout, set `FILEYARD_BASE_URL=https://files.example.com` and
+`FILEYARD_TRUST_PROXY=true`; the latter makes login throttles and audit entries
 use the visitor address Cloudflare forwarded instead of the `cloudflared`
 process address. Enable it only while the origin is reachable exclusively
-through the tunnel. Do not add a Cloudflare “Cache Everything” rule for Dormer;
+through the tunnel. Do not add a Cloudflare “Cache Everything” rule for FileYard;
 API and WebDAV responses send private/no-store cache controls as a second line
 of defence.
 
 For a fresh internet-facing install, either bootstrap with
-`DORMER_ADMIN_EMAIL` and `DORMER_ADMIN_PASSWORD`, or set a long random
-`DORMER_SETUP_TOKEN` only until the first administrator is created. Browser
+`FILEYARD_ADMIN_EMAIL` and `FILEYARD_ADMIN_PASSWORD`, or set a long random
+`FILEYARD_SETUP_TOKEN` only until the first administrator is created. Browser
 setup is disabled when neither option is configured. Cloudflare Access is a
 useful additional gate when every user belongs to the same Access policy, but
-it is not a replacement for Dormer accounts and will also gate public share
+it is not a replacement for FileYard accounts and will also gate public share
 links unless those paths are explicitly bypassed.
 
 SMTP is set with the flags above, not from the web UI — but once it's set,
@@ -243,37 +243,37 @@ whether it actually delivers before an invite silently goes nowhere.
 
 ## Claude and ChatGPT over MCP
 
-The remote MCP endpoint is disabled by default. Give Dormer a stable public
+The remote MCP endpoint is disabled by default. Give FileYard a stable public
 HTTPS origin and opt in:
 
 ```bash
-DORMER_BASE_URL=https://files.example.com DORMER_MCP=true dormer --data /srv/files
+FILEYARD_BASE_URL=https://files.example.com FILEYARD_MCP=true fileyard --data /srv/files
 ```
 
 Add `https://files.example.com/mcp` as the remote MCP server in Claude or
-ChatGPT. The client discovers Dormer's OAuth endpoints, opens a browser for
-sign-in and consent, and receives a dedicated MCP token. Dormer supports both
+ChatGPT. The client discovers FileYard's OAuth endpoints, opens a browser for
+sign-in and consent, and receives a dedicated MCP token. FileYard supports both
 dynamic client registration and OAuth Client ID Metadata Documents, with
-authorization code + PKCE. Existing `dmr_` app tokens are deliberately not
+authorization code + PKCE. Existing `fyd_` app tokens are deliberately not
 accepted at `/mcp`.
 
 ### Connecting a client
 
-Use the exact origin from `DORMER_BASE_URL`: `/mcp` answers 403 for any other
+Use the exact origin from `FILEYARD_BASE_URL`: `/mcp` answers 403 for any other
 `Host`.
 
 ```bash
 # Claude Code (add --scope user to make it available in every project)
-claude mcp add --transport http dormer https://files.example.com/mcp
+claude mcp add --transport http fileyard https://files.example.com/mcp
 
 # Codex CLI
-codex mcp add dormer --url https://files.example.com/mcp
-codex mcp login dormer
+codex mcp add fileyard --url https://files.example.com/mcp
+codex mcp login fileyard
 ```
 
 Then run `/mcp` in Claude Code and choose *Authenticate*; the browser opens
-Dormer's sign-in and consent page. `claude mcp list` / `codex mcp list` show the
-result, and `claude mcp remove dormer` / `codex mcp remove dormer` undo it.
+FileYard's sign-in and consent page. `claude mcp list` / `codex mcp list` show the
+result, and `claude mcp remove fileyard` / `codex mcp remove fileyard` undo it.
 
 Claude Code and Codex run on your machine, so they can use a LAN or VPN address
 and need no public exposure. claude.ai and ChatGPT connect from their own cloud
@@ -285,14 +285,14 @@ authentication. ChatGPT's menu names change between releases, so follow its
 current custom-connector instructions if a step differs.
 
 Consent is per space and optionally per folder, with separate read and write
-access. Every MCP call rechecks the user's current Dormer membership, so
+access. Every MCP call rechecks the user's current FileYard membership, so
 removing a member or narrowing a grant takes effect without waiting for a token
 to expire. Connected clients can be reviewed and revoked under **Settings → AI
 connections**.
 
 Read tools can search by full text, extension, RE2 filename expression, created
 or modified time, and sorting. “Created” uses an embedded capture/document date
-when present and otherwise the date Dormer first indexed the file. Tools inspect
+when present and otherwise the date FileYard first indexed the file. Tools inspect
 JPEG/PNG/GIF/WebP/BMP/TIFF dimensions and EXIF dates,
 MP4/MOV/M4A/WebM/MKV duration, resolution, and codecs, plus ZIP/TAR/TGZ
 contents; and extract text from
@@ -310,10 +310,10 @@ file and exposes no permanent-delete tool.
 ## File history
 
 ```bash
-dormer --data /srv/files --versioning
+fileyard --data /srv/files --versioning
 ```
 
-Replacing a file through Dormer, WebDAV, or the API keeps the previous contents
+Replacing a file through FileYard, WebDAV, or the API keeps the previous contents
 under `<space>/.yf/versions/<path>/<timestamp>`. The last 10 versions of each
 file are kept for 30 days; both limits are configurable and either can be
 disabled.
@@ -334,7 +334,7 @@ than leaving you to work it out from an empty list.
 ## Single sign-on
 
 ```bash
-DORMER_BASE_URL=https://files.example.com DORMER_OIDC_ISSUER=https://auth.example.com DORMER_OIDC_CLIENT_ID=dormer DORMER_OIDC_CLIENT_SECRET=... DORMER_OIDC_NAME=Authelia   dormer --data /srv/files
+FILEYARD_BASE_URL=https://files.example.com FILEYARD_OIDC_ISSUER=https://auth.example.com FILEYARD_OIDC_CLIENT_ID=fileyard FILEYARD_OIDC_CLIENT_SECRET=... FILEYARD_OIDC_NAME=Authelia   fileyard --data /srv/files
 ```
 
 Register the callback as `<base-url>/api/auth/oidc/callback` with your provider;
@@ -432,7 +432,7 @@ and restore them without this application existing. A bucket cannot offer that.
 | Live pickup of outside changes | fsnotify | periodic rescan only |
 | Renaming a large folder | instant | copies every object |
 
-File history is the one worth reading twice. Dormer keeps a version by linking
+File history is the one worth reading twice. FileYard keeps a version by linking
 the old file aside in the instant before it is replaced, which an object store
 has no equivalent of. Rather than emulate it badly, S3 spaces turn it off and
 point you at the store's own feature, which does the job better:
@@ -457,7 +457,7 @@ addressing** on for MinIO, Garage, and Ceph; turn it off only for AWS or a
 provider with wildcard DNS.
 
 The secret key is encrypted with the same key that protects two-factor secrets
-(`<data>/secret.key`, or `DORMER_SECRET_KEY`) and is never shown again. **Back
+(`<data>/secret.key`, or `FILEYARD_SECRET_KEY`) and is never shown again. **Back
 that key up** — without it a space's credentials cannot be decrypted and the
 space will not open.
 
@@ -471,9 +471,9 @@ homelab: no extra process, no tuning, and the whole database is one file you can
 copy. Postgres is supported for people who already run one.
 
 ```bash
-DORMER_DB_DRIVER=postgres \
-DORMER_DB_DSN='postgres://dormer:dormer@localhost:5432/dormer?sslmode=disable' \
-  dormer --data /srv/files
+FILEYARD_DB_DRIVER=postgres \
+FILEYARD_DB_DSN='postgres://fileyard:fileyard@localhost:5432/fileyard?sslmode=disable' \
+  fileyard --data /srv/files
 ```
 
 Both backends run the same test suite, so the schemas do not drift. The
@@ -505,15 +505,15 @@ member of — so use the web UI for those.
 
 `clients/` in this repo builds two things beyond the server:
 
-**Desktop** (`dormer-sync`, Windows/macOS/Linux) keeps a real folder on disk in
+**Desktop** (`fileyard-sync`, Windows/macOS/Linux) keeps a real folder on disk in
 step with a space, both directions. It pulls the server's changes, then pushes
 local edits, in that order, so "both sides changed it" is a real conflict and
 not an artifact of stale state — never a silent last-writer-wins. Its settings
-live at a local page (`dormer-sync --open`, or the tray icon), which supports
+live at a local page (`fileyard-sync --open`, or the tray icon), which supports
 signing in with an app token or with your email and password directly; a
 password is traded for a token immediately and then forgotten, the same way
 the web UI's own login does. Build with `make release-clients`, or
-`cd clients && go build ./cmd/dormer-sync`.
+`cd clients && go build ./cmd/fileyard-sync`.
 
 A mount is either "Always available" (a real folder, every platform) or
 "Online only" — a virtual drive that shows every file but stores only what's
@@ -531,7 +531,7 @@ journal before local edits are scanned and pushed; conflicts are held for an
 explicit choice rather than silently overwriting either copy. Tracked deletions
 are conditional too, so an offline device cannot delete a newer server edit when
 it reconnects. A share-sheet
-target ("Send to Dormer") uploads from any other app. Folder sync is currently
+target ("Send to FileYard") uploads from any other app. Folder sync is currently
 verified only with the API 35 emulator document provider, not physical/vendor
 providers. Long runs use cancellable foreground data-sync work and isolate a
 failed mount from the others; the physical-device failure matrix remains a
@@ -546,20 +546,20 @@ building these instead of, say, mimicking an existing sync protocol.
 ## Backup
 
 Your files are plain files, so restic, borg, kopia, rclone, rsync, and
-`zfs send` all work on `/data` with no integration at all. Dormer does not try
+`zfs send` all work on `/data` with no integration at all. FileYard does not try
 to reimplement any of that.
 
 The one thing an external tool **cannot** do correctly is copy a live SQLite
-database: with WAL enabled, `dormer.db` on disk is not self-contained, and
+database: with WAL enabled, `fileyard.db` on disk is not self-contained, and
 copying it mid-write can produce a torn file that will not open. So take a
 snapshot first:
 
 ```bash
-dormer backup --data /srv/files
-#  -> /srv/files/backup/dormer-20260815-093759.db
+fileyard backup --data /srv/files
+#  -> /srv/files/backup/fileyard-20260815-093759.db
 
 # in Docker:
-docker compose exec dormer dormer backup --data /data
+docker compose exec fileyard fileyard backup --data /data
 ```
 
 That runs `VACUUM INTO` against the live database, so **the server keeps
@@ -568,24 +568,24 @@ tree and the snapshot with whatever you already use:
 
 ```bash
 restic backup /srv/files
-rsync -a --delete /srv/files/ backup-host:/srv/dormer/
+rsync -a --delete /srv/files/ backup-host:/srv/fileyard/
 ```
 
 If you would rather copy `/data` as-is, fold the write-ahead log in first so the
 directory is self-consistent:
 
 ```bash
-dormer checkpoint --data /srv/files
+fileyard checkpoint --data /srv/files
 ```
 
 On Postgres, `pg_dump` is already consistent against a running server and no
 checkpoint step is needed:
 
 ```bash
-docker compose exec postgres pg_dump -U dormer --format=custom dormer > dormer.dump
+docker compose exec postgres pg_dump -U fileyard --format=custom fileyard > fileyard.dump
 ```
 
-`dormer backup-help` prints the exact commands for your install.
+`fileyard backup-help` prints the exact commands for your install.
 
 **The file tree and the database are two halves of one backup.** Restoring one
 without the other leaves shares pointing at files that are not there, or files
@@ -595,9 +595,9 @@ grants, or links.
 ## Moving between SQLite and Postgres
 
 ```bash
-dormer export --data /srv/files --out dump.json
-dormer import --data /srv/files --db-driver postgres \
-  --db-dsn 'postgres://dormer:dormer@localhost:5432/dormer?sslmode=disable' \
+fileyard export --data /srv/files --out dump.json
+fileyard import --data /srv/files --db-driver postgres \
+  --db-dsn 'postgres://fileyard:fileyard@localhost:5432/fileyard?sslmode=disable' \
   --in dump.json
 ```
 
@@ -615,7 +615,7 @@ database itself; `--out` writes it 0600.
 
 ```
 /data
-├── dormer.db                        SQLite index (rebuildable)
+├── fileyard.db                        SQLite index (rebuildable)
 └── spaces/
     └── my-files/                    one directory per space, readable slug
         ├── Documents/report.txt     your files, at their real paths
@@ -632,13 +632,13 @@ hyphens, must be unused, and cannot be changed later. A personal space uses the
 account's display name, so "Alexander's Files" lives in `spaces/alexander/`.
 
 To bring in a folder you already have, put it at `spaces/<slug>/` and create a
-space with that exact folder name. Dormer keeps the files where they are,
+space with that exact folder name. FileYard keeps the files where they are,
 indexes them in place and adds only the hidden `.yf/` sidecar. A folder in
 `spaces/` with no space created for it is ignored. Files indexed this way have
-no version history until they are next changed through Dormer.
+no version history until they are next changed through FileYard.
 
 Back up `/data` with any ordinary tool. To restore, put the tree back and start
-Dormer; if the database is missing it rebuilds the index by scanning.
+FileYard; if the database is missing it rebuilds the index by scanning.
 
 ## Running from the published image
 
@@ -653,12 +653,12 @@ For a take-and-run setup with a bind-mounted data folder instead of a named
 volume, or to try Postgres or an S3-backed space without configuring anything
 by hand first, see [`examples/`](examples/).
 
-Images are published to `git.lagoland.xyz/greenlogles/dormer` for `linux/amd64`
+Images are published to `git.lagoland.xyz/greenlogles/fileyard` for `linux/amd64`
 and `linux/arm64`. `:latest` follows the tip of `main`; to hold an install still,
 pin a version:
 
 ```bash
-DORMER_TAG=0.1.0 docker compose up -d
+FILEYARD_TAG=0.1.0 docker compose up -d
 ```
 
 Available tags: `latest`, `main`, a released `X.Y.Z`, and `sha-<commit>` for any
@@ -671,7 +671,7 @@ Needs Go 1.26.10+ (the patch floor includes security fixes used by the rooted
 filesystem boundary) and Node 20+.
 
 ```bash
-make build            # UI + binary, output at bin/dormer
+make build            # UI + binary, output at bin/fileyard
 make test             # go test ./...
 make release          # static binaries for linux/darwin/windows into dist/
 make release-clients  # desktop sync client binaries into dist/

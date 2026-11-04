@@ -8,10 +8,10 @@ import (
 	"path"
 	"time"
 
-	"github.com/greenlogles/dormer/internal/auth"
-	"github.com/greenlogles/dormer/internal/db"
-	"github.com/greenlogles/dormer/internal/storage"
-	"github.com/greenlogles/dormer/internal/vfs"
+	"github.com/greenlogles/fileyard/internal/auth"
+	"github.com/greenlogles/fileyard/internal/db"
+	"github.com/greenlogles/fileyard/internal/storage"
+	"github.com/greenlogles/fileyard/internal/vfs"
 )
 
 var ErrTrashNotFound = errors.New("trash item not found")

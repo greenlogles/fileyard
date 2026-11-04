@@ -19,7 +19,7 @@
 // originate from the journal loop and may be batched and retried, while a
 // Fetcher call has a user waiting behind it and a deadline the OS enforces.
 //
-// Nothing here knows about HTTP or about Dormer's API. A platform backend is
+// Nothing here knows about HTTP or about FileYard's API. A platform backend is
 // given a Fetcher and asks it for bytes; where those bytes come from is the
 // engine's problem. That is what makes each backend testable on a machine that
 // has no server and no network.

@@ -1,4 +1,4 @@
-# Running Dormer from a published image.
+# Running FileYard from a published image.
 #
 #   docker compose up -d
 #
@@ -6,8 +6,8 @@
 # .gitea/workflows/build.yaml. To build from this checkout instead, use
 # docker-compose.test.yaml.
 services:
-  dormer:
-    image: ${DORMER_IMAGE:-git.lagoland.xyz/greenlogles/dormer}:${DORMER_TAG:-latest}
+  fileyard:
+    image: ${FILEYARD_IMAGE:-git.lagoland.xyz/greenlogles/fileyard}:${FILEYARD_TAG:-latest}
     restart: unless-stopped
 
     # --- Which user the server runs as ------------------------------------
@@ -23,7 +23,7 @@ services:
     #
     #   1. This line -- Docker's own mechanism, and the better option, because
     #      the container never starts as root at all:
-    user: "${DORMER_UID:-1000}:${DORMER_GID:-1000}"
+    user: "${FILEYARD_UID:-1000}:${FILEYARD_GID:-1000}"
     #
     #   2. PUID/PGID, for when the mounted directory's ownership cannot be
     #      changed on the host. Comment out the `user:` line above, set
@@ -33,27 +33,27 @@ services:
     # To find the right values:  id -u && id -g
 
     ports:
-      - "${DORMER_PORT:-8080}:8080"
+      - "${FILEYARD_PORT:-8080}:8080"
     volumes:
       # A named volume keeps the default install self-contained. Point this at a
       # host path instead if you want to reach the files over rsync or SMB --
       # the mirrored tree under spaces/ is meant to be read without the app:
-      #   - /srv/dormer:/data
-      - dormer-data:/data
+      #   - /srv/fileyard:/data
+      - fileyard-data:/data
     environment:
-      DORMER_DATA: /data
-      DORMER_ADDR: ":8080"
+      FILEYARD_DATA: /data
+      FILEYARD_ADDR: ":8080"
       # SQLite by default. For Postgres:
       #   docker compose --profile postgres up -d
-      #   DORMER_DB_DRIVER=postgres \
-      #   DORMER_DB_DSN=postgres://dormer:dormer@postgres:5432/dormer?sslmode=disable
-      DORMER_DB_DRIVER: ${DORMER_DB_DRIVER:-sqlite}
-      DORMER_DB_DSN: ${DORMER_DB_DSN:-}
-      DORMER_LOG_LEVEL: ${DORMER_LOG_LEVEL:-info}
+      #   FILEYARD_DB_DRIVER=postgres \
+      #   FILEYARD_DB_DSN=postgres://fileyard:fileyard@postgres:5432/fileyard?sslmode=disable
+      FILEYARD_DB_DRIVER: ${FILEYARD_DB_DRIVER:-sqlite}
+      FILEYARD_DB_DSN: ${FILEYARD_DB_DSN:-}
+      FILEYARD_LOG_LEVEL: ${FILEYARD_LOG_LEVEL:-info}
 
       # --- Seeing files that other machines put there -----------------------
       #
-      # Dormer mirrors a real directory tree, so you can drop files in over
+      # FileYard mirrors a real directory tree, so you can drop files in over
       # rsync, SMB, or a shell. Two mechanisms make those files appear:
       #
       #   the watcher       inotify; near-instant, but only on local storage
@@ -64,7 +64,7 @@ services:
       # this machine's own writes but stays silent about changes made by other
       # clients -- the case you actually want it for. `true` forces it on if
       # the detection is wrong about your setup; `false` turns it off.
-      DORMER_WATCH: ${DORMER_WATCH:-auto}
+      FILEYARD_WATCH: ${FILEYARD_WATCH:-auto}
       #
       # How often the tree is reconciled regardless of the watcher. This is the
       # backstop, so it is never off; minimum 1m.
@@ -82,12 +82,12 @@ services:
       # Administration is read-only and says so: a value pinned here has to win,
       # or an edit made in the UI would silently revert at the next restart.
       # Uncomment it to pin the interval; leave it out to set it from the UI.
-      # DORMER_RESCAN_INTERVAL: 1h
+      # FILEYARD_RESCAN_INTERVAL: 1h
       #
       # Both are visible in Administration, together with whether the watcher
       # actually started. To force a reconcile right now, use the Rescan button
       # there or:
-      #   docker compose exec dormer wget -qO- --post-data= \
+      #   docker compose exec fileyard wget -qO- --post-data= \
       #     --header "Cookie: ..." http://127.0.0.1:8080/api/admin/scan
       #
       # If the watcher reports "ran out of inotify watches", raise the limit on
@@ -97,40 +97,40 @@ services:
 
       # Public origin, used for invite and share links. Set it when running
       # behind a reverse proxy, or those links point at the container.
-      DORMER_BASE_URL: ${DORMER_BASE_URL:-}
+      FILEYARD_BASE_URL: ${FILEYARD_BASE_URL:-}
       # Resolve the visitor address from proxy headers for throttling and audit
       # logs. Enable only when the origin is unreachable except through that
       # proxy (the Cloudflare Tunnel layout documented in README.md qualifies).
-      DORMER_TRUST_PROXY: ${DORMER_TRUST_PROXY:-false}
+      FILEYARD_TRUST_PROXY: ${FILEYARD_TRUST_PROXY:-false}
       # Addresses or networks, comma-separated, never locked out for failed
       # sign-ins (the admin panel lists them read-only), and whether the built-in
       # private ranges count. Turn the latter off behind a proxy that does not
       # pass the client address.
-      DORMER_LOGIN_ALLOW_CIDRS: ${DORMER_LOGIN_ALLOW_CIDRS:-}
-      DORMER_LOGIN_ALLOW_PRIVATE: ${DORMER_LOGIN_ALLOW_PRIVATE:-true}
+      FILEYARD_LOGIN_ALLOW_CIDRS: ${FILEYARD_LOGIN_ALLOW_CIDRS:-}
+      FILEYARD_LOGIN_ALLOW_PRIVATE: ${FILEYARD_LOGIN_ALLOW_PRIVATE:-true}
       # Anonymous drop links need a finite per-file bound even when ordinary
       # authenticated uploads are intentionally unlimited.
-      DORMER_PUBLIC_UPLOAD_MAX_BYTES: ${DORMER_PUBLIC_UPLOAD_MAX_BYTES:-268435456}
+      FILEYARD_PUBLIC_UPLOAD_MAX_BYTES: ${FILEYARD_PUBLIC_UPLOAD_MAX_BYTES:-268435456}
       # Remote MCP for Claude/ChatGPT. It stays off unless explicitly enabled,
-      # and requires DORMER_BASE_URL to be a public HTTPS origin.
-      DORMER_MCP: ${DORMER_MCP:-false}
-      DORMER_MCP_WORKERS: ${DORMER_MCP_WORKERS:-}
-      DORMER_MCP_MAX_ANALYZE_BYTES: ${DORMER_MCP_MAX_ANALYZE_BYTES:-}
-      DORMER_MCP_MAX_TEXT_BYTES: ${DORMER_MCP_MAX_TEXT_BYTES:-}
+      # and requires FILEYARD_BASE_URL to be a public HTTPS origin.
+      FILEYARD_MCP: ${FILEYARD_MCP:-false}
+      FILEYARD_MCP_WORKERS: ${FILEYARD_MCP_WORKERS:-}
+      FILEYARD_MCP_MAX_ANALYZE_BYTES: ${FILEYARD_MCP_MAX_ANALYZE_BYTES:-}
+      FILEYARD_MCP_MAX_TEXT_BYTES: ${FILEYARD_MCP_MAX_TEXT_BYTES:-}
       # bootstrap the first admin on an empty database
-      DORMER_ADMIN_EMAIL: ${DORMER_ADMIN_EMAIL:-}
-      DORMER_ADMIN_PASSWORD: ${DORMER_ADMIN_PASSWORD:-}
+      FILEYARD_ADMIN_EMAIL: ${FILEYARD_ADMIN_EMAIL:-}
+      FILEYARD_ADMIN_PASSWORD: ${FILEYARD_ADMIN_PASSWORD:-}
       # Required for browser-based first-run setup. Leave empty to disable that
       # public endpoint and bootstrap with the two variables above instead.
-      DORMER_SETUP_TOKEN: ${DORMER_SETUP_TOKEN:-}
+      FILEYARD_SETUP_TOKEN: ${FILEYARD_SETUP_TOKEN:-}
 
       # Optional outbound email. Compose reads .env for interpolation but does
       # not pass variables into a container unless they are mapped here.
-      DORMER_SMTP_HOST: ${DORMER_SMTP_HOST:-}
-      DORMER_SMTP_PORT: ${DORMER_SMTP_PORT:-587}
-      DORMER_SMTP_USER: ${DORMER_SMTP_USER:-}
-      DORMER_SMTP_PASS: ${DORMER_SMTP_PASS:-}
-      DORMER_SMTP_FROM: ${DORMER_SMTP_FROM:-}
+      FILEYARD_SMTP_HOST: ${FILEYARD_SMTP_HOST:-}
+      FILEYARD_SMTP_PORT: ${FILEYARD_SMTP_PORT:-587}
+      FILEYARD_SMTP_USER: ${FILEYARD_SMTP_USER:-}
+      FILEYARD_SMTP_PASS: ${FILEYARD_SMTP_PASS:-}
+      FILEYARD_SMTP_FROM: ${FILEYARD_SMTP_FROM:-}
 
       # Only used when the container starts as root (see the note above).
       # PUID: 1000
@@ -139,7 +139,7 @@ services:
       # Keep previous copies of overwritten files. A version is normally a
       # second name for the old file rather than a second copy, so this costs
       # very little on most filesystems.
-      DORMER_VERSIONING: ${DORMER_VERSIONING:-false}
+      FILEYARD_VERSIONING: ${FILEYARD_VERSIONING:-false}
 
   # Optional Postgres backend. SQLite remains the default and is the right
   # choice for a single-node homelab; Postgres is here for people who already
@@ -150,17 +150,17 @@ services:
     profiles: ["postgres"]
     restart: unless-stopped
     environment:
-      POSTGRES_USER: dormer
-      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-dormer}
-      POSTGRES_DB: dormer
+      POSTGRES_USER: fileyard
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-fileyard}
+      POSTGRES_DB: fileyard
     volumes:
       - postgres-data:/var/lib/postgresql/data
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U dormer"]
+      test: ["CMD-SHELL", "pg_isready -U fileyard"]
       interval: 10s
       timeout: 5s
       retries: 5
 
 volumes:
-  dormer-data:
+  fileyard-data:
   postgres-data:

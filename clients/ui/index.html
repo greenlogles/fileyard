@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Dormer Sync</title>
+<title>FileYard Sync</title>
 <style>
   :root {
     --bg: #ffffff; --fg: #1a1a1a; --muted: #6b7280; --line: #e5e7eb;
@@ -85,7 +85,7 @@
 </head>
 <body>
 <div class="wrap">
-  <h1>Dormer Sync</h1>
+  <h1>FileYard Sync</h1>
   <p class="sub" id="subtitle">Connecting&hellip;</p>
 
   <div class="msg" id="msg"></div>
@@ -130,7 +130,7 @@
       </div>
       <div class="field">
         <label for="token">App token</label>
-        <input id="token" type="password" placeholder="dmr_&hellip;" autocomplete="off" spellcheck="false">
+        <input id="token" type="password" placeholder="fyd_&hellip;" autocomplete="off" spellcheck="false">
         <p class="hint">
           Create one in the web interface under Settings &rarr; Connect a device.
           A token can be revoked on its own, so your password never reaches this
@@ -173,7 +173,7 @@
       <div class="field">
         <label for="local">Local folder</label>
         <div class="row">
-          <input id="local" placeholder="C:\Users\you\Dormer\Photos" spellcheck="false" style="flex:1">
+          <input id="local" placeholder="C:\Users\you\FileYard\Photos" spellcheck="false" style="flex:1">
           <button id="browse-local-btn" type="button">Browse&hellip;</button>
         </div>
       </div>
@@ -236,7 +236,7 @@ async function api(method, path, body) {
       // A header, not a cookie. The browser attaches cookies to cross-site
       // requests by itself and will not attach this, so a page on the internet
       // cannot make an authenticated request to this daemon.
-      "X-Dormer-Local-Token": token,
+      "X-FileYard-Local-Token": token,
       ...(body ? { "Content-Type": "application/json" } : {}),
     },
     body: body ? JSON.stringify(body) : undefined,
@@ -340,7 +340,7 @@ async function refresh() {
   $("main").hidden = !st.signedIn;
 
   if (!st.signedIn) {
-    $("subtitle").textContent = "Connect this computer to your Dormer server.";
+    $("subtitle").textContent = "Connect this computer to your FileYard server.";
     return;
   }
   $("subtitle").textContent = "Syncing with your server.";
@@ -685,7 +685,7 @@ function noToken() {
   $("main").hidden = true;
   $("msg").className = "msg err";
   $("msg").innerHTML =
-    "Open this page from the <strong>Settings</strong> item in the Dormer Sync " +
+    "Open this page from the <strong>Settings</strong> item in the FileYard Sync " +
     "tray menu, or use the full address the app printed when it started &mdash; " +
     "the part after the <code>#</code> is required.";
 }

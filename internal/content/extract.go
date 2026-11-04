@@ -21,7 +21,7 @@ import (
 	"github.com/Eyevinn/mp4ff/mp4"
 	ebml "github.com/at-wat/ebml-go"
 	"github.com/at-wat/ebml-go/webm"
-	"github.com/greenlogles/dormer/internal/files"
+	"github.com/greenlogles/fileyard/internal/files"
 	pdf "github.com/ledongthuc/pdf"
 	"github.com/rwcarlsen/goexif/exif"
 	_ "golang.org/x/image/bmp"

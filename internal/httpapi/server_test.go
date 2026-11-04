@@ -10,8 +10,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/greenlogles/dormer/internal/config"
-	"github.com/greenlogles/dormer/internal/mcpauth"
+	"github.com/greenlogles/fileyard/internal/config"
+	"github.com/greenlogles/fileyard/internal/mcpauth"
 )
 
 func TestDisabledMCPRoutesDoNotFallThroughToTheSPA(t *testing.T) {

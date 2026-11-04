@@ -15,7 +15,7 @@ import (
 // These cover the guards and the selection rule. What they do not cover is
 // whether real cameras lay their files out the way this parser expects -- a
 // fixture written here agrees with the parser by construction. That is what
-// samples_test.go and DORMER_TEST_SAMPLES are for.
+// samples_test.go and FILEYARD_TEST_SAMPLES are for.
 
 // tiffBuilder assembles a little-endian TIFF, so a test can place exactly the
 // tags it wants to exercise.
@@ -369,7 +369,7 @@ func TestHEICIsRegisteredAsAFormat(t *testing.T) {
 	//
 	// Without it, a dependency bump or a dropped import would turn every HEIC
 	// thumbnail back into a 415 and no test would notice. Real decoding is
-	// covered by samples_test.go against DORMER_TEST_SAMPLES.
+	// covered by samples_test.go against FILEYARD_TEST_SAMPLES.
 	header := make([]byte, 32)
 	copy(header[4:], "ftypheic")
 

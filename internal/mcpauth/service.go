@@ -1,5 +1,5 @@
-// Package mcpauth implements the OAuth authority used only by Dormer's MCP
-// endpoint. Its tokens are intentionally distinct from dmr_ app tokens: an MCP
+// Package mcpauth implements the OAuth authority used only by FileYard's MCP
+// endpoint. Its tokens are intentionally distinct from fyd_ app tokens: an MCP
 // connection is limited to the spaces selected on its consent screen and can
 // never be used against the ordinary JSON API or WebDAV.
 package mcpauth
@@ -19,10 +19,10 @@ import (
 	"sync"
 	"time"
 
-	"github.com/greenlogles/dormer/internal/auth"
-	"github.com/greenlogles/dormer/internal/db"
-	"github.com/greenlogles/dormer/internal/space"
-	"github.com/greenlogles/dormer/internal/vfs"
+	"github.com/greenlogles/fileyard/internal/auth"
+	"github.com/greenlogles/fileyard/internal/db"
+	"github.com/greenlogles/fileyard/internal/space"
+	"github.com/greenlogles/fileyard/internal/vfs"
 )
 
 const (
@@ -656,7 +656,7 @@ func (s *Service) VerifyAccess(ctx context.Context, raw string) (*Principal, err
 }
 
 // AuthorizePath intersects OAuth scope, the connection's explicit path cap,
-// and the user's live Dormer role. Removing a membership therefore takes
+// and the user's live FileYard role. Removing a membership therefore takes
 // effect on the next tool call without waiting for a token to expire.
 func (s *Service) AuthorizePath(ctx context.Context, p *Principal, spaceID, filePath string, write bool) error {
 	clean, err := vfs.CleanPath(filePath)

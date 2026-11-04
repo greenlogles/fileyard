@@ -52,14 +52,14 @@ import (
 	"sync"
 	"time"
 
-	"github.com/greenlogles/dormer/clients/vfs"
+	"github.com/greenlogles/fileyard/clients/vfs"
 )
 
 // tmpDir is where downloads are assembled before being renamed into place. It
 // lives inside the root so the rename is on one filesystem and therefore
 // atomic, which is the same reason the server stages into .yf on the space's
 // own disk. It is excluded from every scan, so it never syncs.
-const tmpDir = ".dormer-tmp"
+const tmpDir = ".fileyard-tmp"
 
 // isExcludedName is the fixed local-exclude set, derived from Nextcloud's
 // shipped sync-exclude.lst. These are browser partial downloads, application

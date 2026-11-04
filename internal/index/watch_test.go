@@ -9,7 +9,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/greenlogles/dormer/internal/vfs"
+	"github.com/greenlogles/fileyard/internal/vfs"
 )
 
 // waitForIndexed polls the index for a path, so the test measures "did the

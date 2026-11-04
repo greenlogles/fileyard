@@ -5,9 +5,9 @@ import (
 	"log/slog"
 	"net/http"
 
-	"github.com/greenlogles/dormer/internal/auth"
-	"github.com/greenlogles/dormer/internal/index"
-	"github.com/greenlogles/dormer/internal/space"
+	"github.com/greenlogles/fileyard/internal/auth"
+	"github.com/greenlogles/fileyard/internal/index"
+	"github.com/greenlogles/fileyard/internal/space"
 	"golang.org/x/net/webdav"
 )
 
@@ -57,7 +57,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	userID, ok := h.authenticate(r)
 	if !ok {
 		// WebDAV clients need a challenge to know to send credentials at all.
-		w.Header().Set("WWW-Authenticate", `Basic realm="Dormer", charset="UTF-8"`)
+		w.Header().Set("WWW-Authenticate", `Basic realm="FileYard", charset="UTF-8"`)
 		http.Error(w, "authentication required", http.StatusUnauthorized)
 		return
 	}

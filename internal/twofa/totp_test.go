@@ -124,9 +124,9 @@ func TestSecretNormalization(t *testing.T) {
 }
 
 func TestProvisioningURI(t *testing.T) {
-	uri := ProvisioningURI("Dormer", "alice@example.com", "ABCD1234")
+	uri := ProvisioningURI("FileYard", "alice@example.com", "ABCD1234")
 	for _, want := range []string{
-		"otpauth://totp/", "secret=ABCD1234", "issuer=Dormer",
+		"otpauth://totp/", "secret=ABCD1234", "issuer=FileYard",
 		"digits=6", "period=30", "algorithm=SHA1",
 	} {
 		if !strings.Contains(uri, want) {

@@ -20,10 +20,10 @@ web: ## build the React UI into the embed directory
 	cp -r web/dist internal/webui/dist
 
 build: web ## build the local binary with the UI embedded
-	CGO_ENABLED=0 go build -trimpath -ldflags="$(LDFLAGS)" -o bin/dormer ./cmd/dormer
+	CGO_ENABLED=0 go build -trimpath -ldflags="$(LDFLAGS)" -o bin/fileyard ./cmd/fileyard
 
 run: ## run against ./data without embedding a production UI build
-	go run ./cmd/dormer --data ./data
+	go run ./cmd/fileyard --data ./data
 
 test: ## run the Go test suite
 	go test ./... -count=1
@@ -45,9 +45,9 @@ release: web ## cross-compile static binaries for all platforms into dist/
 	@for p in $(PLATFORMS); do \
 		os=$${p%/*}; arch=$${p#*/}; ext=""; \
 		[ "$$os" = "windows" ] && ext=".exe"; \
-		echo "  building dist/dormer-$$os-$$arch$$ext"; \
+		echo "  building dist/fileyard-$$os-$$arch$$ext"; \
 		CGO_ENABLED=0 GOOS=$$os GOARCH=$$arch go build -trimpath \
-			-ldflags="$(LDFLAGS)" -o dist/dormer-$$os-$$arch$$ext ./cmd/dormer || exit 1; \
+			-ldflags="$(LDFLAGS)" -o dist/fileyard-$$os-$$arch$$ext ./cmd/fileyard || exit 1; \
 	done
 	@echo "done:" && ls -lh dist/
 
@@ -62,18 +62,18 @@ release-clients: ## cross-compile the desktop sync client into dist/
 		[ "$$os" = "windows" ] && ext=".exe"; \
 		flags="$(LDFLAGS)"; \
 		if [ "$$os" = "windows" ]; then flags="$$flags -H windowsgui"; fi; \
-		echo "  building dist/dormer-sync-$$os-$$arch$$ext"; \
+		echo "  building dist/fileyard-sync-$$os-$$arch$$ext"; \
 		( cd clients && CGO_ENABLED=0 GOOS=$$os GOARCH=$$arch go build -trimpath \
-			-ldflags="$$flags" -o ../dist/dormer-sync-$$os-$$arch$$ext ./cmd/dormer-sync ) || exit 1; \
+			-ldflags="$$flags" -o ../dist/fileyard-sync-$$os-$$arch$$ext ./cmd/fileyard-sync ) || exit 1; \
 	done
-	@echo "done:" && ls -lh dist/dormer-sync-*
+	@echo "done:" && ls -lh dist/fileyard-sync-*
 	@for p in $(PLATFORMS); do \
 		os=$${p%/*}; arch=$${p#*/}; ext=""; \
 		[ "$$os" = "windows" ] && ext=".exe"; \
-		echo "  building dist/dormer-cli-$$os-$$arch$$ext"; \
+		echo "  building dist/fileyard-cli-$$os-$$arch$$ext"; \
 		( cd clients && CGO_ENABLED=0 GOOS=$$os GOARCH=$$arch go build -trimpath \
-			-ldflags="$(LDFLAGS)" -o ../dist/dormer-cli-$$os-$$arch$$ext ./cmd/dormer-cli ) || exit 1; \
+			-ldflags="$(LDFLAGS)" -o ../dist/fileyard-cli-$$os-$$arch$$ext ./cmd/fileyard-cli ) || exit 1; \
 	done
 
 docker: ## build the runtime image
-	docker build --build-arg VERSION=$(VERSION) --build-arg COMMIT=$(COMMIT) -t dormer:$(VERSION) .
+	docker build --build-arg VERSION=$(VERSION) --build-arg COMMIT=$(COMMIT) -t fileyard:$(VERSION) .

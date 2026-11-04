@@ -9,7 +9,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/greenlogles/dormer/internal/vfs"
+	"github.com/greenlogles/fileyard/internal/vfs"
 )
 
 func newTestLocal(t *testing.T) (*Local, string) {

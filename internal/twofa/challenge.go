@@ -8,8 +8,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/greenlogles/dormer/internal/auth"
-	"github.com/greenlogles/dormer/internal/db"
+	"github.com/greenlogles/fileyard/internal/auth"
+	"github.com/greenlogles/fileyard/internal/db"
 )
 
 // Challenge is a login that has passed the password but not the second factor.

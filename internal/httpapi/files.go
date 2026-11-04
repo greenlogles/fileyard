@@ -10,12 +10,12 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/greenlogles/dormer/internal/files"
-	"github.com/greenlogles/dormer/internal/index"
-	"github.com/greenlogles/dormer/internal/space"
-	"github.com/greenlogles/dormer/internal/storage"
-	"github.com/greenlogles/dormer/internal/thumb"
-	"github.com/greenlogles/dormer/internal/vfs"
+	"github.com/greenlogles/fileyard/internal/files"
+	"github.com/greenlogles/fileyard/internal/index"
+	"github.com/greenlogles/fileyard/internal/space"
+	"github.com/greenlogles/fileyard/internal/storage"
+	"github.com/greenlogles/fileyard/internal/thumb"
+	"github.com/greenlogles/fileyard/internal/vfs"
 )
 
 // authorize resolves the caller's role at a path and checks it against need.

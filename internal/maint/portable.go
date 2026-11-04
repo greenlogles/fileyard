@@ -7,7 +7,7 @@ import (
 	"io"
 	"time"
 
-	"github.com/greenlogles/dormer/internal/db"
+	"github.com/greenlogles/fileyard/internal/db"
 )
 
 // DumpVersion is bumped when the shape changes incompatibly.
@@ -152,7 +152,7 @@ type ImportResult struct {
 
 // Import loads a dump into an empty database.
 //
-// This is the SQLite-to-Postgres path: export from one, point Dormer at the
+// This is the SQLite-to-Postgres path: export from one, point FileYard at the
 // other, import, then rescan to rebuild the file index from the files that are
 // already on disk.
 //

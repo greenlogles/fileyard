@@ -71,9 +71,9 @@ jobs:
       postgres:
         image: postgres:17-alpine
         env:
-          POSTGRES_USER: dormer
-          POSTGRES_PASSWORD: dormer
-          POSTGRES_DB: dormer
+          POSTGRES_USER: fileyard
+          POSTGRES_PASSWORD: fileyard
+          POSTGRES_DB: fileyard
         ports:
           - 5432:5432
     steps:
@@ -110,7 +110,7 @@ jobs:
       # an identical code path a second time bought nothing and cost ~10m.
       - name: Test against Postgres
         env:
-          DORMER_TEST_POSTGRES_DSN: postgres://dormer:dormer@postgres:5432/dormer?sslmode=disable
+          FILEYARD_TEST_POSTGRES_DSN: postgres://fileyard:fileyard@postgres:5432/fileyard?sslmode=disable
         run: |
           go test -count=1 \
             ./internal/db/ ./internal/auth/ ./internal/space/ ./internal/share/ \
@@ -166,9 +166,9 @@ jobs:
           # and run out of slots after a handful of tests, which surfaces as
           # InternalError on PUT -- hence the small limit and unbounded count.
           # shellcheck disable=SC2086
-          docker run -d --name dormer-s3 $net_args \
-            -e AWS_ACCESS_KEY_ID=dormertest \
-            -e AWS_SECRET_ACCESS_KEY=dormertest123 \
+          docker run -d --name fileyard-s3 $net_args \
+            -e AWS_ACCESS_KEY_ID=fileyardtest \
+            -e AWS_SECRET_ACCESS_KEY=fileyardtest123 \
             chrislusf/seaweedfs:latest server -s3 -dir=/data \
             -volume.max=0 -master.volumeSizeLimitMB=64
 
@@ -180,14 +180,14 @@ jobs:
             sleep 2
           done
           echo "s3 server did not come up within 60s" >&2
-          docker logs dormer-s3 >&2 || true
+          docker logs fileyard-s3 >&2 || true
           exit 1
 
       - name: Test against S3
         env:
-          DORMER_TEST_S3_ENDPOINT: http://127.0.0.1:8333
-          DORMER_TEST_S3_KEY: dormertest
-          DORMER_TEST_S3_SECRET: dormertest123
+          FILEYARD_TEST_S3_ENDPOINT: http://127.0.0.1:8333
+          FILEYARD_TEST_S3_KEY: fileyardtest
+          FILEYARD_TEST_S3_SECRET: fileyardtest123
         run: |
           # pipefail, because the go test below is piped into tee: without it
           # the step takes tee's exit code and a failing suite reports success.
@@ -198,7 +198,7 @@ jobs:
           # should not depend on how the runner happens to be configured.
           set -o pipefail
 
-          if [ -z "${DORMER_TEST_S3_ENDPOINT}" ]; then
+          if [ -z "${FILEYARD_TEST_S3_ENDPOINT}" ]; then
             echo "no S3 endpoint; these tests would skip and prove nothing" >&2
             exit 1
           fi
@@ -214,7 +214,7 @@ jobs:
 
       - name: Stop S3 server
         if: always()
-        run: docker rm -f dormer-s3 || true
+        run: docker rm -f fileyard-s3 || true
 
   binaries:
     # Deliberately not gated on `test`: cross-compiling catches a different
@@ -258,14 +258,14 @@ jobs:
       - name: Checksums
         run: |
           cd dist
-          sha256sum dormer-* >SHA256SUMS
+          sha256sum fileyard-* >SHA256SUMS
           cat SHA256SUMS
 
       # v3, not v4: the v4 artifact backend needs a newer Gitea than the one
       # this runs against. Bump it once the instance is upgraded.
       - uses: actions/upload-artifact@v3
         with:
-          name: dormer-binaries-${{ steps.version.outputs.version }}
+          name: fileyard-binaries-${{ steps.version.outputs.version }}
           path: dist/
           retention-days: 30
 
@@ -313,12 +313,12 @@ jobs:
       - name: Checksums
         run: |
           cd dist
-          sha256sum dormer-sync-* dormer-cli-* >SHA256SUMS-clients
+          sha256sum fileyard-sync-* fileyard-cli-* >SHA256SUMS-clients
           cat SHA256SUMS-clients
 
       - uses: actions/upload-artifact@v3
         with:
-          name: dormer-clients-${{ steps.version.outputs.version }}
+          name: fileyard-clients-${{ steps.version.outputs.version }}
           path: dist/
           retention-days: 30
 
@@ -402,7 +402,7 @@ jobs:
       # ANDROID_HOME is enough; local.properties is machine-specific and is not
       # committed, so there is deliberately none here.
       #
-      # ProtocolTest needs a server and skips without DORMER_TEST_URL, so what
+      # ProtocolTest needs a server and skips without FILEYARD_TEST_URL, so what
       # runs here is the pure-JVM half. That is the half that catches a Kotlin
       # break, which is the point of this job.
       - name: Build and test
@@ -422,12 +422,12 @@ jobs:
         run: |
           mkdir -p apk
           cp clients/android/app/build/outputs/apk/debug/app-debug.apk \
-             "apk/dormer-${{ steps.version.outputs.version }}-debug.apk"
+             "apk/fileyard-${{ steps.version.outputs.version }}-debug.apk"
           sha256sum apk/*.apk
 
       - uses: actions/upload-artifact@v3
         with:
-          name: dormer-android-${{ steps.version.outputs.version }}
+          name: fileyard-android-${{ steps.version.outputs.version }}
           path: apk/
           retention-days: 30
 
@@ -460,7 +460,7 @@ jobs:
           mkdir -p publish
           # download-artifact@v3 unpacks each artifact into its own directory,
           # so flatten them and drop anything that is not a released file.
-          find artifacts -type f \( -name 'dormer-*' -o -name 'SHA256SUMS*' \) \
+          find artifacts -type f \( -name 'fileyard-*' -o -name 'SHA256SUMS*' \) \
             -exec cp {} publish/ \;
           ls -lh publish/
           test -n "$(ls -A publish/)" || { echo "nothing to publish" >&2; exit 1; }
@@ -578,7 +578,7 @@ jobs:
 
           # `latest` follows the tip of main, because main is the release
           # stream for this project and `docker compose up` has to work before
-          # the first version tag exists. Pin DORMER_TAG to a version tag in
+          # the first version tag exists. Pin FILEYARD_TAG to a version tag in
           # docker-compose.yaml to hold an install still.
           tags="${image}:sha-${sha},${image}:latest"
           if [ "${GITHUB_REF_TYPE}" = "tag" ]; then

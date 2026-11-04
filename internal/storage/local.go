@@ -13,7 +13,7 @@ import (
 	"sort"
 	"strings"
 
-	"github.com/greenlogles/dormer/internal/vfs"
+	"github.com/greenlogles/fileyard/internal/vfs"
 )
 
 // Local is a Backend over a directory tree. The on-disk layout mirrors the
@@ -83,7 +83,7 @@ func rootPath(clean string) string {
 
 // RejectSymlinkPath refuses a path when any existing component is a symbolic
 // link. os.Root prevents links from escaping the space, but it deliberately
-// follows links that remain inside it. That is too broad for Dormer's virtual
+// follows links that remain inside it. That is too broad for FileYard's virtual
 // authorization: a link below a public or folder-granted path could point at a
 // private sibling or at .yf. Missing components are allowed only for a caller
 // that is about to create them.

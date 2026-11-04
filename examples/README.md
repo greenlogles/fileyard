@@ -7,14 +7,14 @@ working server with no other config to write first.
 | Example | What it's for |
 |---|---|
 | [`sqlite/`](sqlite/) | The default, and the one to start with. No extra services. |
-| [`postgres/`](postgres/) | Dormer plus a Postgres container, for people who already run one or want it from day one. |
-| [`s3-garage/`](s3-garage/) | Dormer plus [Garage](https://garagehq.deuxfleurs.fr/), a self-hosted S3-compatible store — the cheapest way to try an S3 space with no cloud account and no AWS bill. |
+| [`postgres/`](postgres/) | FileYard plus a Postgres container, for people who already run one or want it from day one. |
+| [`s3-garage/`](s3-garage/) | FileYard plus [Garage](https://garagehq.deuxfleurs.fr/), a self-hosted S3-compatible store — the cheapest way to try an S3 space with no cloud account and no AWS bill. |
 
 These are deliberately separate from the two compose files at the repository
 root, which have different jobs: `docker-compose.yaml` there is what an
 existing install runs against the published image, and
 `docker-compose.test.yaml` builds from a checkout for development. These
-`examples/` are for someone evaluating Dormer for the first time.
+`examples/` are for someone evaluating FileYard for the first time.
 
 ## What they have in common
 
@@ -31,7 +31,7 @@ app that bind-mounts a directory. Export your ids before the first run and
 every example already defaults to them:
 
 ```bash
-export DORMER_UID=$(id -u) DORMER_GID=$(id -g)
+export FILEYARD_UID=$(id -u) FILEYARD_GID=$(id -g)
 ```
 
 Put that in your shell's rc file, or repeat it before `docker compose up` —

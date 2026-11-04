@@ -2,14 +2,14 @@
 // consistent database snapshot for backup, and exporting or importing accounts
 // and sharing state.
 //
-// Dormer deliberately does not implement backup itself. Files are a plain
+// FileYard deliberately does not implement backup itself. Files are a plain
 // mirrored tree, so restic, borg, kopia, rclone, rsync, and zfs send already
 // work on them with no integration at all — reimplementing any of that would be
 // strictly worse than the tools that exist.
 //
 // What those tools *cannot* do correctly is copy a live SQLite database. With
-// WAL enabled, dormer.db on disk is not self-contained: recent commits live in
-// dormer.db-wal, and copying the three files at different instants yields a
+// WAL enabled, fileyard.db on disk is not self-contained: recent commits live in
+// fileyard.db-wal, and copying the three files at different instants yields a
 // torn database that may not open. That gap is what this package fills.
 package maint
 
@@ -21,7 +21,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/greenlogles/dormer/internal/db"
+	"github.com/greenlogles/fileyard/internal/db"
 )
 
 // SnapshotResult describes what a backup produced.
@@ -85,7 +85,7 @@ func SnapshotSQLite(ctx context.Context, d *db.DB, out string) (*SnapshotResult,
 // CheckpointSQLite folds the write-ahead log back into the main database file.
 //
 // Use this when you intend to back up /data as a whole with rsync or a
-// filesystem snapshot: afterwards dormer.db contains everything committed so
+// filesystem snapshot: afterwards fileyard.db contains everything committed so
 // far and the -wal file is empty, so copying the directory captures a coherent
 // database even if the three files are read at slightly different moments.
 //
@@ -117,24 +117,24 @@ func BackupAdvice(d *db.DB, dataDir, dsn string) string {
 
 	switch d.Driver() {
 	case db.SQLite:
-		snap := filepath.Join(dataDir, "backup", "dormer-YYYYMMDD.db")
+		snap := filepath.Join(dataDir, "backup", "fileyard-YYYYMMDD.db")
 		fmt.Fprintf(&b, `Files are plain files; back up %s with whatever you already use.
 
 The one thing an external tool cannot do correctly is copy a live SQLite
 database, so take a snapshot first:
 
-  dormer backup --data %s --out %s
+  fileyard backup --data %s --out %s
 
 Then back up the tree and the snapshot together, for example:
 
   restic backup %s
   # or
-  rsync -a --delete %s/ backup-host:/srv/dormer/
+  rsync -a --delete %s/ backup-host:/srv/fileyard/
 
 If you would rather back up /data as-is, fold the write-ahead log in first so
 the directory is self-consistent:
 
-  dormer checkpoint --data %s
+  fileyard checkpoint --data %s
 `, dataDir, dataDir, snap, dataDir, dataDir, dataDir)
 
 	case db.Postgres:
@@ -142,19 +142,19 @@ the directory is self-consistent:
 
   restic backup %s
   # or
-  rsync -a --delete %s/ backup-host:/srv/dormer/
+  rsync -a --delete %s/ backup-host:/srv/fileyard/
 
 The database lives in Postgres, so dump it separately. pg_dump is already
 consistent against a running server -- no checkpoint step is needed:
 
-  pg_dump --format=custom --file=dormer-$(date +%%F).dump 'DSN'
+  pg_dump --format=custom --file=fileyard-$(date +%%F).dump 'DSN'
 
   # restore into an empty database:
-  pg_restore --clean --if-exists --dbname 'DSN' dormer-YYYY-MM-DD.dump
+  pg_restore --clean --if-exists --dbname 'DSN' fileyard-YYYY-MM-DD.dump
 
 In Docker:
 
-  docker compose exec postgres pg_dump -U dormer --format=custom dormer > dormer.dump
+  docker compose exec postgres pg_dump -U fileyard --format=custom fileyard > fileyard.dump
 `, dataDir, dataDir, dataDir)
 	}
 

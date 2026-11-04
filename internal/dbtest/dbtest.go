@@ -1,7 +1,7 @@
 // Package dbtest opens databases for tests against whichever backend is being
 // exercised.
 //
-// With DORMER_TEST_POSTGRES_DSN set, every test in the suite runs against a real
+// With FILEYARD_TEST_POSTGRES_DSN set, every test in the suite runs against a real
 // Postgres in its own schema; otherwise it runs against a temporary SQLite file.
 // The same tests then cover both backends, which is the only way a
 // dual-dialect schema stays honest — a Postgres-only test file would drift the
@@ -19,12 +19,12 @@ import (
 	"sync/atomic"
 	"testing"
 
-	"github.com/greenlogles/dormer/internal/db"
+	"github.com/greenlogles/fileyard/internal/db"
 	_ "github.com/jackc/pgx/v5/stdlib"
 )
 
 // EnvDSN names the environment variable that switches the suite to Postgres.
-const EnvDSN = "DORMER_TEST_POSTGRES_DSN"
+const EnvDSN = "FILEYARD_TEST_POSTGRES_DSN"
 
 var schemaSeq atomic.Int64
 
@@ -45,7 +45,7 @@ func Open(t *testing.T) *db.DB {
 
 	// Each test gets its own schema so tests can run in parallel and one
 	// leaving rows behind cannot affect another.
-	schema := fmt.Sprintf("dormer_test_%d_%d", os.Getpid(), schemaSeq.Add(1))
+	schema := fmt.Sprintf("fileyard_test_%d_%d", os.Getpid(), schemaSeq.Add(1))
 
 	// A raw connection, not db.Open: db.Open runs migrations, and doing that in
 	// the public schema from every parallel test is both pointless and a race

@@ -66,7 +66,7 @@ func isWindowsAbs(p string) bool {
 // mount-relative slash path. Despite its name, NormalizedPath is not relative
 // to the volume: Windows documents it as a full path with the volume's
 // non-persistent device name (for example,
-// \Device\HarddiskVolume3\Users\alex\Dormer\report.pdf). rootNormalized
+// \Device\HarddiskVolume3\Users\alex\FileYard\report.pdf). rootNormalized
 // must be the mount root in that same namespace, obtained from
 // GetFinalPathNameByHandle with VOLUME_NAME_NT.
 func relFromNormalizedPath(normalized, rootNormalized string) (string, error) {
@@ -79,7 +79,7 @@ func relFromNormalizedPath(normalized, rootNormalized string) (string, error) {
 		return "", nil // the mount root itself
 	}
 	// A plain TrimPrefix would let a sibling directory that merely shares
-	// this one as a string prefix (dormer-abc123-old vs dormer-abc123)
+	// this one as a string prefix (fileyard-abc123-old vs fileyard-abc123)
 	// through as though it were inside the mount -- the same class of bug
 	// descend's own "/" boundary check exists to prevent.
 	prefix := root + "/"

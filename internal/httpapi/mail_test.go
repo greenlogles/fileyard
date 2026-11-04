@@ -9,10 +9,10 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/greenlogles/dormer/internal/auth"
-	"github.com/greenlogles/dormer/internal/config"
-	"github.com/greenlogles/dormer/internal/dbtest"
-	"github.com/greenlogles/dormer/internal/notify"
+	"github.com/greenlogles/fileyard/internal/auth"
+	"github.com/greenlogles/fileyard/internal/config"
+	"github.com/greenlogles/fileyard/internal/dbtest"
+	"github.com/greenlogles/fileyard/internal/notify"
 )
 
 type fakeMailer struct {

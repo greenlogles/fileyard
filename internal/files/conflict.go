@@ -9,8 +9,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/greenlogles/dormer/internal/storage"
-	"github.com/greenlogles/dormer/internal/vfs"
+	"github.com/greenlogles/fileyard/internal/storage"
+	"github.com/greenlogles/fileyard/internal/vfs"
 )
 
 // The conflict protocol.

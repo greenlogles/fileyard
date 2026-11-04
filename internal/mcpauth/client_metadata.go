@@ -83,7 +83,7 @@ func fetchClientMetadata(ctx context.Context, rawURL string) (*Client, error) {
 }
 
 // During the CIMD transition clients may publish a plural capability list and
-// retain the singular field as a legacy preference. Dormer's token endpoint is
+// retain the singular field as a legacy preference. FileYard's token endpoint is
 // a public-client endpoint, so accepting the document only requires that the
 // client can use "none"; an unsupported legacy preference does not erase that
 // intersection.

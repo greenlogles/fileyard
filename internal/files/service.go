@@ -12,11 +12,11 @@ import (
 	"strings"
 	"time"
 
-	"github.com/greenlogles/dormer/internal/index"
-	"github.com/greenlogles/dormer/internal/space"
-	"github.com/greenlogles/dormer/internal/storage"
-	"github.com/greenlogles/dormer/internal/version"
-	"github.com/greenlogles/dormer/internal/vfs"
+	"github.com/greenlogles/fileyard/internal/index"
+	"github.com/greenlogles/fileyard/internal/space"
+	"github.com/greenlogles/fileyard/internal/storage"
+	"github.com/greenlogles/fileyard/internal/version"
+	"github.com/greenlogles/fileyard/internal/vfs"
 )
 
 var (

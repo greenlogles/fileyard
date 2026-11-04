@@ -1,5 +1,5 @@
 // Package dav exposes spaces over WebDAV so Finder, Windows drive mapping, the
-// iOS Files app, and rclone can mount Dormer without a native client.
+// iOS Files app, and rclone can mount FileYard without a native client.
 //
 // The virtual layout is one directory per space at the root:
 //
@@ -26,10 +26,10 @@ import (
 	"strings"
 	"time"
 
-	"github.com/greenlogles/dormer/internal/index"
-	"github.com/greenlogles/dormer/internal/space"
-	"github.com/greenlogles/dormer/internal/storage"
-	"github.com/greenlogles/dormer/internal/vfs"
+	"github.com/greenlogles/fileyard/internal/index"
+	"github.com/greenlogles/fileyard/internal/space"
+	"github.com/greenlogles/fileyard/internal/storage"
+	"github.com/greenlogles/fileyard/internal/vfs"
 	"golang.org/x/net/webdav"
 )
 

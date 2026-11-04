@@ -127,7 +127,7 @@ var previewableText = map[string]bool{
 }
 
 // IsText reports whether an extension denotes a text or source-code format
-// Dormer can safely preview and accept from text-only automation surfaces.
+// FileYard can safely preview and accept from text-only automation surfaces.
 func IsText(ext string) bool { return previewableText[ext] }
 
 var previewableAudio = map[string]bool{

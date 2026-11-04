@@ -9,7 +9,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/greenlogles/dormer/internal/storage"
+	"github.com/greenlogles/fileyard/internal/storage"
 )
 
 // alreadyCompressed are formats where deflate costs CPU and saves nothing.

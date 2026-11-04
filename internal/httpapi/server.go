@@ -15,30 +15,30 @@ import (
 	"sync"
 	"time"
 
-	"github.com/greenlogles/dormer/internal/apidocs"
-	"github.com/greenlogles/dormer/internal/audit"
-	"github.com/greenlogles/dormer/internal/auth"
-	"github.com/greenlogles/dormer/internal/config"
-	"github.com/greenlogles/dormer/internal/dav"
-	"github.com/greenlogles/dormer/internal/files"
-	"github.com/greenlogles/dormer/internal/index"
-	"github.com/greenlogles/dormer/internal/mcpauth"
-	"github.com/greenlogles/dormer/internal/notify"
-	"github.com/greenlogles/dormer/internal/oidc"
-	"github.com/greenlogles/dormer/internal/quota"
-	"github.com/greenlogles/dormer/internal/selfcheck"
-	"github.com/greenlogles/dormer/internal/settings"
-	"github.com/greenlogles/dormer/internal/share"
-	"github.com/greenlogles/dormer/internal/space"
-	"github.com/greenlogles/dormer/internal/storage"
-	"github.com/greenlogles/dormer/internal/thumb"
-	"github.com/greenlogles/dormer/internal/twofa"
-	"github.com/greenlogles/dormer/internal/version"
-	"github.com/greenlogles/dormer/internal/vfs"
+	"github.com/greenlogles/fileyard/internal/apidocs"
+	"github.com/greenlogles/fileyard/internal/audit"
+	"github.com/greenlogles/fileyard/internal/auth"
+	"github.com/greenlogles/fileyard/internal/config"
+	"github.com/greenlogles/fileyard/internal/dav"
+	"github.com/greenlogles/fileyard/internal/files"
+	"github.com/greenlogles/fileyard/internal/index"
+	"github.com/greenlogles/fileyard/internal/mcpauth"
+	"github.com/greenlogles/fileyard/internal/notify"
+	"github.com/greenlogles/fileyard/internal/oidc"
+	"github.com/greenlogles/fileyard/internal/quota"
+	"github.com/greenlogles/fileyard/internal/selfcheck"
+	"github.com/greenlogles/fileyard/internal/settings"
+	"github.com/greenlogles/fileyard/internal/share"
+	"github.com/greenlogles/fileyard/internal/space"
+	"github.com/greenlogles/fileyard/internal/storage"
+	"github.com/greenlogles/fileyard/internal/thumb"
+	"github.com/greenlogles/fileyard/internal/twofa"
+	"github.com/greenlogles/fileyard/internal/version"
+	"github.com/greenlogles/fileyard/internal/vfs"
 )
 
 const (
-	sessionCookie = "dormer_session"
+	sessionCookie = "fileyard_session"
 	csrfHeader    = "X-CSRF-Token"
 )
 
@@ -329,7 +329,7 @@ func sessionFrom(ctx context.Context) *auth.Session {
 // requireSession authenticates a request and enforces CSRF where it applies.
 //
 // Two credentials are accepted. A session cookie is what the web UI uses. An
-// `Authorization: Bearer dmr_...` app token is what a sync client or a script
+// `Authorization: Bearer fyd_...` app token is what a sync client or a script
 // uses, because neither can drive a browser login flow and the WebDAV endpoint
 // carries no change journal.
 func (s *Server) requireSession(next http.Handler) http.Handler {

@@ -12,8 +12,8 @@ if [ ! -f .env ]; then
   cat > .env <<EOF
 GARAGE_RPC_SECRET=$(openssl rand -hex 32)
 GARAGE_ADMIN_TOKEN=$(openssl rand -hex 32)
-DORMER_UID=$(id -u)
-DORMER_GID=$(id -g)
+FILEYARD_UID=$(id -u)
+FILEYARD_GID=$(id -g)
 EOF
 fi
 
@@ -48,36 +48,36 @@ else
   echo "Layout already assigned."
 fi
 
-if ! garage bucket list 2>/dev/null | grep -qw dormer; then
-  echo "Creating bucket 'dormer' ..."
-  garage bucket create dormer
+if ! garage bucket list 2>/dev/null | grep -qw fileyard; then
+  echo "Creating bucket 'fileyard' ..."
+  garage bucket create fileyard
 else
-  echo "Bucket 'dormer' already exists."
+  echo "Bucket 'fileyard' already exists."
 fi
 
-if ! garage key list 2>/dev/null | grep -q 'dormer-key'; then
-  echo "Creating key 'dormer-key' ..."
-  key_out=$(garage key create dormer-key)
+if ! garage key list 2>/dev/null | grep -q 'fileyard-key'; then
+  echo "Creating key 'fileyard-key' ..."
+  key_out=$(garage key create fileyard-key)
   access_key=$(echo "$key_out" | grep 'Key ID' | awk '{print $NF}')
   secret_key=$(echo "$key_out" | grep 'Secret key' | awk '{print $NF}')
-  garage bucket allow --read --write --owner dormer --key dormer-key >/dev/null
+  garage bucket allow --read --write --owner fileyard --key fileyard-key >/dev/null
   {
     echo "GARAGE_ACCESS_KEY=$access_key"
     echo "GARAGE_SECRET_KEY=$secret_key"
   } >> .env
 else
-  echo "Key 'dormer-key' already exists."
+  echo "Key 'fileyard-key' already exists."
 fi
 
-echo "Starting Dormer ..."
-docker compose up -d dormer
+echo "Starting FileYard ..."
+docker compose up -d fileyard
 
 # shellcheck disable=SC1091
 source .env
-port="${DORMER_PORT:-8080}"
+port="${FILEYARD_PORT:-8080}"
 cat <<EOF
 
-Dormer is up at http://localhost:${port} -- create the admin account there.
+FileYard is up at http://localhost:${port} -- create the admin account there.
 
 To add the Garage bucket as a space, use these in Administration -> Spaces ->
 New space -> S3-compatible object storage (from inside the container, so the
@@ -85,7 +85,7 @@ endpoint is the compose service name, not localhost):
 
   Endpoint:     http://garage:3900
   Region:       garage
-  Bucket:       dormer
+  Bucket:       fileyard
   Access key:   ${GARAGE_ACCESS_KEY:-<already set; see .env>}
   Secret key:   ${GARAGE_SECRET_KEY:-<already set; see .env>}
   Path-style:   on

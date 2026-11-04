@@ -15,7 +15,7 @@ import (
 
 // LocalClient talks to a running daemon's control server.
 //
-// Used by the tray, and by `dormer-sync ui` when a daemon is already running.
+// Used by the tray, and by `fileyard-sync ui` when a daemon is already running.
 // It exists so the tray reaches the daemon exactly the way the browser page
 // does -- one interface to keep correct rather than two, and the tray cannot
 // quietly acquire powers the page does not have.
@@ -71,7 +71,7 @@ func (c *LocalClient) call(ctx context.Context, method, path string, in, out any
 	if err != nil {
 		return err
 	}
-	req.Header.Set("X-Dormer-Local-Token", c.endpoint.Token)
+	req.Header.Set("X-FileYard-Local-Token", c.endpoint.Token)
 	if in != nil {
 		req.Header.Set("Content-Type", "application/json")
 	}

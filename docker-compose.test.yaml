@@ -6,60 +6,60 @@
 # For running a release, use docker-compose.yaml, which pulls a published image
 # instead of compiling one.
 services:
-  dormer:
+  fileyard:
     build:
       context: .
       target: runtime
       args:
-        VERSION: ${DORMER_VERSION:-dev}
-        COMMIT: ${DORMER_COMMIT:-unknown}
-    image: dormer:dev
+        VERSION: ${FILEYARD_VERSION:-dev}
+        COMMIT: ${FILEYARD_COMMIT:-unknown}
+    image: fileyard:dev
     restart: unless-stopped
     ports:
-      - "${DORMER_PORT:-8080}:8080"
+      - "${FILEYARD_PORT:-8080}:8080"
     volumes:
-      - dormer-data:/data
+      - fileyard-data:/data
     environment:
-      DORMER_DATA: /data
-      DORMER_ADDR: ":8080"
+      FILEYARD_DATA: /data
+      FILEYARD_ADDR: ":8080"
       # SQLite by default. For Postgres:
       #   docker compose --profile postgres up
-      #   DORMER_DB_DRIVER=postgres \
-      #   DORMER_DB_DSN=postgres://dormer:dormer@postgres:5432/dormer?sslmode=disable
-      DORMER_DB_DRIVER: ${DORMER_DB_DRIVER:-sqlite}
-      DORMER_DB_DSN: ${DORMER_DB_DSN:-}
-      DORMER_LOG_LEVEL: ${DORMER_LOG_LEVEL:-info}
-      DORMER_BASE_URL: ${DORMER_BASE_URL:-}
-      DORMER_TRUST_PROXY: ${DORMER_TRUST_PROXY:-false}
+      #   FILEYARD_DB_DRIVER=postgres \
+      #   FILEYARD_DB_DSN=postgres://fileyard:fileyard@postgres:5432/fileyard?sslmode=disable
+      FILEYARD_DB_DRIVER: ${FILEYARD_DB_DRIVER:-sqlite}
+      FILEYARD_DB_DSN: ${FILEYARD_DB_DSN:-}
+      FILEYARD_LOG_LEVEL: ${FILEYARD_LOG_LEVEL:-info}
+      FILEYARD_BASE_URL: ${FILEYARD_BASE_URL:-}
+      FILEYARD_TRUST_PROXY: ${FILEYARD_TRUST_PROXY:-false}
       # Addresses or networks, comma-separated, never locked out for failed
       # sign-ins (the admin panel lists them read-only), and whether the built-in
       # private ranges count. Turn the latter off behind a proxy that does not
       # pass the client address.
-      DORMER_LOGIN_ALLOW_CIDRS: ${DORMER_LOGIN_ALLOW_CIDRS:-}
-      DORMER_LOGIN_ALLOW_PRIVATE: ${DORMER_LOGIN_ALLOW_PRIVATE:-true}
-      DORMER_PUBLIC_UPLOAD_MAX_BYTES: ${DORMER_PUBLIC_UPLOAD_MAX_BYTES:-268435456}
-      DORMER_MCP: ${DORMER_MCP:-false}
-      DORMER_MCP_WORKERS: ${DORMER_MCP_WORKERS:-}
-      DORMER_MCP_MAX_ANALYZE_BYTES: ${DORMER_MCP_MAX_ANALYZE_BYTES:-}
-      DORMER_MCP_MAX_TEXT_BYTES: ${DORMER_MCP_MAX_TEXT_BYTES:-}
+      FILEYARD_LOGIN_ALLOW_CIDRS: ${FILEYARD_LOGIN_ALLOW_CIDRS:-}
+      FILEYARD_LOGIN_ALLOW_PRIVATE: ${FILEYARD_LOGIN_ALLOW_PRIVATE:-true}
+      FILEYARD_PUBLIC_UPLOAD_MAX_BYTES: ${FILEYARD_PUBLIC_UPLOAD_MAX_BYTES:-268435456}
+      FILEYARD_MCP: ${FILEYARD_MCP:-false}
+      FILEYARD_MCP_WORKERS: ${FILEYARD_MCP_WORKERS:-}
+      FILEYARD_MCP_MAX_ANALYZE_BYTES: ${FILEYARD_MCP_MAX_ANALYZE_BYTES:-}
+      FILEYARD_MCP_MAX_TEXT_BYTES: ${FILEYARD_MCP_MAX_TEXT_BYTES:-}
       # bootstrap the first admin on an empty database
-      DORMER_ADMIN_EMAIL: ${DORMER_ADMIN_EMAIL:-}
-      DORMER_ADMIN_PASSWORD: ${DORMER_ADMIN_PASSWORD:-}
-      DORMER_SETUP_TOKEN: ${DORMER_SETUP_TOKEN:-}
+      FILEYARD_ADMIN_EMAIL: ${FILEYARD_ADMIN_EMAIL:-}
+      FILEYARD_ADMIN_PASSWORD: ${FILEYARD_ADMIN_PASSWORD:-}
+      FILEYARD_SETUP_TOKEN: ${FILEYARD_SETUP_TOKEN:-}
       # Optional outbound email. These explicit mappings are required because
       # .env supplies Compose interpolation; it is not a container env_file.
-      DORMER_SMTP_HOST: ${DORMER_SMTP_HOST:-}
-      DORMER_SMTP_PORT: ${DORMER_SMTP_PORT:-587}
-      DORMER_SMTP_USER: ${DORMER_SMTP_USER:-}
-      DORMER_SMTP_PASS: ${DORMER_SMTP_PASS:-}
-      DORMER_SMTP_FROM: ${DORMER_SMTP_FROM:-}
+      FILEYARD_SMTP_HOST: ${FILEYARD_SMTP_HOST:-}
+      FILEYARD_SMTP_PORT: ${FILEYARD_SMTP_PORT:-587}
+      FILEYARD_SMTP_USER: ${FILEYARD_SMTP_USER:-}
+      FILEYARD_SMTP_PASS: ${FILEYARD_SMTP_PASS:-}
+      FILEYARD_SMTP_FROM: ${FILEYARD_SMTP_FROM:-}
 
   # docker compose run --rm test
   test:
     build:
       context: .
       target: test
-    image: dormer-test:dev
+    image: fileyard-test:dev
     profiles: ["tools"]
     volumes:
       - go-mod-cache:/go/pkg/mod
@@ -73,18 +73,18 @@ services:
     profiles: ["postgres"]
     restart: unless-stopped
     environment:
-      POSTGRES_USER: dormer
-      POSTGRES_PASSWORD: dormer
-      POSTGRES_DB: dormer
+      POSTGRES_USER: fileyard
+      POSTGRES_PASSWORD: fileyard
+      POSTGRES_DB: fileyard
     volumes:
       - postgres-data:/var/lib/postgresql/data
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U dormer"]
+      test: ["CMD-SHELL", "pg_isready -U fileyard"]
       interval: 10s
       timeout: 5s
       retries: 5
 
 volumes:
-  dormer-data:
+  fileyard-data:
   postgres-data:
   go-mod-cache:

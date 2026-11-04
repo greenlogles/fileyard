@@ -278,7 +278,7 @@
 //     nothing in the client actually calling them -- a user with a library
 //     larger than the disk had no way to reclaim space. FreeUpSpace asks the
 //     platform to do it for the whole mount in one CfSetPinState call with
-//     CF_SET_PIN_FLAG_RECURSE, and cmd/dormer-sync's settings page now has a
+//     CF_SET_PIN_FLAG_RECURSE, and cmd/fileyard-sync's settings page now has a
 //     button for it (ui/index.html, gated on ui.MountView.CanFreeUpSpace).
 //     Per-folder pinning remains unbuilt -- SetPin exists and works
 //     per-path, but nothing in the UI walks a mount's tree to expose it, the

@@ -1,7 +1,7 @@
 # S3-compatible storage, via Garage
 
 Try an S3-backed space without an AWS account or a bill: this brings up
-Dormer next to [Garage](https://garagehq.deuxfleurs.fr/), a self-hosted
+FileYard next to [Garage](https://garagehq.deuxfleurs.fr/), a self-hosted
 S3-compatible object store, and gets Garage to a working state — which
 `docker compose up` alone will not do for it. Garage needs a one-time
 cluster layout, a bucket, and an API key before it serves anything, so:
@@ -11,13 +11,13 @@ cluster layout, a bucket, and an API key before it serves anything, so:
 ```
 
 That generates secrets into `.env`, starts Garage, assigns it a single-node
-layout, creates a bucket called `dormer` and a key scoped to it, then starts
-Dormer and prints everything you need to paste into **Administration → Spaces
+layout, creates a bucket called `fileyard` and a key scoped to it, then starts
+FileYard and prints everything you need to paste into **Administration → Spaces
 → New space → S3-compatible object storage**. Re-run it any time — it skips
 whatever is already done and won't generate new secrets or a new key.
 
 Open <http://localhost:8080>, create the admin account, and add the space
-with the values `setup.sh` printed. `DORMER_UID`/`DORMER_GID` are handled the
+with the values `setup.sh` printed. `FILEYARD_UID`/`FILEYARD_GID` are handled the
 same way as the other examples, and were written into `.env` for you.
 
 ## Why this is worth trying even for a single-node homelab

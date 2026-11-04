@@ -30,7 +30,7 @@ import (
 	"path/filepath"
 	"time"
 
-	"github.com/greenlogles/dormer/clients/vfs/cfapi"
+	"github.com/greenlogles/fileyard/clients/vfs/cfapi"
 )
 
 func main() {
@@ -41,7 +41,7 @@ func main() {
 }
 
 func run() error {
-	dir, err := os.MkdirTemp("", "dormer-cfapi-probe-*")
+	dir, err := os.MkdirTemp("", "fileyard-cfapi-probe-*")
 	if err != nil {
 		return fmt.Errorf("create temp dir: %w", err)
 	}
@@ -52,7 +52,7 @@ func run() error {
 	fmt.Println("sync root path:", dir)
 
 	fmt.Println("calling CfRegisterSyncRoot...")
-	if err := cfapi.RegisterSyncRoot(dir, "Dormer (probe)", "0.0.0-probe"); err != nil {
+	if err := cfapi.RegisterSyncRoot(dir, "FileYard (probe)", "0.0.0-probe"); err != nil {
 		os.RemoveAll(dir)
 		return fmt.Errorf("registration FAILED: %w", err)
 	}

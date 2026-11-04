@@ -5,7 +5,7 @@ no tuning, and the whole database is one file you can copy.
 
 ```bash
 mkdir -p data
-export DORMER_UID=$(id -u) DORMER_GID=$(id -g)
+export FILEYARD_UID=$(id -u) FILEYARD_GID=$(id -g)
 docker compose up -d
 ```
 

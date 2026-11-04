@@ -1,8 +1,8 @@
-# Dormer clients
+# FileYard clients
 
 ## Windows desktop app
 
-On Windows, `dormer-sync` is a desktop app: launch it to open the native
+On Windows, `fileyard-sync` is a desktop app: launch it to open the native
 settings and troubleshooting window, while the sync engine keeps running from
 the notification area after that window closes. The window is built from native
 Windows controls; it does not use a browser, WebView2, or a Visual C++ runtime.
@@ -14,7 +14,7 @@ errors. The `--desktop-ui` switch is internal; use the ordinary executable.
 
 ## Console sync
 
-`dormer-cli` runs bidirectional sync without a tray or browser UI. An app token
+`fileyard-cli` runs bidirectional sync without a tray or browser UI. An app token
 created in the server's account settings is the only long-lived credential it
 accepts.
 
@@ -26,39 +26,39 @@ bidirectional mount.
 List the spaces available to that token to find their IDs:
 
 ```sh
-dormer-cli spaces --server https://files.example.test --token dmr_...
+fileyard-cli spaces --server https://files.example.test --token fyd_...
 ```
 
 This prints each space's ID, name, and role. Add `--json` for machine-readable
 output. Server and token can come from the environment or config described
-below, so with those set the command is simply `dormer-cli spaces`.
+below, so with those set the command is simply `fileyard-cli spaces`.
 
 ```sh
-dormer-cli --server https://files.example.test --token dmr_... \
+fileyard-cli --server https://files.example.test --token fyd_... \
   --space SPACE_ID --local-path /srv/files
 ```
 
-The equivalent environment variables are `DORMER_SERVER`, `DORMER_TOKEN`,
-`DORMER_SPACE`, `DORMER_LOCAL_PATH`, `DORMER_REMOTE_PATH`,
-`DORMER_STATE_DIR`, and `DORMER_POLL_INTERVAL`. Flags take precedence over
+The equivalent environment variables are `FILEYARD_SERVER`, `FILEYARD_TOKEN`,
+`FILEYARD_SPACE`, `FILEYARD_LOCAL_PATH`, `FILEYARD_REMOTE_PATH`,
+`FILEYARD_STATE_DIR`, and `FILEYARD_POLL_INTERVAL`. Flags take precedence over
 environment variables. Keep tokens out of shell history by preferring
-`DORMER_TOKEN` or an owner-readable config file.
+`FILEYARD_TOKEN` or an owner-readable config file.
 
 An optional JSON config can provide the same values:
 
 ```json
 {
   "serverUrl": "https://files.example.test",
-  "token": "dmr_...",
+  "token": "fyd_...",
   "spaceId": "SPACE_ID",
   "remotePath": "Photos",
   "localPath": "/srv/photos",
-  "stateDir": "/var/lib/dormer-cli/photos",
+  "stateDir": "/var/lib/fileyard-cli/photos",
   "pollInterval": "30s"
 }
 ```
 
-Pass it with `--config /etc/dormer-cli.json` or `DORMER_CONFIG`. Precedence is
+Pass it with `--config /etc/fileyard-cli.json` or `FILEYARD_CONFIG`. Precedence is
 flags, then environment, then config. Sync runs continuously until interrupted;
 `--once` exits after the first successful pull-and-push cycle.
 

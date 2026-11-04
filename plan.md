@@ -1,4 +1,4 @@
-# Dormer implementation plan
+# FileYard implementation plan
 
 This is the live roadmap. `SCOPE.md` remains the architecture and historical
 feature plan; `design.md` remains the product-design contract. This file tracks

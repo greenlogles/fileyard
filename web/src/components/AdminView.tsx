@@ -119,7 +119,7 @@ export function AdminView() {
 
         <h2>Invitations</h2>
         <p className="hint" style={{ marginBottom: 10 }}>
-          Dormer does not send email unless SMTP is configured. Create an invite and
+          FileYard does not send email unless SMTP is configured. Create an invite and
           send the link yourself.
         </p>
         <div style={{ display: "flex", gap: 6, marginBottom: 10, flexWrap: "wrap" }}>
@@ -270,7 +270,7 @@ export function AdminView() {
         <h2>Storage</h2>
         {stats?.overhead && (
           <div className="card" style={{ marginBottom: 14 }}>
-            <h3 style={{ marginTop: 0 }}>Dormer disk breakdown</h3>
+            <h3 style={{ marginTop: 0 }}>FileYard disk breakdown</h3>
             <div style={{ display: "flex", gap: 24, flexWrap: "wrap" }}>
               <Stat label="Live files on this server" value={formatBytes(stats.localLiveBytes)} />
               <Stat label="Trash" value={formatBytes(stats.overhead.trashBytes)} />
@@ -286,7 +286,7 @@ export function AdminView() {
             Rescan all spaces
           </button>
           <span className="hint" style={{ marginLeft: 10 }}>
-            Picks up files added or removed outside Dormer.
+            Picks up files added or removed outside FileYard.
           </span>
         </div>
         {stats && (
@@ -353,7 +353,7 @@ function WatcherPanel({
       border: "1px solid var(--border)", borderRadius: 8,
       padding: "12px 14px", marginBottom: 16,
     }}>
-      <h2 style={{ marginTop: 0 }}>Detecting files added outside Dormer</h2>
+      <h2 style={{ marginTop: 0 }}>Detecting files added outside FileYard</h2>
 
       {watcher.running ? (
         <p className="hint">
@@ -366,7 +366,7 @@ function WatcherPanel({
           <strong>Live watching is off{watchMode === "false" ? " (disabled in configuration)" : ""}.</strong>{" "}
           {watcher.reason}
           <br />
-          Changes made outside Dormer appear at the next scan — up to{" "}
+          Changes made outside FileYard appear at the next scan — up to{" "}
           <strong>{rescanInterval}</strong> later.
         </p>
       )}
@@ -374,7 +374,7 @@ function WatcherPanel({
       <p className="hint">
         A full rescan runs every <strong>{rescanInterval}</strong> regardless, because a
         watcher can miss changes and the scan is what catches them. Shortening it
-        (<code>DORMER_RESCAN_INTERVAL</code>) makes new files appear sooner, at the cost
+        (<code>FILEYARD_RESCAN_INTERVAL</code>) makes new files appear sooner, at the cost
         of walking the whole tree and checking every file that often.
         {!watcher.running && (
           <>

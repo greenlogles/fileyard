@@ -65,7 +65,7 @@ export function Login({
     return (
       <div className="auth-page">
         <form className="auth-card" onSubmit={submitCode}>
-          <h1>Dormer</h1>
+          <h1>FileYard</h1>
           <p className="sub">
             {challenge.method === "email"
               ? `Enter the code sent to ${challenge.sentTo || "your email"}.`
@@ -115,7 +115,7 @@ export function Login({
   return (
     <div className="auth-page">
       <form className="auth-card" onSubmit={submit}>
-        <h1>Dormer</h1>
+        <h1>FileYard</h1>
         <p className="sub">Sign in to your files.</p>
 
         {(error || ssoError) && (
@@ -129,7 +129,7 @@ export function Login({
               Sign in with {sso.name || "single sign-on"}
             </a>
             <div className="hint" style={{ textAlign: "center", marginBottom: 14 }}>
-              or use your {"Dormer"} password
+              or use your {"FileYard"} password
             </div>
           </>
         )}

@@ -3,7 +3,7 @@ package version
 import (
 	"database/sql"
 
-	"github.com/greenlogles/dormer/internal/db"
+	"github.com/greenlogles/fileyard/internal/db"
 )
 
 type nullString = sql.NullString

@@ -1,4 +1,4 @@
-module github.com/greenlogles/dormer
+module github.com/greenlogles/fileyard
 
 go 1.26.10
 

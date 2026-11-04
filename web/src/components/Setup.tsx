@@ -33,12 +33,12 @@ export function Setup({ onReady, enabled }: { onReady: (u: User, csrf: string) =
   return (
     <div className="auth-page">
       <form className="auth-card" onSubmit={submit}>
-        <h1>Welcome to Dormer</h1>
+        <h1>Welcome to FileYard</h1>
         <p className="sub">Create the administrator account for this server.</p>
 
         {!enabled && <div className="banner warn" style={{ margin: "0 0 14px" }}>
-          Browser setup is locked. Set <code>DORMER_ADMIN_EMAIL</code> and <code>DORMER_ADMIN_PASSWORD</code>,
-          or set a strong <code>DORMER_SETUP_TOKEN</code>, then restart the server.
+          Browser setup is locked. Set <code>FILEYARD_ADMIN_EMAIL</code> and <code>FILEYARD_ADMIN_PASSWORD</code>,
+          or set a strong <code>FILEYARD_SETUP_TOKEN</code>, then restart the server.
         </div>}
 
         {error && <div className="banner error" style={{ margin: "0 0 14px" }}>{error}</div>}

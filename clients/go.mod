@@ -7,10 +7,10 @@
 //
 // Separate module, because the virtual drive needs cgo on macOS and a FUSE
 // library on Linux, and none of that may reach the server's dependency graph.
-// `cmd/dormer` is a pure-Go static binary and stays that way. Nothing here is
+// `cmd/fileyard` is a pure-Go static binary and stays that way. Nothing here is
 // importable from there, and the client imports nothing from there either --
 // it speaks the documented HTTP API like any other client, which is the point.
-module github.com/greenlogles/dormer/clients
+module github.com/greenlogles/fileyard/clients
 
 go 1.26.10
 

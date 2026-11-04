@@ -9,10 +9,10 @@ import (
 	"net/url"
 	"strings"
 
-	"github.com/greenlogles/dormer/internal/audit"
-	"github.com/greenlogles/dormer/internal/auth"
-	"github.com/greenlogles/dormer/internal/config"
-	"github.com/greenlogles/dormer/internal/mcpauth"
+	"github.com/greenlogles/fileyard/internal/audit"
+	"github.com/greenlogles/fileyard/internal/auth"
+	"github.com/greenlogles/fileyard/internal/config"
+	"github.com/greenlogles/fileyard/internal/mcpauth"
 )
 
 func (s *Server) handleMCPProtectedResourceMetadata(w http.ResponseWriter, _ *http.Request) {
@@ -47,7 +47,7 @@ func (s *Server) handleMCPAuthorizationServerMetadata(w http.ResponseWriter, _ *
 func (s *Server) handleMCPRegister(w http.ResponseWriter, r *http.Request) {
 	r.Body = http.MaxBytesReader(w, r.Body, 64<<10)
 	var req mcpauth.Registration
-	// RFC 7591 clients may send descriptive metadata Dormer does not use (for
+	// RFC 7591 clients may send descriptive metadata FileYard does not use (for
 	// example contacts or a logo URI). Decode that document permissively while
 	// still bounding it and refusing concatenated JSON values.
 	dec := json.NewDecoder(r.Body)

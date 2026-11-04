@@ -5,11 +5,11 @@ import (
 	"strconv"
 	"time"
 
-	"github.com/greenlogles/dormer/internal/auth"
+	"github.com/greenlogles/fileyard/internal/auth"
 
-	"github.com/greenlogles/dormer/internal/notify"
-	"github.com/greenlogles/dormer/internal/share"
-	"github.com/greenlogles/dormer/internal/space"
+	"github.com/greenlogles/fileyard/internal/notify"
+	"github.com/greenlogles/fileyard/internal/share"
+	"github.com/greenlogles/fileyard/internal/space"
 )
 
 func (s *Server) handleListSpaces(w http.ResponseWriter, r *http.Request) {
@@ -122,7 +122,7 @@ func (s *Server) handleDeleteSpace(w http.ResponseWriter, r *http.Request) {
 	// The files stay on disk by design; tell the client so the UI can say so.
 	writeJSON(w, http.StatusOK, map[string]any{
 		"deleted": true,
-		"note":    "The space was removed from Dormer. Its files remain on disk at " + sp.Slug + ".",
+		"note":    "The space was removed from FileYard. Its files remain on disk at " + sp.Slug + ".",
 	})
 }
 

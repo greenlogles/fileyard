@@ -7,7 +7,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/greenlogles/dormer/internal/db"
+	"github.com/greenlogles/fileyard/internal/db"
 )
 
 func TestAppTokenLifecycle(t *testing.T) {
@@ -90,7 +90,7 @@ func TestAppTokenRejectsBadInput(t *testing.T) {
 	u, _ := s.CreateUser(ctx, "dev@example.com", "password123", "", false)
 	tok, _ := s.CreateAppToken(ctx, u.ID, "device", 0)
 
-	bad := []string{"", "password123", "dmr_wrong", tok.Token + "x", strings.TrimPrefix(tok.Token, AppTokenPrefix)}
+	bad := []string{"", "password123", "fyd_wrong", tok.Token + "x", strings.TrimPrefix(tok.Token, AppTokenPrefix)}
 	for _, v := range bad {
 		if _, err := s.VerifyAppToken(ctx, v); err == nil {
 			t.Errorf("VerifyAppToken accepted %q", v)

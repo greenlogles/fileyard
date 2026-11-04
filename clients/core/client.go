@@ -28,9 +28,9 @@ import (
 // UserAgent identifies this client in the server's logs. An operator reading an
 // access log should be able to tell a sync client from a browser without
 // guessing from the request pattern.
-const UserAgent = "dormer-sync/0.1"
+const UserAgent = "fileyard-sync/0.1"
 
-// Client is an authenticated connection to one Dormer server.
+// Client is an authenticated connection to one FileYard server.
 type Client struct {
 	baseURL string
 	token   string
@@ -56,7 +56,7 @@ func WithDevice(name string) Option { return func(c *Client) { c.device = name }
 // sync decisions and contain no credentials in this API.
 func WithLogger(log *slog.Logger) Option { return func(c *Client) { c.log = log } }
 
-// New builds a client. The token is an app token (dmr_...), created under
+// New builds a client. The token is an app token (fyd_...), created under
 // Settings in the web UI; an account password is deliberately not accepted,
 // because a sync client should hold a credential that can be revoked on its own
 // without disturbing the user's other devices.
@@ -68,8 +68,8 @@ func New(baseURL, token string, opts ...Option) (*Client, error) {
 	if _, err := url.Parse(baseURL); err != nil {
 		return nil, fmt.Errorf("server URL: %w", err)
 	}
-	if !strings.HasPrefix(token, "dmr_") {
-		return nil, errors.New("token does not look like an app token (expected a dmr_ prefix)")
+	if !strings.HasPrefix(token, "fyd_") {
+		return nil, errors.New("token does not look like an app token (expected a fyd_ prefix)")
 	}
 
 	c := &Client{

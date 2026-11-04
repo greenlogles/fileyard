@@ -4,7 +4,7 @@
     android:height="108dp"
     android:viewportWidth="108"
     android:viewportHeight="108">
-    <!-- A dormer: the roof of a house with a window set into it. -->
+    <!-- A fileyard: the roof of a house with a window set into it. -->
     <path
         android:fillColor="#F0F4F8"
         android:pathData="M54,30 L82,54 L74,54 L74,76 L34,76 L34,54 L26,54 Z" />

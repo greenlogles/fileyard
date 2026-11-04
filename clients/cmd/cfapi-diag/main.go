@@ -42,7 +42,7 @@ import (
 	"os"
 	"path/filepath"
 
-	"github.com/greenlogles/dormer/clients/vfs/cfapi"
+	"github.com/greenlogles/fileyard/clients/vfs/cfapi"
 )
 
 func main() {
@@ -78,14 +78,14 @@ func main() {
 }
 
 func tryOne(hydration, population uint16) error {
-	dir, err := os.MkdirTemp("", "dormer-cfapi-diag-*")
+	dir, err := os.MkdirTemp("", "fileyard-cfapi-diag-*")
 	if err != nil {
 		return fmt.Errorf("MkdirTemp: %w", err)
 	}
 	dir, _ = filepath.Abs(dir)
 	defer os.RemoveAll(dir)
 
-	if err := cfapi.RegisterSyncRootWithPolicy(dir, "Dormer (diag)", "0.0.0-diag", hydration, population); err != nil {
+	if err := cfapi.RegisterSyncRootWithPolicy(dir, "FileYard (diag)", "0.0.0-diag", hydration, population); err != nil {
 		return fmt.Errorf("RegisterSyncRoot: %w", err)
 	}
 	fmt.Println("  RegisterSyncRoot SUCCEEDED")
@@ -112,14 +112,14 @@ func tryOne(hydration, population uint16) error {
 // here in isolation so a failure or success is attributable to this
 // combination alone rather than mixed in with whatever else changed.
 func tryNextcloudCombo() error {
-	dir, err := os.MkdirTemp("", "dormer-cfapi-diag-nc-*")
+	dir, err := os.MkdirTemp("", "fileyard-cfapi-diag-nc-*")
 	if err != nil {
 		return fmt.Errorf("MkdirTemp: %w", err)
 	}
 	dir, _ = filepath.Abs(dir)
 	defer os.RemoveAll(dir)
 
-	if err := cfapi.RegisterSyncRoot(dir, "Dormer (diag)", "0.0.0-diag"); err != nil {
+	if err := cfapi.RegisterSyncRoot(dir, "FileYard (diag)", "0.0.0-diag"); err != nil {
 		return fmt.Errorf("RegisterSyncRoot: %w", err)
 	}
 	fmt.Println("  RegisterSyncRoot SUCCEEDED")

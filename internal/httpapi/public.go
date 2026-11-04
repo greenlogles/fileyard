@@ -11,15 +11,15 @@ import (
 	"strings"
 	"time"
 
-	"github.com/greenlogles/dormer/internal/auth"
-	"github.com/greenlogles/dormer/internal/files"
-	"github.com/greenlogles/dormer/internal/notify"
-	"github.com/greenlogles/dormer/internal/share"
-	"github.com/greenlogles/dormer/internal/vfs"
+	"github.com/greenlogles/fileyard/internal/auth"
+	"github.com/greenlogles/fileyard/internal/files"
+	"github.com/greenlogles/fileyard/internal/notify"
+	"github.com/greenlogles/fileyard/internal/share"
+	"github.com/greenlogles/fileyard/internal/vfs"
 )
 
 const (
-	shareAccessCookie = "dormer_share_access"
+	shareAccessCookie = "fileyard_share_access"
 	shareAccessTTL    = time.Hour
 )
 

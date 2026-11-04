@@ -13,12 +13,12 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/greenlogles/dormer/internal/auth"
-	"github.com/greenlogles/dormer/internal/config"
-	"github.com/greenlogles/dormer/internal/dbtest"
-	"github.com/greenlogles/dormer/internal/files"
-	"github.com/greenlogles/dormer/internal/index"
-	"github.com/greenlogles/dormer/internal/space"
+	"github.com/greenlogles/fileyard/internal/auth"
+	"github.com/greenlogles/fileyard/internal/config"
+	"github.com/greenlogles/fileyard/internal/dbtest"
+	"github.com/greenlogles/fileyard/internal/files"
+	"github.com/greenlogles/fileyard/internal/index"
+	"github.com/greenlogles/fileyard/internal/space"
 )
 
 // An app token is the only credential a sync client can hold: it cannot drive
@@ -42,7 +42,7 @@ type fixtureConfig struct {
 	apiDocs string
 	scopes  []string
 	admin   bool
-	// allowCIDRs is the DORMER_LOGIN_ALLOW_CIDRS setting.
+	// allowCIDRs is the FILEYARD_LOGIN_ALLOW_CIDRS setting.
 	allowCIDRs string
 }
 
