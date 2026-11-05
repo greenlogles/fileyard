@@ -4,10 +4,11 @@ import { api, type User } from "../api";
 type Challenge = { challenge: string; method: "totp" | "email"; sentTo?: string };
 
 export function Login({
-  onSignedIn, sso,
+  onSignedIn, sso, onForgot,
 }: {
   onSignedIn: (u: User, csrf: string) => void;
   sso?: { enabled: boolean; name?: string };
+  onForgot?: () => void;
 }) {
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
@@ -148,6 +149,12 @@ export function Login({
         <button className="btn primary" type="submit" disabled={busy} style={{ width: "100%", justifyContent: "center" }}>
           {busy ? <span className="spin" /> : "Sign in"}
         </button>
+        {onForgot && (
+          <button type="button" className="btn ghost" onClick={onForgot}
+            style={{ width: "100%", justifyContent: "center", marginTop: 8 }}>
+            Forgot password?
+          </button>
+        )}
       </form>
     </div>
   );

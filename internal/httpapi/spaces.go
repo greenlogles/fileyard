@@ -1,6 +1,7 @@
 package httpapi
 
 import (
+	"errors"
 	"net/http"
 	"strconv"
 	"time"
@@ -173,8 +174,12 @@ func (s *Server) handleAddMember(w http.ResponseWriter, r *http.Request) {
 	}
 
 	target, err := s.auth.GetUserByEmail(r.Context(), req.Email)
+	if errors.Is(err, auth.ErrNotFound) {
+		s.inviteForShare(w, r, u, req.Email, spaceID, "", req.Role)
+		return
+	}
 	if err != nil {
-		writeErr(w, http.StatusNotFound, "no user with that email")
+		s.writeServiceErr(w, r, err)
 		return
 	}
 	if err := s.spaces.AddMember(r.Context(), spaceID, target.ID, req.Role); err != nil {
@@ -259,8 +264,12 @@ func (s *Server) handleAddGrant(w http.ResponseWriter, r *http.Request) {
 	}
 
 	target, err := s.auth.GetUserByEmail(r.Context(), req.Email)
+	if errors.Is(err, auth.ErrNotFound) {
+		s.inviteForShare(w, r, u, req.Email, spaceID, req.Path, req.Role)
+		return
+	}
 	if err != nil {
-		writeErr(w, http.StatusNotFound, "no user with that email")
+		s.writeServiceErr(w, r, err)
 		return
 	}
 	if target.ID == u.ID {

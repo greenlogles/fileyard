@@ -52,6 +52,25 @@ export function AdminView() {
     }
   }
 
+  // The admin may type a password or leave it blank to have one generated. The
+  // person must replace it on their next sign-in either way, and signing them
+  // out everywhere is part of the action, so it is confirmed.
+  async function setTempPassword(userId: string, email: string) {
+    const typed = prompt(
+      `Set a temporary password for ${email}.\n\nThey will be signed out everywhere and must choose a new password at their next sign-in.\n\nType one (8+ characters), or leave blank to generate one:`);
+    if (typed === null) return;
+    try {
+      const res = await api.adminSetPassword(userId, typed.trim() || undefined);
+      setNotice(res.password
+        ? `Temporary password for ${email}: ${res.password} -- it will not be shown again.`
+        : `Temporary password set for ${email}.`);
+      setError("");
+      await load();
+    } catch (err: any) {
+      setError(err.message || "Could not set the password");
+    }
+  }
+
   async function act(fn: () => Promise<unknown>, ok: string) {
     try {
       await fn();
@@ -255,6 +274,10 @@ export function AdminView() {
                       }
                     }}>
                     Reset 2FA
+                  </button>{" "}
+                  <button className="btn sm"
+                    onClick={() => void setTempPassword(u.id, u.email)}>
+                    Set password
                   </button>{" "}
                   <button className="btn sm danger"
                     onClick={() => act(() => api.adminDeleteUser(u.id),

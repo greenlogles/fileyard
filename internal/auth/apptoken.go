@@ -110,22 +110,23 @@ func (s *Service) VerifyAppTokenScoped(ctx context.Context, token string) (*User
 	}
 
 	var (
-		tokenID   string
-		expiresAt sql.NullInt64
-		lastUsed  sql.NullInt64
-		u         User
-		isAdmin   int
-		disabled  int
-		createdAt int64
-		scopeText string
+		tokenID    string
+		expiresAt  sql.NullInt64
+		lastUsed   sql.NullInt64
+		u          User
+		isAdmin    int
+		disabled   int
+		createdAt  int64
+		scopeText  string
+		mustChange int
 	)
 	err := s.db.QueryRowContext(ctx, `
 		SELECT t.id, t.expires_at, t.last_used_at, t.scopes,
-		       u.id, u.email, u.display_name, u.is_admin, u.disabled, u.created_at, u.quota_bytes
+		       u.id, u.email, u.display_name, u.is_admin, u.disabled, u.created_at, u.quota_bytes, u.must_change_password
 		FROM app_tokens t JOIN users u ON u.id = t.user_id
 		WHERE t.token_hash = ?`, HashToken(token)).
 		Scan(&tokenID, &expiresAt, &lastUsed, &scopeText,
-			&u.ID, &u.Email, &u.DisplayName, &isAdmin, &disabled, &createdAt, &u.QuotaBytes)
+			&u.ID, &u.Email, &u.DisplayName, &isAdmin, &disabled, &createdAt, &u.QuotaBytes, &mustChange)
 
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil, ErrTokenInvalid

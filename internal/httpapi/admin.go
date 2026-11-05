@@ -385,6 +385,11 @@ func (s *Server) handleAdminScanAll(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) inviteURL(r *http.Request, token string) string {
+	return s.siteURL(r, "/invite/"+token)
+}
+
+// siteURL builds an absolute link to this server for use in an email.
+func (s *Server) siteURL(r *http.Request, path string) string {
 	base := s.cfg.BaseURL
 	if base == "" {
 		scheme := "http"
@@ -393,7 +398,7 @@ func (s *Server) inviteURL(r *http.Request, token string) string {
 		}
 		base = scheme + "://" + r.Host
 	}
-	return base + "/invite/" + token
+	return base + path
 }
 
 // handleAdminCreateUser adds an account directly, for an admin setting up
@@ -425,6 +430,12 @@ func (s *Server) handleAdminCreateUser(w http.ResponseWriter, r *http.Request) {
 		s.writeServiceErr(w, r, err)
 		return
 	}
+	// The admin chose this password and knows it, so the person must replace it.
+	if err := s.auth.MarkMustChangePassword(r.Context(), user.ID); err != nil {
+		s.writeServiceErr(w, r, err)
+		return
+	}
+	user.MustChangePassword = true
 
 	s.audit.Record(r.Context(), audit.Entry{
 		UserID: admin.ID, Action: audit.ActionUserCreated,

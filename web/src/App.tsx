@@ -3,12 +3,16 @@ import { api, setCSRF, type User } from "./api";
 import { Login } from "./components/Login";
 import { Setup } from "./components/Setup";
 import { AcceptInvite } from "./components/AcceptInvite";
+import { ForgotPassword } from "./components/ForgotPassword";
+import { ResetPassword } from "./components/ResetPassword";
+import { ChangePasswordRequired } from "./components/ChangePasswordRequired";
 import { PublicShare } from "./components/PublicShare";
 import { Workspace } from "./components/Workspace";
 
 type Route =
   | { kind: "app" }
   | { kind: "invite"; token: string }
+  | { kind: "reset"; token: string }
   | { kind: "share"; token: string };
 
 // Routing is deliberately hand-rolled. The app has three entry shapes and a
@@ -16,6 +20,7 @@ type Route =
 function currentRoute(): Route {
   const p = window.location.pathname;
   if (p.startsWith("/invite/")) return { kind: "invite", token: p.slice("/invite/".length) };
+  if (p.startsWith("/reset-password/")) return { kind: "reset", token: p.slice("/reset-password/".length) };
   if (p.startsWith("/s/")) return { kind: "share", token: p.slice("/s/".length) };
   return { kind: "app" };
 }
@@ -55,6 +60,8 @@ export function App() {
   const [setupEnabled, setSetupEnabled] = useState(false);
   const [originHint, setOriginHint] = useState("");
   const [sso, setSso] = useState<{ enabled: boolean; name?: string } | undefined>(undefined);
+  const [mailEnabled, setMailEnabled] = useState(false);
+  const [forgot, setForgot] = useState(false);
   const [loading, setLoading] = useState(true);
 
   useEffect(() => {
@@ -74,7 +81,7 @@ export function App() {
     // address mismatch it reports matters most to an admin creating invite
     // links -- which is a signed-in action.
     api.setupStatus()
-      .then((st) => { setOriginHint(st.originHint || ""); setSso(st.sso); })
+      .then((st) => { setOriginHint(st.originHint || ""); setSso(st.sso); setMailEnabled(!!st.mailEnabled); })
       .catch(() => setOriginHint(""));
 
     try {
@@ -143,6 +150,15 @@ export function App() {
     );
   }
 
+  if (route.kind === "reset") {
+    return (
+      <ResetPassword token={route.token} onDone={() => {
+        window.history.replaceState(null, "", "/");
+        setRoute({ kind: "app" });
+      }} />
+    );
+  }
+
   if (route.kind === "invite" && !user) {
     return <AcceptInvite token={route.token} onAccepted={onAuthenticated} />;
   }
@@ -151,9 +167,17 @@ export function App() {
     return (
       <div className="app-shell">
         <OriginBanner hint={originHint} />
-        {needsSetup ? <Setup onReady={onAuthenticated} enabled={setupEnabled} /> : <Login onSignedIn={onAuthenticated} sso={sso} />}
+        {needsSetup
+          ? <Setup onReady={onAuthenticated} enabled={setupEnabled} />
+          : forgot
+            ? <ForgotPassword mailEnabled={mailEnabled} onBack={() => setForgot(false)} />
+            : <Login onSignedIn={onAuthenticated} sso={sso} onForgot={() => setForgot(true)} />}
       </div>
     );
+  }
+
+  if (user.mustChangePassword) {
+    return <ChangePasswordRequired email={user.email} onSignedOut={onSignOut} />;
   }
 
   return (

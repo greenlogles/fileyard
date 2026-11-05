@@ -576,8 +576,10 @@ checks routes, not request shapes, so nothing else would have.
 
 These are real and currently unfinished. Do not describe them as working.
 
-- **Invite emails**: SMTP is wired up and sends notifications and 2FA codes, but
-  an invite is still a link an admin copies and sends themselves.
+- **Anyone who can manage a space can create an account by sharing to a new
+  address.** The invite carries the share (`invite_shares`) and is applied by
+  `applyPendingShares` on signup. There is no setting to restrict this to
+  admins.
 - **Out-of-band writes are not versioned**: a file replaced by rsync or SMB has
   no history, because the old bytes are gone before the scanner sees the change.
   Say so in the UI; do not imply otherwise.

@@ -311,3 +311,47 @@ func (s *Service) SendTest(ctx context.Context, to string) error {
 	}
 	return nil
 }
+
+// MailEnabled reports whether outgoing email is configured, so the UI can say
+// plainly that a feature depending on it is unavailable.
+func (s *Service) MailEnabled() bool {
+	return s != nil && s.mailer != nil && s.mailer.Enabled()
+}
+
+// SendShareInvite emails someone with no account yet an invitation that also
+// carries what was shared with them; the access is granted when they sign up.
+func (s *Service) SendShareInvite(ctx context.Context, to, inviterName, what, url string, expires time.Time) error {
+	if !s.MailEnabled() {
+		return ErrMailNotConfigured
+	}
+	who := inviterName
+	if who == "" {
+		who = "Someone"
+	}
+	subject := who + " shared " + what + " with you on " + appName
+	body := who + " shared " + what + " with you on " + appName + ", a private file server.\n\n" +
+		"Create your account to get access:\n" + url + "\n\n" +
+		"This link expires " + expires.Format("on 2 January 2006 at 15:04 MST") + " and can be used once.\n" +
+		"If you were not expecting this, you can ignore it -- the link does nothing until it is opened.\n"
+	if err := s.mailer.Send(ctx, to, subject, body); err != nil {
+		return fmt.Errorf("send share invite email: %w", err)
+	}
+	return nil
+}
+
+// SendPasswordReset emails a reset link. Called in the background by the
+// handler, which answers the request identically whether or not this runs.
+func (s *Service) SendPasswordReset(ctx context.Context, to, url string, expires time.Time) error {
+	if !s.MailEnabled() {
+		return ErrMailNotConfigured
+	}
+	subject := "Reset your " + appName + " password"
+	body := "Someone asked to reset the password for this account on " + appName + ".\n\n" +
+		"Choose a new password here:\n" + url + "\n\n" +
+		"This link expires " + expires.Format("on 2 January 2006 at 15:04 MST") + " and works once.\n" +
+		"If this was not you, ignore this message -- your password has not changed.\n"
+	if err := s.mailer.Send(ctx, to, subject, body); err != nil {
+		return fmt.Errorf("send password reset email: %w", err)
+	}
+	return nil
+}

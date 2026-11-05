@@ -131,6 +131,8 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /api/auth/login", s.handleLogin)
 	mux.HandleFunc("POST /api/auth/login/2fa", s.handleLoginTwoFactor)
 	mux.HandleFunc("POST /api/auth/logout", s.handleLogout)
+	mux.HandleFunc("POST /api/auth/forgot-password", s.handleForgotPassword)
+	mux.HandleFunc("POST /api/auth/reset/{token}", s.handleResetPassword)
 	mux.HandleFunc("GET /api/auth/oidc/start", s.handleOIDCStart)
 	mux.HandleFunc("GET /api/auth/oidc/callback", s.handleOIDCCallback)
 	mux.HandleFunc("GET /api/auth/invite/{token}", s.handleLookupInvite)
@@ -289,6 +291,7 @@ func (s *Server) Handler() http.Handler {
 	authed.HandleFunc("GET /api/admin/audit/archives", s.requireAdmin(s.handleAdminAuditArchives))
 	authed.HandleFunc("GET /api/admin/audit/archives/{name}", s.requireAdmin(s.handleAdminAuditArchiveDownload))
 	authed.HandleFunc("POST /api/admin/users", s.requireAdmin(s.handleAdminCreateUser))
+	authed.HandleFunc("POST /api/admin/users/{userId}/password", s.requireAdmin(s.handleAdminSetPassword))
 
 	mux.Handle("/api/", s.requireSession(authed))
 
@@ -346,6 +349,10 @@ func (s *Server) requireSession(next http.Handler) http.Handler {
 			// never attached automatically, so a hostile page cannot forge one.
 			// The exemption is tied to the header, not to the user -- a request
 			// bearing only a cookie still takes the branch below.
+			if user.MustChangePassword && !mustChangePasswordAllowed(r) {
+				writeErr(w, http.StatusForbidden, "password change required")
+				return
+			}
 			ctx := context.WithValue(r.Context(), ctxUser, user)
 			required, ok := tokenScopeFor(r)
 			// A pre-scope token keeps broad file/share access, but it must still
@@ -373,6 +380,11 @@ func (s *Server) requireSession(next http.Handler) http.Handler {
 			// Clear the cookie so the browser stops sending a dead session.
 			s.clearSessionCookie(w, r)
 			writeErr(w, http.StatusUnauthorized, "session expired")
+			return
+		}
+
+		if user.MustChangePassword && !mustChangePasswordAllowed(r) {
+			writeErr(w, http.StatusForbidden, "password change required")
 			return
 		}
 

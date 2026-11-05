@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from "react";
-import { api, type Member, type Role, type Space } from "../api";
+import { api, isShareInvite, type Member, type Role, type Space } from "../api";
 
 // Everything about a space that is not its files: who is in it, what it is
 // called, and removing it.
@@ -49,9 +49,11 @@ export function SpaceSettings({
     const addr = email.trim();
     if (!addr) return;
     try {
-      await api.addMember(space.id, addr, role);
+      const res = await api.addMember(space.id, addr, role);
       setEmail("");
-      setNotice(`${addr} now has access to this space.`);
+      setNotice(isShareInvite(res)
+        ? `${res.note}${res.emailed ? "" : " " + res.url}`
+        : `${addr} now has access to this space.`);
       setError("");
       await load();
       onChanged();
@@ -106,7 +108,7 @@ export function SpaceSettings({
         </p>
 
         {error && <div className="banner error" style={{ margin: "0 0 14px" }}>{error}</div>}
-        {notice && <div className="banner info" style={{ margin: "0 0 14px" }}>{notice}</div>}
+        {notice && <div className="banner info" style={{ margin: "0 0 14px", wordBreak: "break-all" }}>{notice}</div>}
 
         {canManage && <VersioningToggle spaceId={space.id} />}
 

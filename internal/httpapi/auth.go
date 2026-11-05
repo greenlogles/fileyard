@@ -25,12 +25,16 @@ type userDTO struct {
 	DisplayName string `json:"displayName"`
 	IsAdmin     bool   `json:"isAdmin"`
 	Disabled    bool   `json:"disabled,omitempty"`
+	// MustChangePassword tells the UI to show the replace-your-password screen;
+	// requireSession enforces it regardless of what the UI does.
+	MustChangePassword bool `json:"mustChangePassword,omitempty"`
 }
 
 func toUserDTO(u *auth.User) userDTO {
 	return userDTO{
 		ID: u.ID, Email: u.Email, DisplayName: u.DisplayName,
 		IsAdmin: u.IsAdmin, Disabled: u.Disabled,
+		MustChangePassword: u.MustChangePassword,
 	}
 }
 
@@ -225,6 +229,7 @@ func (s *Server) handleSetupStatus(w http.ResponseWriter, r *http.Request) {
 		"originHint":       s.originHint(r),
 		"configuredOrigin": s.cfg.BaseURL,
 		"sso":              sso,
+		"mailEnabled":      s.notify.MailEnabled(),
 	})
 }
 
@@ -333,6 +338,7 @@ func (s *Server) handleAcceptInvite(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if invErr == nil {
+		s.applyPendingShares(r.Context(), inv.ID, user)
 		if sender, err := s.auth.GetUser(r.Context(), inv.CreatedBy); err == nil {
 			s.notify.Notify(r.Context(), notify.Event{
 				UserID: sender.ID, Kind: notify.KindInviteAccepted,

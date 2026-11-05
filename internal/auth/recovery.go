@@ -1,0 +1,248 @@
+package auth
+
+import (
+	"context"
+	"crypto/rand"
+	"database/sql"
+	"errors"
+	"fmt"
+	"math/big"
+	"strings"
+	"time"
+
+	"github.com/greenlogles/fileyard/internal/db"
+)
+
+const (
+	// ResetTTL bounds how long an emailed reset link works. Short, because the
+	// link is a password in all but name.
+	ResetTTL = time.Hour
+	// resetCooldown stops one address being used to flood a mailbox.
+	resetCooldown = time.Minute
+)
+
+// ErrResetThrottled is returned when a reset was requested for the account
+// moments ago. Callers answer it exactly like an unknown address.
+var ErrResetThrottled = errors.New("a reset was requested recently")
+
+// tempAlphabet leaves out look-alikes (0/O, 1/l/I) because an admin reads this
+// aloud or types it into a chat.
+const tempAlphabet = "abcdefghijkmnpqrstuvwxyzABCDEFGHJKLMNPQRSTUVWXYZ23456789"
+
+// GenerateTemporaryPassword returns a random password for an admin to hand over.
+func GenerateTemporaryPassword() (string, error) {
+	const n = 14
+	out := make([]byte, n)
+	max := big.NewInt(int64(len(tempAlphabet)))
+	for i := range out {
+		v, err := rand.Int(rand.Reader, max)
+		if err != nil {
+			return "", fmt.Errorf("generate password: %w", err)
+		}
+		out[i] = tempAlphabet[v.Int64()]
+	}
+	return string(out), nil
+}
+
+// SetTemporaryPassword replaces a user's password with one chosen by an admin
+// and forces them to pick their own at the next sign-in. Existing sessions and
+// device tokens are dropped: whoever held them was authenticated by the old
+// password, which the admin is replacing precisely because it is not trusted.
+func (s *Service) SetTemporaryPassword(ctx context.Context, userID, password string) error {
+	if len([]rune(password)) < 8 {
+		return ErrWeakPassword
+	}
+	hash, err := HashPasswordContext(ctx, password, s.params)
+	if err != nil {
+		return err
+	}
+	res, err := s.db.ExecContext(ctx,
+		`UPDATE users SET password_hash = ?, must_change_password = 1, updated_at = ? WHERE id = ?`,
+		hash, db.Now(), userID)
+	if err != nil {
+		return fmt.Errorf("set temporary password: %w", err)
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return ErrNotFound
+	}
+	if err := s.DeleteUserSessions(ctx, userID); err != nil {
+		return fmt.Errorf("revoke sessions: %w", err)
+	}
+	return s.RevokeAllAppTokens(ctx, userID)
+}
+
+// MarkMustChangePassword flags an account whose password someone else chose.
+func (s *Service) MarkMustChangePassword(ctx context.Context, userID string) error {
+	_, err := s.db.ExecContext(ctx,
+		`UPDATE users SET must_change_password = 1 WHERE id = ?`, userID)
+	return err
+}
+
+// RequestPasswordReset issues a single-use reset token for the account with
+// this address. ErrNotFound (no such account, or disabled) and
+// ErrResetThrottled must be indistinguishable to the caller's client, or the
+// form becomes a way to list who has an account here.
+func (s *Service) RequestPasswordReset(ctx context.Context, email string) (*User, string, error) {
+	u, err := s.GetUserByEmail(ctx, email)
+	if err != nil {
+		return nil, "", err
+	}
+	if u.Disabled {
+		return nil, "", ErrNotFound
+	}
+
+	now := db.Now()
+	var latest sql.NullInt64
+	if err := s.db.QueryRowContext(ctx,
+		`SELECT max(created_at) FROM password_resets WHERE user_id = ?`, u.ID).Scan(&latest); err != nil {
+		return nil, "", fmt.Errorf("check reset cooldown: %w", err)
+	}
+	if latest.Valid && now-latest.Int64 < resetCooldown.Milliseconds() {
+		return nil, "", ErrResetThrottled
+	}
+
+	token, err := NewToken()
+	if err != nil {
+		return nil, "", err
+	}
+	err = s.db.Tx(ctx, func(tx *db.Tx) error {
+		// Only the newest link works, so an old email in a mailbox is inert.
+		if _, err := tx.ExecContext(ctx,
+			`DELETE FROM password_resets WHERE user_id = ?`, u.ID); err != nil {
+			return err
+		}
+		_, err := tx.ExecContext(ctx, `
+			INSERT INTO password_resets (id, user_id, token_hash, created_at, expires_at)
+			VALUES (?, ?, ?, ?, ?)`,
+			NewID(), u.ID, HashToken(token), now, now+ResetTTL.Milliseconds())
+		return err
+	})
+	if err != nil {
+		return nil, "", fmt.Errorf("create password reset: %w", err)
+	}
+	return u, token, nil
+}
+
+// ResetPassword consumes a reset token and sets the new password. Sessions and
+// device tokens are revoked for the same reason a password change revokes them.
+func (s *Service) ResetPassword(ctx context.Context, token, newPassword string) (*User, error) {
+	if len([]rune(newPassword)) < 8 {
+		return nil, ErrWeakPassword
+	}
+	var (
+		id, userID string
+		expiresAt  int64
+		usedAt     sql.NullInt64
+	)
+	err := s.db.QueryRowContext(ctx,
+		`SELECT id, user_id, expires_at, used_at FROM password_resets WHERE token_hash = ?`,
+		HashToken(token)).Scan(&id, &userID, &expiresAt, &usedAt)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, ErrResetInvalid
+	}
+	if err != nil {
+		return nil, fmt.Errorf("look up password reset: %w", err)
+	}
+	if usedAt.Valid || expiresAt < db.Now() {
+		return nil, ErrResetInvalid
+	}
+	u, err := s.GetUser(ctx, userID)
+	if err != nil {
+		return nil, err
+	}
+	if u.Disabled {
+		return nil, ErrResetInvalid
+	}
+
+	hash, err := HashPasswordContext(ctx, newPassword, s.params)
+	if err != nil {
+		return nil, err
+	}
+	now := db.Now()
+	err = s.db.Tx(ctx, func(tx *db.Tx) error {
+		// Guarded by used_at IS NULL: two submissions of one link cannot both win.
+		res, err := tx.ExecContext(ctx,
+			`UPDATE password_resets SET used_at = ? WHERE id = ? AND used_at IS NULL`, now, id)
+		if err != nil {
+			return err
+		}
+		if n, _ := res.RowsAffected(); n == 0 {
+			return ErrResetInvalid
+		}
+		if _, err := tx.ExecContext(ctx, `
+			UPDATE users SET password_hash = ?, must_change_password = 0, updated_at = ? WHERE id = ?`,
+			hash, now, userID); err != nil {
+			return err
+		}
+		_, err = tx.ExecContext(ctx, `DELETE FROM sessions WHERE user_id = ?`, userID)
+		return err
+	})
+	if err != nil {
+		if errors.Is(err, ErrResetInvalid) {
+			return nil, err
+		}
+		return nil, fmt.Errorf("reset password: %w", err)
+	}
+	if err := s.RevokeAllAppTokens(ctx, userID); err != nil {
+		return u, fmt.Errorf("revoke app tokens: %w", err)
+	}
+	return u, nil
+}
+
+// PendingShare is access promised to an address that had no account yet.
+type PendingShare struct {
+	SpaceID   string
+	Path      string // empty means membership of the whole space
+	Role      string
+	CreatedBy string
+}
+
+// AddInviteShare attaches a space membership or folder grant to an invite.
+func (s *Service) AddInviteShare(ctx context.Context, inviteID, spaceID, path, role, createdBy string) error {
+	_, err := s.db.ExecContext(ctx, `
+		INSERT INTO invite_shares (id, invite_id, space_id, path, role, created_by)
+		VALUES (?, ?, ?, ?, ?, ?)`, NewID(), inviteID, spaceID, path, role, createdBy)
+	if err != nil {
+		return fmt.Errorf("add invite share: %w", err)
+	}
+	return nil
+}
+
+// TakePendingShares returns and removes everything waiting for this address:
+// the shares on the invite just accepted, plus those on any other unused invite
+// to the same address, so a second share sent before signup is not lost.
+func (s *Service) TakePendingShares(ctx context.Context, inviteID, email string) ([]PendingShare, error) {
+	rows, err := s.db.QueryContext(ctx, `
+		SELECT sh.id, sh.space_id, sh.path, sh.role, sh.created_by
+		FROM invite_shares sh JOIN invites i ON i.id = sh.invite_id
+		WHERE sh.invite_id = ?
+		   OR (lower(i.email) = ? AND i.accepted_at IS NULL AND i.expires_at > ?)`,
+		inviteID, strings.ToLower(strings.TrimSpace(email)), db.Now())
+	if err != nil {
+		return nil, fmt.Errorf("list pending shares: %w", err)
+	}
+	var (
+		out []PendingShare
+		ids []string
+	)
+	for rows.Next() {
+		var id string
+		var p PendingShare
+		if err := rows.Scan(&id, &p.SpaceID, &p.Path, &p.Role, &p.CreatedBy); err != nil {
+			rows.Close()
+			return nil, fmt.Errorf("scan pending share: %w", err)
+		}
+		ids = append(ids, id)
+		out = append(out, p)
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	for _, id := range ids {
+		if _, err := s.db.ExecContext(ctx, `DELETE FROM invite_shares WHERE id = ?`, id); err != nil {
+			return out, fmt.Errorf("clear pending share: %w", err)
+		}
+	}
+	return out, nil
+}

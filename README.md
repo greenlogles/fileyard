@@ -84,6 +84,18 @@ is enabled until you prove a code works, so a mistyped secret cannot lock you
 out. Lost the phone and the codes? An admin can reset it, which is written to
 the audit log against both accounts.
 
+**Forgotten passwords** — with SMTP configured, "Forgot password?" on the sign-in
+page emails a single-use link that expires in an hour; using it signs the account
+out everywhere. Without SMTP the page says so and points at an administrator, who
+can set a temporary password from the admin panel (typed, or generated and shown
+once). The person must replace it at their next sign-in, and until they do the
+session can do nothing else. Two-factor still applies after a reset.
+
+**Sharing with someone who has no account** — adding a space member or sharing a
+folder to an address that is not registered creates an invitation carrying that
+access, emailed when SMTP is set (otherwise the link is shown to you to send).
+The access is granted when they sign up.
+
 **Audit log** — sign-ins, shares, and admin actions, filterable in the admin
 panel, kept queryable for a configurable window and then rotated to monthly JSONL
 files you can grep or ship elsewhere.
@@ -181,7 +193,7 @@ Every flag has a `FILEYARD_`-prefixed environment variable.
 | `--login-allow-private` | `FILEYARD_LOGIN_ALLOW_PRIVATE` | `true` | Keep the built-in private and loopback ranges on that list. Set `false` behind a proxy that does not pass the client address |
 | — | `FILEYARD_ADMIN_EMAIL` / `_PASSWORD` | — | Creates the first admin, applied only while no users exist |
 | — | `FILEYARD_SETUP_TOKEN` | — | Enables browser first-run setup and protects it with this one-time token (16+ characters) |
-| — | `FILEYARD_SMTP_HOST` / `_PORT` / `_USER` / `_PASS` / `_FROM` | — | Optional. Sends notification and invite emails. Nothing breaks when unset — invites fall back to a link you copy yourself |
+| — | `FILEYARD_SMTP_HOST` / `_PORT` / `_USER` / `_PASS` / `_FROM` | — | Optional. Sends notification, invite, password-reset and two-factor emails. Nothing breaks when unset — invites fall back to a link you copy yourself, and password reset is replaced by an admin-set temporary password |
 
 Behind a reverse proxy, set `--base-url` so share links are correct, and do not
 buffer or impose a request timeout on `/mcp`, `/api/spaces/*/zip`, or file

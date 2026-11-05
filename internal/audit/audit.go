@@ -35,6 +35,8 @@ const (
 	ActionTwoFactorOn    Action = "2fa.enabled"
 	ActionTwoFactorOff   Action = "2fa.disabled"
 	ActionPasswordChange Action = "password.changed"
+	ActionPasswordReset  Action = "password.reset"
+	ActionPasswordSetBy  Action = "password.set_by_admin"
 	ActionTokenCreated   Action = "apptoken.created"
 	ActionTokenRevoked   Action = "apptoken.revoked"
 	ActionInviteCreated  Action = "invite.created"

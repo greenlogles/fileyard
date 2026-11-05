@@ -25,6 +25,7 @@ var (
 	ErrWeakPassword    = errors.New("password must be at least 8 characters")
 	ErrLastAdmin       = errors.New("cannot remove the last admin")
 	ErrInvalidEmail    = errors.New("email address is not valid")
+	ErrResetInvalid    = errors.New("this reset link is invalid, expired, or already used")
 )
 
 const (
@@ -60,6 +61,9 @@ type User struct {
 	// QuotaBytes caps how much this user's spaces may store; 0 is unlimited,
 	// matching the convention --max-upload-bytes already uses.
 	QuotaBytes int64
+	// MustChangePassword is set when someone else chose the password. The
+	// session works only for replacing it until it is cleared.
+	MustChangePassword bool
 }
 
 type Session struct {
@@ -270,7 +274,8 @@ func (s *Service) ChangePassword(ctx context.Context, userID, newPassword string
 		return err
 	}
 	res, err := s.db.ExecContext(ctx,
-		`UPDATE users SET password_hash = ?, updated_at = ? WHERE id = ?`, hash, db.Now(), userID)
+		`UPDATE users SET password_hash = ?, must_change_password = 0, updated_at = ? WHERE id = ?`,
+		hash, db.Now(), userID)
 	if err != nil {
 		return fmt.Errorf("update password: %w", err)
 	}
@@ -318,11 +323,12 @@ func (s *Service) Authenticate(ctx context.Context, email, password, rateKey str
 		emailStored string
 		createdAt   int64
 		quotaBytes  int64
+		mustChange  int
 	)
 	err := s.db.QueryRowContext(ctx, `
-		SELECT id, email, display_name, password_hash, is_admin, disabled, created_at, quota_bytes
+		SELECT id, email, display_name, password_hash, is_admin, disabled, created_at, quota_bytes, must_change_password
 		FROM users WHERE email_lower = ?`, emailLower).
-		Scan(&id, &emailStored, &displayName, &hash, &isAdmin, &disabled, &createdAt, &quotaBytes)
+		Scan(&id, &emailStored, &displayName, &hash, &isAdmin, &disabled, &createdAt, &quotaBytes, &mustChange)
 
 	if errors.Is(err, sql.ErrNoRows) {
 		// Hash a dummy password anyway. Returning immediately makes an unknown
@@ -366,6 +372,8 @@ func (s *Service) Authenticate(ctx context.Context, email, password, rateKey str
 		IsAdmin:     isAdmin == 1,
 		CreatedAt:   db.ToTime(createdAt),
 		QuotaBytes:  quotaBytes,
+
+		MustChangePassword: mustChange == 1,
 	}, nil
 }
 
@@ -534,13 +542,14 @@ func (s *Service) ValidateSessionFrom(ctx context.Context, token, ip string) (*U
 		createdAt    int64
 		quotaBytes   int64
 		lastIP       string
+		mustChange   int
 	)
 	err := s.db.QueryRowContext(ctx, `
 		SELECT s.user_id, s.csrf_token, s.expires_at, s.last_seen_at, s.last_ip,
-		       u.email, u.display_name, u.is_admin, u.disabled, u.created_at, u.quota_bytes
+		       u.email, u.display_name, u.is_admin, u.disabled, u.created_at, u.quota_bytes, u.must_change_password
 		FROM sessions s JOIN users u ON u.id = s.user_id
 		WHERE s.id = ?`, id).
-		Scan(&userID, &csrf, &expiresAt, &lastSeenAt, &lastIP, &email, &name, &isAdmin, &disabled, &createdAt, &quotaBytes)
+		Scan(&userID, &csrf, &expiresAt, &lastSeenAt, &lastIP, &email, &name, &isAdmin, &disabled, &createdAt, &quotaBytes, &mustChange)
 
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil, ErrSessionInvalid
@@ -576,6 +585,8 @@ func (s *Service) ValidateSessionFrom(ctx context.Context, token, ip string) (*U
 			IsAdmin:     isAdmin == 1,
 			CreatedAt:   db.ToTime(createdAt),
 			QuotaBytes:  quotaBytes,
+
+			MustChangePassword: mustChange == 1,
 		}, &Session{
 			ID:        id,
 			UserID:    userID,
@@ -623,7 +634,7 @@ func (s *Service) PurgeExpired(ctx context.Context) error {
 
 // ---------------------------------------------------------------- helpers
 
-const selectUser = `SELECT id, email, display_name, is_admin, disabled, created_at, quota_bytes FROM users`
+const selectUser = `SELECT id, email, display_name, is_admin, disabled, created_at, quota_bytes, must_change_password FROM users`
 
 type rowScanner interface{ Scan(dest ...any) error }
 
@@ -633,11 +644,11 @@ func (s *Service) scanUser(row rowScanner) (*User, error) {
 
 func scanUserRow(row rowScanner) (*User, error) {
 	var (
-		u                 User
-		isAdmin, disabled int
-		createdAt         int64
+		u                          User
+		isAdmin, disabled, mustChg int
+		createdAt                  int64
 	)
-	err := row.Scan(&u.ID, &u.Email, &u.DisplayName, &isAdmin, &disabled, &createdAt, &u.QuotaBytes)
+	err := row.Scan(&u.ID, &u.Email, &u.DisplayName, &isAdmin, &disabled, &createdAt, &u.QuotaBytes, &mustChg)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, ErrNotFound
 	}
@@ -646,6 +657,7 @@ func scanUserRow(row rowScanner) (*User, error) {
 	}
 	u.IsAdmin = isAdmin == 1
 	u.Disabled = disabled == 1
+	u.MustChangePassword = mustChg == 1
 	u.CreatedAt = db.ToTime(createdAt)
 	return &u, nil
 }

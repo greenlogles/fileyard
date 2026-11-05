@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from "react";
-import { api, formatDate, type Entry, type Grant, type Role, type ShareLink } from "../api";
+import { api, isShareInvite, formatDate, type Entry, type Grant, type Role, type ShareLink } from "../api";
 
 // Sharing has two independent halves: named users (a grant) and an unlisted
 // public URL (a link). They are shown together because "share this folder" is
@@ -14,6 +14,7 @@ export function ShareDialog({
   const [grants, setGrants] = useState<Grant[]>([]);
   const [links, setLinks] = useState<ShareLink[]>([]);
   const [error, setError] = useState("");
+  const [inviteNote, setInviteNote] = useState("");
 
   const [email, setEmail] = useState("");
   const [role, setRole] = useState<Role>("viewer");
@@ -39,9 +40,10 @@ export function ShareDialog({
   async function addPerson() {
     if (!email.trim()) return;
     try {
-      await api.addGrant(spaceId, entry.path, email.trim(), role);
+      const res = await api.addGrant(spaceId, entry.path, email.trim(), role);
       setEmail("");
       setError("");
+      setInviteNote(isShareInvite(res) ? `${res.note}${res.emailed ? "" : " " + res.url}` : "");
       await load();
     } catch (err: any) {
       setError(err.message || "Could not share with that person");
@@ -77,6 +79,7 @@ export function ShareDialog({
         <p className="sub">{entry.isDir ? "Folder" : "File"} &middot; {entry.path || "space root"}</p>
 
         {error && <div className="banner error" style={{ margin: "0 0 14px" }}>{error}</div>}
+        {inviteNote && <div className="banner info" style={{ margin: "0 0 14px", wordBreak: "break-all" }}>{inviteNote}</div>}
 
         <h3 style={{ fontSize: 13.5, margin: "0 0 8px" }}>People</h3>
         <div style={{ display: "flex", gap: 6, marginBottom: 10 }}>

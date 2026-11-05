@@ -12,6 +12,7 @@ export interface User {
   displayName: string;
   isAdmin: boolean;
   disabled?: boolean;
+  mustChangePassword?: boolean;
 }
 
 export interface AdminUser extends User {
@@ -253,6 +254,13 @@ export type S3Settings = {
 
 export type StorageConfig = { kind: "local" | "s3"; s3: S3Settings };
 
+// What the server answers when a share names an address with no account: an
+// invitation was created instead, and the link is returned for the sharer to
+// pass on when email could not deliver it.
+export type ShareInvite = { invited: true; emailed: boolean; url: string; note: string };
+export const isShareInvite = (x: unknown): x is ShareInvite =>
+  !!x && typeof x === "object" && (x as ShareInvite).invited === true;
+
 export const api = {
   // --- auth
   setupStatus: () =>
@@ -260,6 +268,7 @@ export const api = {
       needsSetup: boolean; setupEnabled: boolean; appName: string;
       originHint?: string; configuredOrigin?: string;
       sso?: { enabled: boolean; name?: string };
+      mailEnabled?: boolean;
     }>("GET", "/api/auth/setup"),
   setup: (email: string, password: string, displayName: string, setupToken: string) =>
     request<{ user: User; csrfToken: string }>("POST", "/api/auth/setup", { email, password, displayName, setupToken }),
@@ -299,6 +308,12 @@ export const api = {
   }>("GET", "/api/me/quota"),
   changePassword: (current: string, next: string) =>
     request<void>("POST", "/api/me/password", { current, new: next }),
+  forgotPassword: (email: string) =>
+    request<{ ok: boolean }>("POST", "/api/auth/forgot-password", { email }),
+  resetPassword: (token: string, password: string) =>
+    request<{ ok: boolean }>("POST", `/api/auth/reset/${token}`, { password }),
+  adminSetPassword: (userId: string, password?: string) =>
+    request<{ ok: boolean; password?: string }>("POST", `/api/admin/users/${userId}/password`, { password: password ?? "" }),
 
   // --- app tokens for WebDAV and other non-browser clients
   listSessions: () =>
@@ -335,7 +350,7 @@ export const api = {
     request<{ added: number; updated: number; removed: number }>("POST", `/api/spaces/${id}/scan`),
   listMembers: (id: string) => request<{ members: Member[] }>("GET", `/api/spaces/${id}/members`),
   addMember: (id: string, email: string, role: Role) =>
-    request<void>("POST", `/api/spaces/${id}/members`, { email, role }),
+    request<ShareInvite | undefined>("POST", `/api/spaces/${id}/members`, { email, role }),
   removeMember: (id: string, userId: string) =>
     request<void>("DELETE", `/api/spaces/${id}/members/${userId}`),
 
@@ -374,7 +389,7 @@ export const api = {
   sharedWithMe: () => request<{ grants: Grant[] | null }>("GET", "/api/shared"),
   listGrants: (spaceId: string) => request<{ grants: Grant[] | null }>("GET", `/api/spaces/${spaceId}/grants`),
   addGrant: (spaceId: string, path: string, email: string, role: Role) =>
-    request<Grant>("POST", `/api/spaces/${spaceId}/grants`, { path, email, role }),
+    request<Grant | ShareInvite>("POST", `/api/spaces/${spaceId}/grants`, { path, email, role }),
   removeGrant: (grantId: string) => request<void>("DELETE", `/api/grants/${grantId}`),
 
   listLinks: (spaceId: string) => request<{ links: ShareLink[] | null }>("GET", `/api/spaces/${spaceId}/links`),
