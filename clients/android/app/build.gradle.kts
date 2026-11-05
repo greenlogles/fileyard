@@ -6,15 +6,15 @@ plugins {
 
 android {
     namespace = "app.fileyard"
-    compileSdk = 35
+    compileSdk = 36
 
     defaultConfig {
         applicationId = "app.fileyard"
         // Scoped storage is mandatory from 29, so there is one storage model to
         // write against instead of two. Older devices lose the app, not data.
         minSdk = 29
-        targetSdk = 35
-        versionCode = 2
+        targetSdk = 36
+        versionCode = 3
         // Overridden by CI with -PversionName=<derived version>, so a build on
         // a device can be identified. Without it every APK reports the same
         // string and there is no way to tell which one is installed.
