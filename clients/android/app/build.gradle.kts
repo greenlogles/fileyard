@@ -14,7 +14,7 @@ android {
         // write against instead of two. Older devices lose the app, not data.
         minSdk = 29
         targetSdk = 35
-        versionCode = 1
+        versionCode = 2
         // Overridden by CI with -PversionName=<derived version>, so a build on
         // a device can be identified. Without it every APK reports the same
         // string and there is no way to tell which one is installed.
@@ -22,8 +22,22 @@ android {
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
 
+    // Upload key for Play. Read from ~/.gradle/gradle.properties or -P flags, so
+    // neither the keystore nor its passwords are in the repository. Absent, the
+    // release build is simply unsigned.
+    val uploadStore = project.findProperty("fileyardUploadStore") as String?
+    if (uploadStore != null) {
+        signingConfigs.create("upload") {
+            storeFile = file(uploadStore)
+            storePassword = project.findProperty("fileyardUploadStorePassword") as String?
+            keyAlias = "upload"
+            keyPassword = project.findProperty("fileyardUploadStorePassword") as String?
+        }
+    }
+
     buildTypes {
         release {
+            signingConfigs.findByName("upload")?.let { signingConfig = it }
             isMinifyEnabled = false
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
         }
