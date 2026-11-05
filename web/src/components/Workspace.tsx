@@ -1,3 +1,4 @@
+import { Mark } from "./Mark";
 import { useCallback, useEffect, useState } from "react";
 import { api, formatBytes, type Grant, type Space, type StorageConfig, type User } from "../api";
 import { Browser } from "./Browser";
@@ -146,7 +147,7 @@ export function Workspace({ user, onSignOut }: { user: User; onSignOut: () => vo
     <div className="app">
       <aside id="primary-navigation" className={`sidebar${sidebarOpen ? " open" : ""}`}>
         <div className="sidebar-header">
-          <span className="brand-mark"><Icon name="home" size={18} /></span>
+          <span className="brand-mark"><Mark size={26} /></span>
           <span className="grow">FileYard</span>
         </div>
 

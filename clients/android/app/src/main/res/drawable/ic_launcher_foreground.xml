@@ -2,13 +2,18 @@
 <vector xmlns:android="http://schemas.android.com/apk/res/android"
     android:width="108dp"
     android:height="108dp"
-    android:viewportWidth="108"
-    android:viewportHeight="108">
-    <!-- A fileyard: the roof of a house with a window set into it. -->
-    <path
-        android:fillColor="#F0F4F8"
-        android:pathData="M54,30 L82,54 L74,54 L74,76 L34,76 L34,54 L26,54 Z" />
-    <path
-        android:fillColor="#1F2933"
-        android:pathData="M48,58 L60,58 L60,76 L48,76 Z" />
+    android:viewportWidth="432"
+    android:viewportHeight="432">
+    <group
+        android:translateX="49.3594"
+        android:translateY="62.0156"
+        android:scaleX="1.0546875"
+        android:scaleY="1.0546875">
+        <path
+            android:fillColor="#FFFFFFFF"
+            android:pathData="M41,97 L101,36 L148,82 L135,93 L101,60 L66,97 L131,161 L131,239 L185,239 L185,161 L251,95 L214,60 L133,138 L91,94 L103,84 L136,114 L213,36 L275,97 L203,168 L203,257 L113,257 L113,168 Z" />
+        <path
+            android:fillColor="#FFFFFFFF"
+            android:pathData="M149,222 L148,150 L216,84 L227,97 L167,155 L167,222 Z" />
+    </group>
 </vector>

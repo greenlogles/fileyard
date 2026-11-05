@@ -6,15 +6,15 @@
 <title>FileYard Sync</title>
 <style>
   :root {
-    --bg: #ffffff; --fg: #1a1a1a; --muted: #6b7280; --line: #e5e7eb;
-    --accent: #2563eb; --ok: #059669; --warn: #b45309; --err: #dc2626;
-    --panel: #f9fafb;
+    --bg: #ffffff; --fg: #182a2b; --muted: #6b7280; --line: #dde6e2;
+    --accent: #167d77; --accent-fg: #ffffff; --ok: #059669; --warn: #b45309; --err: #dc2626;
+    --panel: #f6f8f6;
   }
   @media (prefers-color-scheme: dark) {
     :root {
-      --bg: #16181d; --fg: #e8eaed; --muted: #9aa0a6; --line: #2c2f36;
-      --accent: #60a5fa; --ok: #34d399; --warn: #fbbf24; --err: #f87171;
-      --panel: #1c1f26;
+      --bg: #132122; --fg: #e8f0ed; --muted: #9aa0a6; --line: #2e4647;
+      --accent: #5ed0c0; --ok: #34d399; --warn: #fbbf24; --err: #f87171;
+      --panel: #1c3031; --accent-fg: #0f1c1d;
     }
   }
   * { box-sizing: border-box; }
@@ -38,7 +38,7 @@
     padding: 8px 14px; border-radius: 6px; border: 1px solid var(--line);
     background: var(--bg); color: var(--fg); font: inherit; cursor: pointer;
   }
-  button.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
+  button.primary { background: var(--accent); border-color: var(--accent); color: var(--accent-fg); }
   button.danger { color: var(--err); }
   button:disabled { opacity: .55; cursor: default; }
   .row { display: flex; gap: 8px; align-items: center; }
