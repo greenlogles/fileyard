@@ -390,12 +390,12 @@ jobs:
           "$sdkmanager" --sdk_root="$ANDROID_HOME" --licenses \
             </tmp/accept-licences >/dev/null
           "$sdkmanager" --sdk_root="$ANDROID_HOME" \
-            "platforms;android-35" "build-tools;35.0.0" \
+            "platforms;android-36" "build-tools;35.0.0" \
             </tmp/accept-licences >/dev/null
 
           # Fail here rather than as an obscure Gradle error three steps later.
-          test -d "$ANDROID_HOME/platforms/android-35" \
-            || { echo "platform android-35 was not installed" >&2; exit 1; }
+          test -d "$ANDROID_HOME/platforms/android-36" \
+            || { echo "platform android-36 was not installed" >&2; exit 1; }
           test -d "$ANDROID_HOME/build-tools/35.0.0" \
             || { echo "build-tools 35.0.0 was not installed" >&2; exit 1; }
 
@@ -430,6 +430,38 @@ jobs:
           name: fileyard-android-${{ steps.version.outputs.version }}
           path: apk/
           retention-days: 30
+
+      # Tags only, and to the internal track: promoting to production stays a
+      # deliberate click in the console, because a Play review rejection cannot
+      # be fixed from here. The versionCode is the commit count, which only
+      # ever grows on linear history and so satisfies Play's monotonic rule.
+      - name: Bundle for Play
+        if: github.event_name == 'push' && github.ref_type == 'tag'
+        working-directory: clients/android
+        env:
+          UPLOAD_KEYSTORE_B64: ${{ secrets.UPLOAD_KEYSTORE_B64 }}
+          UPLOAD_KEYSTORE_PASSWORD: ${{ secrets.UPLOAD_KEYSTORE_PASSWORD }}
+        run: |
+          set -eu
+          test -n "$UPLOAD_KEYSTORE_B64" || { echo "UPLOAD_KEYSTORE_B64 secret is not set" >&2; exit 1; }
+          echo "$UPLOAD_KEYSTORE_B64" | base64 -d > "$RUNNER_TEMP/upload.jks"
+          ./gradlew --no-daemon \
+            -PversionName=${{ steps.version.outputs.version }} \
+            -PversionCode="$(git rev-list --count HEAD)" \
+            -PfileyardUploadStore="$RUNNER_TEMP/upload.jks" \
+            -PfileyardUploadStorePassword="$UPLOAD_KEYSTORE_PASSWORD" \
+            bundleRelease
+          rm -f "$RUNNER_TEMP/upload.jks"
+
+      - name: Upload to Play (internal track)
+        if: github.event_name == 'push' && github.ref_type == 'tag'
+        uses: r0adkll/upload-google-play@v1
+        with:
+          serviceAccountJsonPlainText: ${{ secrets.PLAY_SERVICE_ACCOUNT_JSON }}
+          packageName: app.fileyard
+          releaseFiles: clients/android/app/build/outputs/bundle/release/app-release.aab
+          track: internal
+          status: completed
 
   # Attach the built binaries to a Gitea release. Tags only: a release per push
   # to main would bury the real ones.

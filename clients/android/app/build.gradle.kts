@@ -14,7 +14,8 @@ android {
         // write against instead of two. Older devices lose the app, not data.
         minSdk = 29
         targetSdk = 36
-        versionCode = 3
+        // CI passes the commit count; Play rejects a versionCode it has seen.
+        versionCode = (project.findProperty("versionCode") as String?)?.toInt() ?: 3
         // Overridden by CI with -PversionName=<derived version>, so a build on
         // a device can be identified. Without it every APK reports the same
         // string and there is no way to tell which one is installed.
