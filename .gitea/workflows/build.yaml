@@ -164,13 +164,19 @@ jobs:
           # Every test makes its own bucket, and SeaweedFS gives each bucket
           # its own volumes. The defaults preallocate against a 30 GB limit
           # and run out of slots after a handful of tests, which surfaces as
-          # InternalError on PUT -- hence the small limit and unbounded count.
+          # InternalError on PUT -- hence the small limit.
+          #
+          # The count is explicit because -volume.max=0 is not "unbounded": it
+          # derives the slot count from the free space on the host. At ~12 GB
+          # free that is ~180 volumes, which this suite exhausts, and the same
+          # test then fails on every run until the disk is cleaned. Volumes
+          # are sparse (322 of them took 4.5 MB), so a high cap costs nothing.
           # shellcheck disable=SC2086
           docker run -d --name fileyard-s3 $net_args \
             -e AWS_ACCESS_KEY_ID=fileyardtest \
             -e AWS_SECRET_ACCESS_KEY=fileyardtest123 \
             chrislusf/seaweedfs:latest server -s3 -dir=/data \
-            -volume.max=0 -master.volumeSizeLimitMB=64
+            -volume.max=1000 -master.volumeSizeLimitMB=64
 
           for i in $(seq 1 30); do
             if curl -s -o /dev/null http://127.0.0.1:8333/; then
