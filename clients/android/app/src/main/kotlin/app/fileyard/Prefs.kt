@@ -62,6 +62,18 @@ class Prefs(context: Context) {
         get() = sp.getBoolean(INCLUDE_VIDEO, true)
         set(v) = sp.edit().putBoolean(INCLUDE_VIDEO, v).apply()
 
+    /**
+     * MediaStore folder ids chosen for backup, or null when the user never
+     * chose, which means every folder. Folders that appear later (a new
+     * messaging app's cache) are not added: what goes to the server is opt-in
+     * once a choice exists.
+     */
+    var backupFolders: Set<String>?
+        get() = if (sp.contains(BACKUP_FOLDERS)) sp.getStringSet(BACKUP_FOLDERS, emptySet())!!.toSet() else null
+        set(v) = sp.edit().apply {
+            if (v == null) remove(BACKUP_FOLDERS) else putStringSet(BACKUP_FOLDERS, v.toSet())
+        }.apply()
+
     /** Human-readable outcome of the last backup run, for the home screen. */
     var lastRun: String
         get() = sp.getString(LAST_RUN, "").orEmpty()
@@ -89,5 +101,6 @@ class Prefs(context: Context) {
         const val WIFI_ONLY = "wifiOnly"
         const val INCLUDE_VIDEO = "includeVideo"
         const val LAST_RUN = "lastRun"
+        const val BACKUP_FOLDERS = "backupFolders"
     }
 }
