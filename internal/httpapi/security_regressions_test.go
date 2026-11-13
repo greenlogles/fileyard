@@ -10,11 +10,14 @@ import (
 	"testing"
 	"time"
 
+	"github.com/greenlogles/fileyard/internal/audit"
 	"github.com/greenlogles/fileyard/internal/auth"
 	"github.com/greenlogles/fileyard/internal/config"
 	"github.com/greenlogles/fileyard/internal/dbtest"
 	"github.com/greenlogles/fileyard/internal/notify"
+	"github.com/greenlogles/fileyard/internal/secret"
 	"github.com/greenlogles/fileyard/internal/space"
+	"github.com/greenlogles/fileyard/internal/twofa"
 )
 
 type bodyMailer struct{ ch chan string }
@@ -265,5 +268,86 @@ func TestOpenInviteRequiresEmailConfirmationWhenMailWorks(t *testing.T) {
 	}
 	if !personal {
 		t.Error("no personal space after confirmation")
+	}
+}
+
+func TestSignedInBrowserSurvivesAccountLock(t *testing.T) {
+	ctx := context.Background()
+	d := dbtest.Open(t)
+	log := slog.New(slog.NewTextHandler(io.Discard, nil))
+	as := auth.NewService(d)
+	if _, err := as.CreateUser(ctx, "alice@example.com", "password123", "Alice", false); err != nil {
+		t.Fatal(err)
+	}
+	m := &bodyMailer{ch: make(chan string, 4)}
+	box, err := secret.Load(t.TempDir(), "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv := New(Deps{Config: config.Config{BaseURL: "https://files.example.com"}, Log: log, Auth: as,
+		TwoFA: twofa.NewService(d, box, nil, "FileYard"), Audit: audit.New(d, log),
+		Notify: notify.NewService(d, m, "https://files.example.com", log), UI: http.NotFoundHandler()}).Handler()
+	login := func(password, ip string, device *http.Cookie) *httptest.ResponseRecorder {
+		r := httptest.NewRequest(http.MethodPost, "/api/auth/login",
+			strings.NewReader(`{"email":"alice@example.com","password":"`+password+`"}`))
+		r.RemoteAddr = ip + ":1234"
+		if device != nil {
+			r.AddCookie(device)
+		}
+		w := httptest.NewRecorder()
+		srv.ServeHTTP(w, r)
+		return w
+	}
+
+	w := login("password123", "203.0.113.1", nil)
+	var device *http.Cookie
+	for _, c := range w.Result().Cookies() {
+		if c.Name == deviceCookie {
+			device = c
+		}
+	}
+	if w.Code != http.StatusOK || device == nil {
+		t.Fatalf("first sign-in = %d, device cookie %v", w.Code, device)
+	}
+	if device.Path != "/api/auth/" || !device.HttpOnly || device.SameSite != http.SameSiteStrictMode {
+		t.Errorf("device cookie attributes: path %q httpOnly %v sameSite %v", device.Path, device.HttpOnly, device.SameSite)
+	}
+
+	for i := 0; i < 10; i++ {
+		login("wrong-password", "198.51.100."+string(rune('0'+i)), nil)
+	}
+	w = login("password123", "198.51.100.99", nil)
+	if w.Code != http.StatusTooManyRequests || !strings.Contains(w.Body.String(), `"accountLocked":true`) ||
+		!strings.Contains(w.Body.String(), "Resetting your password unlocks it") {
+		t.Fatalf("new browser during lock = %d %s", w.Code, w.Body.String())
+	}
+	if w = login("password123", "198.51.100.99", device); w.Code != http.StatusOK {
+		t.Fatalf("recognised browser during lock = %d %s", w.Code, w.Body.String())
+	}
+}
+
+func TestForgotPasswordIsCappedPerAddress(t *testing.T) {
+	ctx := context.Background()
+	d := dbtest.Open(t)
+	log := slog.New(slog.NewTextHandler(io.Discard, nil))
+	as := auth.NewService(d)
+	m := &bodyMailer{ch: make(chan string, 32)}
+	srv := New(Deps{Config: config.Config{BaseURL: "https://files.example.com"}, Log: log, Auth: as,
+		Notify: notify.NewService(d, m, "https://files.example.com", log), UI: http.NotFoundHandler()}).Handler()
+	_ = ctx
+	var last int
+	for i := 0; i <= auth.ResetIPHourlyLimit; i++ {
+		r := httptest.NewRequest(http.MethodPost, "/api/auth/forgot-password",
+			strings.NewReader(`{"email":"user`+string(rune('a'+i))+`@example.com"}`))
+		r.RemoteAddr = "203.0.113.7:1234"
+		w := httptest.NewRecorder()
+		srv.ServeHTTP(w, r)
+		last = w.Code
+		if i < auth.ResetIPHourlyLimit && w.Code != http.StatusOK {
+			t.Fatalf("request %d = %d", i, w.Code)
+		}
+	}
+	if last != http.StatusTooManyRequests {
+		t.Errorf("request past the hourly cap = %d, want 429", last)
 	}
 }

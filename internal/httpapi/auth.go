@@ -57,7 +57,7 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	user, err := s.auth.Authenticate(r.Context(), req.Email, req.Password, s.clientIP(r))
+	user, err := s.auth.AuthenticateFrom(r.Context(), req.Email, req.Password, s.clientIP(r), deviceToken(r))
 	if err != nil {
 		action := audit.ActionLoginFailed
 		if errors.Is(err, auth.ErrRateLimited) {
@@ -70,6 +70,15 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 		switch {
 		case errors.Is(err, auth.ErrEmailUnverified):
 			s.resendVerification(w, r, req.Email)
+		case errors.Is(err, auth.ErrAccountLocked):
+			// Point at the way out. A browser this account has signed in from
+			// before is not held by this lock, and a completed reset lifts it.
+			msg := "This account is temporarily locked after too many failed sign-ins. " +
+				"Try again later, or sign in from a device you have used before."
+			if s.mailLinksUsable() {
+				msg += " Resetting your password unlocks it now."
+			}
+			writeJSON(w, http.StatusTooManyRequests, map[string]any{"error": msg, "accountLocked": true})
 		case errors.Is(err, auth.ErrRateLimited):
 			writeErr(w, http.StatusTooManyRequests, err.Error())
 		case errors.Is(err, auth.ErrAccountDisabled):
@@ -117,10 +126,44 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.setSessionCookie(w, r, token, sess.ExpiresAt)
+	s.trustDevice(w, r, user.ID)
 	s.audit.Record(r.Context(), audit.Entry{
 		UserID: user.ID, Action: audit.ActionLoginSuccess, IP: s.clientIP(r),
 	})
 	writeJSON(w, http.StatusOK, sessionDTO{User: toUserDTO(user), CSRFToken: sess.CSRFToken})
+}
+
+// deviceCookie marks a browser that has completed a sign-in, giving it a
+// failed-password budget of its own (see auth.AuthenticateFrom). It is not a
+// credential: on its own it authenticates nothing.
+const deviceCookie = "fileyard_device"
+
+func deviceToken(r *http.Request) string {
+	if c, err := r.Cookie(deviceCookie); err == nil {
+		return c.Value
+	}
+	return ""
+}
+
+// trustDevice records this browser after a complete sign-in. Best effort: a
+// failure costs the person only the separate budget, never the sign-in.
+func (s *Server) trustDevice(w http.ResponseWriter, r *http.Request, userID string) {
+	token, expires, err := s.auth.TrustDevice(r.Context(), userID, deviceToken(r))
+	if err != nil {
+		s.log.Warn("could not record trusted device", "user", userID, "error", err)
+		return
+	}
+	http.SetCookie(w, &http.Cookie{
+		Name:  deviceCookie,
+		Value: token,
+		// Only the sign-in endpoints read it, so no other request carries it.
+		Path:     "/api/auth/",
+		Expires:  expires,
+		MaxAge:   int(time.Until(expires).Seconds()),
+		HttpOnly: true,
+		Secure:   s.secureCookie(r),
+		SameSite: http.SameSiteStrictMode,
+	})
 }
 
 func (s *Server) handleLogout(w http.ResponseWriter, r *http.Request) {

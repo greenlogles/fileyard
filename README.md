@@ -217,6 +217,18 @@ After 10 failed sign-ins an address is blocked for 15 minutes, then 30, 1 hour
 and so on up to 24 hours; it is forgotten after a day without attempts. Each
 account separately locks for a flat 15 minutes, so nobody can keep you out of your own
 account for longer by failing as you. People already signed in are not affected.
+
+That account lock does not apply to a browser you have signed in from before: it
+carries a cookie (`fileyard_device`, sent only to the sign-in endpoints, 180 days)
+that gives it a failed-password budget of its own. Someone who knows only your email
+can lock out new browsers, not yours. The cookie authenticates nothing by itself. On a
+new device, completing a password reset lifts the lock, and the sign-in page says so.
+
+Password-reset email is limited so the form cannot be used to flood or sabotage a
+mailbox: per account, 1, 5 and 15 minutes between emails and then hourly, at most 5
+a day; per address, 10 requests an hour across all accounts. Up to three reset
+links stay valid at once, so a request made by someone else does not void the one
+you are about to click, and using any of them voids the rest.
 **Administration** lists blocked addresses and can unblock them, and keeps a
 never-block list: the private ranges (`10.0.0.0/8`, `172.16.0.0/12`,
 `192.168.0.0/16`, `127.0.0.0/8`, `fc00::/7`) are on it from the start so a home

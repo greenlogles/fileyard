@@ -34,6 +34,17 @@ func (s *Server) handleForgotPassword(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// Per address, before the account is looked up, so it answers the same for
+	// every email and cannot be used to mail everyone on the server.
+	if err := s.auth.ReserveResetRequest(r.Context(), s.clientIP(r)); err != nil {
+		if errors.Is(err, auth.ErrResetIPThrottled) {
+			writeErr(w, http.StatusTooManyRequests, err.Error())
+			return
+		}
+		s.writeServiceErr(w, r, err)
+		return
+	}
+
 	u, token, err := s.auth.RequestPasswordReset(r.Context(), req.Email)
 	switch {
 	case err == nil:

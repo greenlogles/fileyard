@@ -26,6 +26,10 @@ var (
 	ErrLastAdmin       = errors.New("cannot remove the last admin")
 	ErrInvalidEmail    = errors.New("email address is not valid")
 	ErrResetInvalid    = errors.New("this reset link is invalid, expired, or already used")
+	// ErrAccountLocked is the account-wide lock, as opposed to the caller's
+	// address being throttled. It wraps ErrRateLimited so existing checks hold;
+	// the distinction lets the UI point at the way out (a password reset).
+	ErrAccountLocked = fmt.Errorf("this account is temporarily locked after too many failed sign-ins: %w", ErrRateLimited)
 )
 
 const (
@@ -310,6 +314,19 @@ func (s *Service) CountUsers(ctx context.Context) (int, error) {
 // caller (normally the client IP) so a password spray across many accounts is
 // throttled as well as a focused attack on one.
 func (s *Service) Authenticate(ctx context.Context, email, password, rateKey string) (*User, error) {
+	return s.AuthenticateFrom(ctx, email, password, rateKey, "")
+}
+
+// AuthenticateFrom is Authenticate for a sign-in that may come from a browser
+// already recognised for this account (deviceToken, from TrustDevice).
+//
+// A recognised device is throttled on its own budget instead of the account's
+// and the address's. That is the point of it: anyone who knows an email can
+// exhaust the account budget and lock it, and without this the owner would be
+// locked out with them. Guessing from a recognised device is still capped --
+// at that device's budget, and only for the account it was recognised for,
+// which someone obtains only by having signed in to that account before.
+func (s *Service) AuthenticateFrom(ctx context.Context, email, password, rateKey, deviceToken string) (*User, error) {
 	emailLower := strings.ToLower(strings.TrimSpace(email))
 
 	// Reserve attempts before spending Argon2 work. The conditional upsert is
@@ -319,11 +336,16 @@ func (s *Service) Authenticate(ctx context.Context, email, password, rateKey str
 	// still applies, so guessing one person's password from the LAN is as
 	// limited as from anywhere else.
 	keys := []string{"user:" + emailLower}
-	if !s.loginExempt(ctx, rateKey) {
+	if deviceKey, ok := s.deviceBudgetKey(ctx, deviceToken, emailLower); ok {
+		keys = []string{deviceKey}
+	} else if !s.loginExempt(ctx, rateKey) {
 		keys = []string{ipKeyPrefix + rateKey, "user:" + emailLower}
 	}
 	for _, key := range keys {
 		if err := s.reserveLoginAttempt(ctx, key); err != nil {
+			if errors.Is(err, ErrRateLimited) && isAccountKey(key) {
+				return nil, ErrAccountLocked
+			}
 			return nil, err
 		}
 	}
@@ -369,7 +391,15 @@ func (s *Service) Authenticate(ctx context.Context, email, password, rateKey str
 		return nil, ErrAccountDisabled
 	}
 
-	s.clearIPFailures(ctx, ipKeyPrefix+rateKey)
+	for _, key := range keys {
+		if strings.HasPrefix(key, ipKeyPrefix) {
+			s.clearIPFailures(ctx, key)
+		} else {
+			s.clearFailures(ctx, key)
+		}
+	}
+	// The right password lifts the account-wide lock however it arrived: the
+	// lock exists to stop guessing, and this was not a guess.
 	s.clearFailures(ctx, "user:"+emailLower)
 
 	// After the password, like disabled: only the holder of the password
@@ -650,6 +680,10 @@ func (s *Service) PurgeExpired(ctx context.Context) error {
 			AND NOT EXISTS (SELECT 1 FROM email_verifications v WHERE v.user_id = users.id AND v.expires_at >= ?)`,
 			[]any{now - VerifyTTL.Milliseconds(), now}},
 		{"email verifications", `DELETE FROM email_verifications WHERE expires_at < ?`, []any{now}},
+		{"trusted devices", `DELETE FROM trusted_devices WHERE expires_at < ?`, []any{now}},
+		// The longest budget window is a day; past that a row decides nothing.
+		{"request budgets", `DELETE FROM request_budgets WHERE window_start < ?`,
+			[]any{now - 24*time.Hour.Milliseconds()}},
 		{"login strikes", `DELETE FROM login_attempts WHERE last_failed < ? AND (locked_until IS NULL OR locked_until < ?)`,
 			[]any{now - strikeDecay.Milliseconds(), now - strikeDecay.Milliseconds()}},
 	}
