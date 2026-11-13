@@ -40,7 +40,7 @@ func TestPublicPasswordIsExchangedForCookieAndNeverReadFromQuery(t *testing.T) {
 	if _, err := fileService.Write(ctx, sp.ID, "secret.txt", strings.NewReader("private bytes"), ""); err != nil {
 		t.Fatal(err)
 	}
-	links := share.NewService(database)
+	links := share.NewService(database, spaces)
 	link, err := links.Create(ctx, sp.ID, "secret.txt", user.ID, share.Options{Password: "open sesame"})
 	if err != nil {
 		t.Fatal(err)
@@ -134,7 +134,7 @@ func newPublicDropFixture(t *testing.T, limit int64) *publicDropFixture {
 	if _, err := fileService.Mkdir(ctx, sp.ID, "Inbox"); err != nil {
 		t.Fatal(err)
 	}
-	links := share.NewService(database)
+	links := share.NewService(database, spaces)
 	link, err := links.Create(ctx, sp.ID, "Inbox", user.ID, share.Options{Mode: share.ModeDrop})
 	if err != nil {
 		t.Fatal(err)

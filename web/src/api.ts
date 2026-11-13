@@ -13,6 +13,7 @@ export interface User {
   isAdmin: boolean;
   disabled?: boolean;
   mustChangePassword?: boolean;
+  emailUnverified?: boolean;
 }
 
 export interface AdminUser extends User {
@@ -329,12 +330,21 @@ export const api = {
     request<void>("DELETE", `/api/me/mcp-connections/${id}`),
   lookupInvite: (token: string) =>
     request<{ email: string; isAdmin: boolean; expiresAt: string }>("GET", `/api/auth/invite/${token}`),
+  // An open invite on a server with email answers verificationRequired: the
+  // account waits for its confirmation link and no session is issued.
   acceptInvite: (token: string, email: string, password: string, displayName: string) =>
-    request<{ user: User; csrfToken: string }>("POST", `/api/auth/invite/${token}`, {
+    request<
+      | { user: User; csrfToken: string }
+      | { verificationRequired: true; email: string; emailed: boolean }
+    >("POST", `/api/auth/invite/${token}`, {
       email,
       password,
       displayName,
     }),
+  // Sent with a JSON body on purpose: the server refuses anything else, so a
+  // hostile page cannot sign a visitor into an attacker's account with it.
+  verifyEmail: (token: string) =>
+    request<{ user: User; csrfToken: string }>("POST", `/api/auth/verify-email/${token}`, {}),
 
   // --- spaces
   listSpaces: () => request<{ spaces: Space[] }>("GET", "/api/spaces"),

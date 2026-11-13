@@ -25,9 +25,23 @@ func (s *Server) handleForgotPassword(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, "invalid request body")
 		return
 	}
-	if !s.notify.MailEnabled() {
+	// No BaseURL means the link would be built from the request's Host header,
+	// which the anonymous caller controls. config.validate refuses that
+	// combination at startup; this keeps the handler safe on its own.
+	if !s.notify.MailEnabled() || s.cfg.BaseURL == "" {
 		writeErr(w, http.StatusConflict,
 			"Password reset by email is not available because this server has no email configured. Ask an administrator to set a temporary password for you.")
+		return
+	}
+
+	// Per address, before the account is looked up, so it answers the same for
+	// every email and cannot be used to mail everyone on the server.
+	if err := s.auth.ReserveResetRequest(r.Context(), s.clientIP(r)); err != nil {
+		if errors.Is(err, auth.ErrResetIPThrottled) {
+			writeErr(w, http.StatusTooManyRequests, err.Error())
+			return
+		}
+		s.writeServiceErr(w, r, err)
 		return
 	}
 
@@ -206,8 +220,8 @@ func (s *Server) inviteForShare(w http.ResponseWriter, r *http.Request, sharer *
 // applyPendingShares grants what was promised to this address before it had an
 // account. A failure is logged, never returned: the account exists and the
 // sharer can simply share again.
-func (s *Server) applyPendingShares(ctx context.Context, inviteID string, u *auth.User) {
-	pending, err := s.auth.TakePendingShares(ctx, inviteID, u.Email)
+func (s *Server) applyPendingShares(ctx context.Context, inviteID string, u *auth.User, proven bool) {
+	pending, err := s.auth.TakePendingShares(ctx, inviteID, u.Email, proven)
 	if err != nil {
 		s.log.Warn("could not read pending shares", "user", u.ID, "error", err)
 	}

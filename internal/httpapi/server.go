@@ -137,6 +137,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /api/auth/oidc/callback", s.handleOIDCCallback)
 	mux.HandleFunc("GET /api/auth/invite/{token}", s.handleLookupInvite)
 	mux.HandleFunc("POST /api/auth/invite/{token}", s.handleAcceptInvite)
+	mux.HandleFunc("POST /api/auth/verify-email/{token}", s.handleVerifyEmail)
 	mux.HandleFunc("GET /api/auth/setup", s.handleSetupStatus)
 	mux.HandleFunc("POST /api/auth/setup", s.handleSetup)
 	if s.mcpAuth != nil && s.mcp != nil {
@@ -761,7 +762,8 @@ func (s *Server) writeServiceErr(w http.ResponseWriter, r *http.Request, err err
 		writeErr(w, http.StatusConflict, err.Error())
 	case errors.Is(err, auth.ErrEmailTaken):
 		writeErr(w, http.StatusConflict, "that email is already registered")
-	case errors.Is(err, auth.ErrLastAdmin), errors.Is(err, space.ErrOwnerRemoval):
+	case errors.Is(err, auth.ErrLastAdmin), errors.Is(err, space.ErrOwnerRemoval),
+		errors.Is(err, space.ErrOwnerRoleChange):
 		writeErr(w, http.StatusConflict, err.Error())
 	case errors.Is(err, thumb.ErrUnsupported):
 		writeErr(w, http.StatusUnsupportedMediaType, "no preview available for this format")

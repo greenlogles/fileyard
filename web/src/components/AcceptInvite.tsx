@@ -9,6 +9,7 @@ export function AcceptInvite({ token, onAccepted }: { token: string; onAccepted:
   const [password, setPassword] = useState("");
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
+  const [pending, setPending] = useState<{ email: string; emailed: boolean } | null>(null);
 
   useEffect(() => {
     api.lookupInvite(token)
@@ -22,12 +23,33 @@ export function AcceptInvite({ token, onAccepted }: { token: string; onAccepted:
     setError("");
     try {
       const res = await api.acceptInvite(token, email, password, displayName);
+      if ("verificationRequired" in res) {
+        setPending({ email: res.email, emailed: res.emailed });
+        return;
+      }
       onAccepted(res.user, res.csrfToken);
     } catch (err: any) {
       setError(err.message || "Could not accept this invite");
     } finally {
       setBusy(false);
     }
+  }
+
+  if (pending) {
+    return (
+      <div className="auth-page">
+        <div className="auth-card">
+          <h1>Check your email</h1>
+          <p className="sub">
+            {pending.emailed
+              ? <>We sent a confirmation link to <strong>{pending.email}</strong>. Open it to finish creating your account.</>
+              : <>Your account was created, but the confirmation email to <strong>{pending.email}</strong> could not be sent. Sign in later to get a new link.</>}
+          </p>
+          <p className="sub">The link expires in 24 hours. Until then the account cannot sign in.</p>
+          <a className="btn" href="/">Go to sign in</a>
+        </div>
+      </div>
+    );
   }
 
   if (invalid) {

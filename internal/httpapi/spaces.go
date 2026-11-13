@@ -506,7 +506,8 @@ func displayOf(u *auth.User) string {
 // secret key is never returned.
 func (s *Server) handleSpaceStorage(w http.ResponseWriter, r *http.Request) {
 	spaceID := r.PathValue("id")
-	if _, err := s.spaces.Require(r.Context(), userFrom(r.Context()).ID, spaceID, "", space.RoleViewer); err != nil {
+	role, err := s.spaces.Require(r.Context(), userFrom(r.Context()).ID, spaceID, "", space.RoleViewer)
+	if err != nil {
 		s.writeServiceErr(w, r, err)
 		return
 	}
@@ -514,6 +515,12 @@ func (s *Server) handleSpaceStorage(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		s.writeServiceErr(w, r, err)
 		return
+	}
+	// Every member may know which kind of storage holds the files. The bucket,
+	// endpoint and access key ID are infrastructure detail for whoever runs the
+	// space, not for everyone it is shared with.
+	if !role.Satisfies(space.RoleManager) {
+		cfg.S3 = space.S3Settings{}
 	}
 	writeJSON(w, http.StatusOK, cfg)
 }

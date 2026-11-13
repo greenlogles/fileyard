@@ -17,13 +17,34 @@ const (
 	// ResetTTL bounds how long an emailed reset link works. Short, because the
 	// link is a password in all but name.
 	ResetTTL = time.Hour
-	// resetCooldown stops one address being used to flood a mailbox.
+	// resetCooldown is the shortest gap between two emails to one account
+	// (also used for verification links).
 	resetCooldown = time.Minute
+	// maxResetEmailsPerDay caps reset emails to one account. With the
+	// escalating gaps below, a script requesting non-stop gets five emails a
+	// day through, and each extra link only adds to the live ones.
+	maxResetEmailsPerDay = 5
+	// liveResetLinks is how many unexpired links an account may hold. More
+	// than one, so a request made by someone else does not void the link the
+	// owner is about to click.
+	liveResetLinks = 3
+	// ResetIPHourlyLimit bounds reset requests from one address, across all
+	// accounts, so the form cannot be used to mail every user on the server.
+	ResetIPHourlyLimit = 10
 )
 
 // ErrResetThrottled is returned when a reset was requested for the account
 // moments ago. Callers answer it exactly like an unknown address.
 var ErrResetThrottled = errors.New("a reset was requested recently")
+
+// resetGaps is the wait before the next reset email to one account once n
+// have been sent today: 1m, 5m, 15m, then an hour each.
+var resetGaps = []time.Duration{time.Minute, 5 * time.Minute, 15 * time.Minute, time.Hour}
+
+// ErrResetIPThrottled refuses forgot-password from an address that has made
+// too many requests. Unlike ErrResetThrottled it says nothing about any
+// account, so the handler may report it.
+var ErrResetIPThrottled = errors.New("too many password reset requests from this address, try again later")
 
 // tempAlphabet leaves out look-alikes (0/O, 1/l/I) because an admin reads this
 // aloud or types it into a chat.
@@ -92,13 +113,11 @@ func (s *Service) RequestPasswordReset(ctx context.Context, email string) (*User
 	}
 
 	now := db.Now()
-	var latest sql.NullInt64
-	if err := s.db.QueryRowContext(ctx,
-		`SELECT max(created_at) FROM password_resets WHERE user_id = ?`, u.ID).Scan(&latest); err != nil {
-		return nil, "", fmt.Errorf("check reset cooldown: %w", err)
-	}
-	if latest.Valid && now-latest.Int64 < resetCooldown.Milliseconds() {
-		return nil, "", ErrResetThrottled
+	if err := s.reserveBudget(ctx, "reset-user:"+u.ID, 24*time.Hour, maxResetEmailsPerDay, resetGaps); err != nil {
+		if errors.Is(err, errBudgetSpent) {
+			return nil, "", ErrResetThrottled
+		}
+		return nil, "", err
 	}
 
 	token, err := NewToken()
@@ -106,9 +125,16 @@ func (s *Service) RequestPasswordReset(ctx context.Context, email string) (*User
 		return nil, "", err
 	}
 	err = s.db.Tx(ctx, func(tx *db.Tx) error {
-		// Only the newest link works, so an old email in a mailbox is inert.
-		if _, err := tx.ExecContext(ctx,
-			`DELETE FROM password_resets WHERE user_id = ?`, u.ID); err != nil {
+		// Keep the newest live links, dropping used and expired ones. Voiding
+		// every earlier link would let anyone who knows the address cancel the
+		// owner's reset by requesting another; using any one link voids the
+		// rest (see ResetPassword).
+		if _, err := tx.ExecContext(ctx, `
+			DELETE FROM password_resets WHERE user_id = ? AND id NOT IN (
+				SELECT id FROM password_resets
+				WHERE user_id = ? AND used_at IS NULL AND expires_at > ?
+				ORDER BY created_at DESC LIMIT ?)`,
+			u.ID, u.ID, now, liveResetLinks-1); err != nil {
 			return err
 		}
 		_, err := tx.ExecContext(ctx, `
@@ -121,6 +147,17 @@ func (s *Service) RequestPasswordReset(ctx context.Context, email string) (*User
 		return nil, "", fmt.Errorf("create password reset: %w", err)
 	}
 	return u, token, nil
+}
+
+// ReserveResetRequest spends one forgot-password request from this address.
+// Checked before the account is looked up, so it behaves the same whether or
+// not the address being asked about has an account.
+func (s *Service) ReserveResetRequest(ctx context.Context, ip string) error {
+	err := s.reserveBudget(ctx, "reset-ip:"+ip, time.Hour, ResetIPHourlyLimit, nil)
+	if errors.Is(err, errBudgetSpent) {
+		return ErrResetIPThrottled
+	}
+	return err
 }
 
 // ResetPassword consumes a reset token and sets the new password. Sessions and
@@ -174,6 +211,16 @@ func (s *Service) ResetPassword(ctx context.Context, token, newPassword string) 
 			hash, now, userID); err != nil {
 			return err
 		}
+		// One reset settles it: the other live links are void.
+		if _, err := tx.ExecContext(ctx,
+			`DELETE FROM password_resets WHERE user_id = ? AND id <> ?`, userID, id); err != nil {
+			return err
+		}
+		// Completing a reset proves control of the mailbox, which is the way
+		// back in when someone has been tripping the account lock.
+		if err := clearAccountLock(ctx, tx, u.Email); err != nil {
+			return err
+		}
 		_, err = tx.ExecContext(ctx, `DELETE FROM sessions WHERE user_id = ?`, userID)
 		return err
 	})
@@ -211,13 +258,33 @@ func (s *Service) AddInviteShare(ctx context.Context, inviteID, spaceID, path, r
 // TakePendingShares returns and removes everything waiting for this address:
 // the shares on the invite just accepted, plus those on any other unused invite
 // to the same address, so a second share sent before signup is not lost.
-func (s *Service) TakePendingShares(ctx context.Context, inviteID, email string) ([]PendingShare, error) {
+//
+// Shares on other invites are collected only when the accepted invite was
+// itself addressed to this email. An open invite (no address) lets its bearer
+// choose any email at signup, and nothing proves they own it; following the
+// address there would hand them whatever was shared with the real owner.
+// proven says the caller has independently confirmed the address (the
+// emailed confirmation link was followed), which unlocks the same collection.
+func (s *Service) TakePendingShares(ctx context.Context, inviteID, email string, proven bool) ([]PendingShare, error) {
+	email = strings.ToLower(strings.TrimSpace(email))
+	var invitedEmail string
+	if err := s.db.QueryRowContext(ctx,
+		`SELECT email FROM invites WHERE id = ?`, inviteID).Scan(&invitedEmail); err != nil &&
+		!errors.Is(err, sql.ErrNoRows) {
+		return nil, fmt.Errorf("look up accepted invite: %w", err)
+	}
+	// Left empty for an open or mismatched invite, which switches off the
+	// second clause below.
+	matchEmail := ""
+	if proven || (invitedEmail != "" && strings.ToLower(strings.TrimSpace(invitedEmail)) == email) {
+		matchEmail = email
+	}
 	rows, err := s.db.QueryContext(ctx, `
 		SELECT sh.id, sh.space_id, sh.path, sh.role, sh.created_by
 		FROM invite_shares sh JOIN invites i ON i.id = sh.invite_id
 		WHERE sh.invite_id = ?
-		   OR (lower(i.email) = ? AND i.accepted_at IS NULL AND i.expires_at > ?)`,
-		inviteID, strings.ToLower(strings.TrimSpace(email)), db.Now())
+		   OR (? <> '' AND lower(i.email) = ? AND i.accepted_at IS NULL AND i.expires_at > ?)`,
+		inviteID, matchEmail, matchEmail, db.Now())
 	if err != nil {
 		return nil, fmt.Errorf("list pending shares: %w", err)
 	}

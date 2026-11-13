@@ -221,3 +221,14 @@ func TestLoginAllowSettings(t *testing.T) {
 		})
 	}
 }
+
+func TestMailRequiresBaseURL(t *testing.T) {
+	t.Setenv("FILEYARD_SMTP_HOST", "smtp.example.test")
+	t.Setenv("FILEYARD_SMTP_FROM", "files@example.test")
+	if _, err := Load(nil); err == nil {
+		t.Fatal("Load enabled SMTP without a base URL; reset links would follow the Host header")
+	}
+	if _, err := Load([]string{"--base-url", "https://files.example.test"}); err != nil {
+		t.Fatalf("Load with SMTP and base URL: %v", err)
+	}
+}

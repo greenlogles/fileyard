@@ -31,6 +31,8 @@ var (
 	ErrInvalidSlug  = errors.New("folder name is not valid")
 	ErrNotMember    = errors.New("user is not a member of this space")
 	ErrOwnerRemoval = errors.New("the owner cannot be removed from their own space")
+	// ErrOwnerRoleChange refuses demoting the owner below manager.
+	ErrOwnerRoleChange = errors.New("the owner's role in their own space cannot be changed")
 )
 
 // Role is a capability level. There are deliberately only three, with no
@@ -376,15 +378,31 @@ func (s *Service) Resolve(ctx context.Context, userID, spaceID, filePath string)
 	if err != nil {
 		return "", err
 	}
+	return s.resolve(ctx, userID, spaceID, clean, 0)
+}
 
+// maxGrantChain bounds how far grant creators are followed back toward a
+// member. Real chains are one or two links; hitting the cap (including a
+// cycle of grants vouching for each other) denies rather than allows.
+const maxGrantChain = 8
+
+type grantCandidate struct {
+	path, role, createdBy string
+	creatorDisabled       bool
+}
+
+func (s *Service) resolve(ctx context.Context, userID, spaceID, clean string, depth int) (Role, error) {
 	var role string
-	err = s.db.QueryRowContext(ctx,
+	err := s.db.QueryRowContext(ctx,
 		`SELECT role FROM space_members WHERE space_id = ? AND user_id = ?`, spaceID, userID).Scan(&role)
 	if err == nil {
 		return Role(role), nil
 	}
 	if !errors.Is(err, sql.ErrNoRows) {
 		return "", fmt.Errorf("check membership: %w", err)
+	}
+	if depth >= maxGrantChain {
+		return "", ErrForbidden
 	}
 
 	// Build the ancestor chain: "" (whole space), "a", "a/b", ... so one query
@@ -406,22 +424,59 @@ func (s *Service) Resolve(ctx context.Context, userID, spaceID, filePath string)
 
 	// Longest path first: the most specific grant is the effective one.
 	rows, err := s.db.QueryContext(ctx, `
-		SELECT path, role FROM grants
-		WHERE space_id = ? AND user_id = ? AND path IN (`+placeholders+`)
-		ORDER BY length(path) DESC LIMIT 1`, args...)
+		SELECT g.path, g.role, g.created_by, u.disabled FROM grants g
+		JOIN users u ON u.id = g.created_by
+		WHERE g.space_id = ? AND g.user_id = ? AND g.path IN (`+placeholders+`)
+		ORDER BY length(g.path) DESC`, args...)
 	if err != nil {
 		return "", fmt.Errorf("check grants: %w", err)
 	}
-	defer rows.Close()
-
-	if rows.Next() {
-		var p, r string
-		if err := rows.Scan(&p, &r); err != nil {
+	// Collected before validating: validation queries recursively, and holding
+	// this cursor open across that would pin a pooled connection per level.
+	var candidates []grantCandidate
+	for rows.Next() {
+		var c grantCandidate
+		var disabled int
+		if err := rows.Scan(&c.path, &c.role, &c.createdBy, &disabled); err != nil {
+			rows.Close()
 			return "", fmt.Errorf("scan grant: %w", err)
 		}
-		return Role(r), nil
+		c.creatorDisabled = disabled == 1
+		candidates = append(candidates, c)
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return "", fmt.Errorf("check grants: %w", err)
+	}
+
+	for _, c := range candidates {
+		ok, err := s.grantVouched(ctx, c, userID, spaceID, depth)
+		if err != nil {
+			return "", err
+		}
+		if ok {
+			return Role(c.role), nil
+		}
 	}
 	return "", ErrForbidden
+}
+
+// grantVouched reports whether a grant's creator still has the authority it
+// took to create it: an enabled account that manages the granted path now.
+// Without this a share outlives the sharer -- remove a manager from a space and
+// everyone they shared folders with keeps access.
+func (s *Service) grantVouched(ctx context.Context, c grantCandidate, grantee, spaceID string, depth int) (bool, error) {
+	if c.creatorDisabled || c.createdBy == grantee {
+		return false, nil
+	}
+	role, err := s.resolve(ctx, c.createdBy, spaceID, c.path, depth+1)
+	if errors.Is(err, ErrForbidden) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	return role.Satisfies(RoleManager), nil
 }
 
 // Require resolves the user's role and checks it meets need, returning
@@ -444,7 +499,21 @@ func (s *Service) AddMember(ctx context.Context, spaceID, userID string, role Ro
 	if !role.Valid() {
 		return fmt.Errorf("%w: unknown role %q", ErrForbidden, role)
 	}
-	_, err := s.db.ExecContext(ctx, `
+	// The insert below is an upsert, so "adding" the owner with a lower role
+	// would demote them -- a manager could lock the owner out of managing their
+	// own space, which RemoveMember already refuses for the same reason.
+	var ownerID string
+	err := s.db.QueryRowContext(ctx, `SELECT owner_id FROM spaces WHERE id = ?`, spaceID).Scan(&ownerID)
+	if errors.Is(err, sql.ErrNoRows) {
+		return ErrNotFound
+	}
+	if err != nil {
+		return fmt.Errorf("look up space: %w", err)
+	}
+	if ownerID == userID && role != RoleManager {
+		return ErrOwnerRoleChange
+	}
+	_, err = s.db.ExecContext(ctx, `
 		INSERT INTO space_members (space_id, user_id, role, created_at)
 		VALUES (?, ?, ?, ?)
 		ON CONFLICT (space_id, user_id) DO UPDATE SET role = excluded.role`,
@@ -603,8 +672,32 @@ func (s *Service) ListGrantsForUser(ctx context.Context, userID string) ([]Grant
 	if err != nil {
 		return nil, fmt.Errorf("list grants for user: %w", err)
 	}
-	defer rows.Close()
-	return scanGrants(rows)
+	all, err := scanGrants(rows)
+	rows.Close()
+	if err != nil {
+		return nil, err
+	}
+	// Only grants that still confer access. Search and MCP build their scope
+	// from this list, so a grant whose creator lost authority must not appear
+	// here any more than it may pass Resolve.
+	live := all[:0]
+	for _, g := range all {
+		var disabled int
+		if err := s.db.QueryRowContext(ctx,
+			`SELECT disabled FROM users WHERE id = ?`, g.CreatedBy).Scan(&disabled); err != nil {
+			return nil, fmt.Errorf("check grant creator: %w", err)
+		}
+		ok, err := s.grantVouched(ctx, grantCandidate{
+			path: g.Path, role: string(g.Role), createdBy: g.CreatedBy, creatorDisabled: disabled == 1,
+		}, userID, g.SpaceID, 0)
+		if err != nil {
+			return nil, err
+		}
+		if ok {
+			live = append(live, g)
+		}
+	}
+	return live, nil
 }
 
 // ListGrantsInSpace lists shares inside a space, for its manage-sharing panel.

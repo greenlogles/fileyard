@@ -61,6 +61,8 @@ func (s *Server) handleLoginTwoFactor(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.setSessionCookie(w, r, token, sess.ExpiresAt)
+	// Recognised only once the whole sign-in succeeded, second factor included.
+	s.trustDevice(w, r, user.ID)
 	s.audit.Record(r.Context(), audit.Entry{
 		UserID: user.ID, Action: audit.ActionTwoFactorPass, IP: s.clientIP(r),
 	})

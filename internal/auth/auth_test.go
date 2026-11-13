@@ -898,3 +898,52 @@ func TestSessionRecordsLastAddress(t *testing.T) {
 		t.Errorf("a validation without an address must not blank it: %+v", list[0])
 	}
 }
+
+// An open invite lets its bearer pick any address, so accepting one must not
+// collect shares waiting on other invites for that address -- the bearer has
+// not proved they own it. An addressed invite still collects them.
+func TestPendingSharesFollowOnlyAnAddressedInvite(t *testing.T) {
+	cases := []struct {
+		name       string
+		inviteTo   string
+		wantShares int
+	}{
+		{"open invite claims nothing", "", 0},
+		{"addressed invite collects", "carol@example.com", 1},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			ctx := context.Background()
+			s := newTestService(t)
+			admin, _ := s.CreateUser(ctx, "admin@example.com", "password123", "", true)
+			if _, err := s.db.ExecContext(ctx, `
+				INSERT INTO spaces (id, slug, name, owner_id, created_at, updated_at)
+				VALUES ('sp1', 'sp1', 'Space', ?, 0, 0)`, admin.ID); err != nil {
+				t.Fatal(err)
+			}
+			pending, err := s.CreateInvite(ctx, admin.ID, "carol@example.com", false)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := s.AddInviteShare(ctx, pending.ID, "sp1", "Private", "viewer", admin.ID); err != nil {
+				t.Fatal(err)
+			}
+
+			inv, err := s.CreateInvite(ctx, admin.ID, c.inviteTo, false)
+			if err != nil {
+				t.Fatal(err)
+			}
+			u, err := s.AcceptInvite(ctx, inv.Token, "carol@example.com", "password123", "")
+			if err != nil {
+				t.Fatal(err)
+			}
+			got, err := s.TakePendingShares(ctx, inv.ID, u.Email, false)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(got) != c.wantShares {
+				t.Errorf("took %d pending shares, want %d", len(got), c.wantShares)
+			}
+		})
+	}
+}

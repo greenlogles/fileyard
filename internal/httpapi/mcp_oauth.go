@@ -184,7 +184,8 @@ func (s *Server) handleMCPAuthorize(w http.ResponseWriter, r *http.Request) {
 	}
 	data := consentData{
 		AppName: config.AppName, ClientName: client.Name, UserEmail: user.Email,
-		Scope: scopeText, WantsWrite: strings.Contains(scopeText, mcpauth.ScopeWrite),
+		RedirectTo: redirectOrigin(req.RedirectURI),
+		Scope:      scopeText, WantsWrite: strings.Contains(scopeText, mcpauth.ScopeWrite),
 		CSRF: sess.CSRFToken, Request: req, Spaces: spaces,
 	}
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
@@ -197,6 +198,10 @@ func (s *Server) handleMCPAuthorize(w http.ResponseWriter, r *http.Request) {
 type consentData struct {
 	AppName    string
 	ClientName string
+	// RedirectTo is where the authorization code is sent. Registration is
+	// open, so ClientName is whatever the registrant typed -- anyone can call
+	// their client "Claude". The destination is the part they cannot fake.
+	RedirectTo string
 	UserEmail  string
 	Scope      string
 	WantsWrite bool
@@ -209,12 +214,25 @@ var consentTemplate = template.Must(template.New("mcp-consent").Parse(`<!doctype
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Connect {{.ClientName}} to {{.AppName}}</title>
 <style>body{font:16px system-ui,sans-serif;max-width:680px;margin:48px auto;padding:0 20px;color:#18202a}main{border:1px solid #d8dee8;border-radius:14px;padding:26px}h1{margin-top:0;font-size:1.45rem}.muted{color:#5d6877}.space{display:grid;grid-template-columns:1fr auto;gap:12px;padding:14px 0;border-top:1px solid #e5e9ef}.paths{font-size:.85rem;color:#697586;margin-top:4px}select,button{font:inherit;padding:9px 12px;border-radius:8px;border:1px solid #aab4c3}button.primary{background:#225ee8;color:white;border-color:#225ee8}.actions{display:flex;justify-content:flex-end;gap:10px;margin-top:20px}</style>
-</head><body><main><h1>Connect {{.ClientName}}?</h1><p class="muted">Signed in as {{.UserEmail}}. Choose exactly which files this AI client may reach. You can revoke it later in Settings.</p>
+</head><body><main><h1>Connect {{.ClientName}}?</h1><p class="muted">Signed in as {{.UserEmail}}. Choose exactly which files this AI client may reach. You can revoke it later in Settings.</p><p>Access will be sent to <strong>{{.RedirectTo}}</strong>. The name above is chosen by the client itself; connect only if you recognise this address.</p>
 <form method="post" action="/oauth/authorize">
 <input type="hidden" name="response_type" value="code"><input type="hidden" name="client_id" value="{{.Request.ClientID}}"><input type="hidden" name="redirect_uri" value="{{.Request.RedirectURI}}"><input type="hidden" name="scope" value="{{.Request.Scope}}"><input type="hidden" name="state" value="{{.Request.State}}"><input type="hidden" name="code_challenge" value="{{.Request.Challenge}}"><input type="hidden" name="code_challenge_method" value="S256"><input type="hidden" name="resource" value="{{.Request.Resource}}"><input type="hidden" name="csrf" value="{{.CSRF}}">
 {{if .Spaces}}{{range .Spaces}}<div class="space"><div><strong>{{.Name}}</strong>{{if .Paths}}<div class="paths">{{range $i,$p := .Paths}}{{if $i}}, {{end}}{{if $p}}/{{$p}}{{else}}entire space{{end}}{{end}}</div>{{end}}</div><select name="grant_{{.SpaceID}}" aria-label="Access for {{.Name}}"><option value="">No access</option><option value="read">Read only</option>{{if and $.WantsWrite .CanWrite}}<option value="write">Read and write</option>{{end}}</select></div>{{end}}{{else}}<p>You do not currently have access to any spaces.</p>{{end}}
 <p class="muted">Read access includes filenames, metadata, archive listings, and native document text. Write access is limited to safe create/replace/move/copy operations and recoverable trash; permanent deletion is not available.</p>
 <div class="actions"><button type="submit" name="decision" value="deny">Cancel</button><button class="primary" type="submit" name="decision" value="approve">Connect</button></div></form></main></body></html>`))
+
+// redirectOrigin reduces a validated redirect URI to what a person can judge:
+// scheme and host, or the whole URI for a custom scheme with no host.
+func redirectOrigin(raw string) string {
+	u, err := url.Parse(raw)
+	if err != nil {
+		return raw
+	}
+	if u.Host == "" {
+		return raw
+	}
+	return u.Scheme + "://" + u.Host
+}
 
 func (s *Server) redirectOAuth(w http.ResponseWriter, r *http.Request, target string, values map[string]string) {
 	u, err := url.Parse(target)

@@ -5,6 +5,7 @@ import { Setup } from "./components/Setup";
 import { AcceptInvite } from "./components/AcceptInvite";
 import { ForgotPassword } from "./components/ForgotPassword";
 import { ResetPassword } from "./components/ResetPassword";
+import { VerifyEmail } from "./components/VerifyEmail";
 import { ChangePasswordRequired } from "./components/ChangePasswordRequired";
 import { PublicShare } from "./components/PublicShare";
 import { Workspace } from "./components/Workspace";
@@ -13,6 +14,7 @@ type Route =
   | { kind: "app" }
   | { kind: "invite"; token: string }
   | { kind: "reset"; token: string }
+  | { kind: "verify"; token: string }
   | { kind: "share"; token: string };
 
 // Routing is deliberately hand-rolled. The app has three entry shapes and a
@@ -21,6 +23,7 @@ function currentRoute(): Route {
   const p = window.location.pathname;
   if (p.startsWith("/invite/")) return { kind: "invite", token: p.slice("/invite/".length) };
   if (p.startsWith("/reset-password/")) return { kind: "reset", token: p.slice("/reset-password/".length) };
+  if (p.startsWith("/verify-email/")) return { kind: "verify", token: p.slice("/verify-email/".length) };
   if (p.startsWith("/s/")) return { kind: "share", token: p.slice("/s/".length) };
   return { kind: "app" };
 }
@@ -124,8 +127,10 @@ export function App() {
     }
     // Preserve an internal workspace URL entered before authentication so a
     // refresh or shared bookmark returns to the same space/folder. Invite
-    // completion is the exception: that one-time route should not linger.
-    if (window.location.pathname.startsWith("/invite/")) {
+    // and email confirmation are the exception: those one-time routes should
+    // not linger.
+    if (window.location.pathname.startsWith("/invite/") ||
+        window.location.pathname.startsWith("/verify-email/")) {
       window.history.replaceState(null, "", "/");
       setRoute({ kind: "app" });
     }
@@ -157,6 +162,10 @@ export function App() {
         setRoute({ kind: "app" });
       }} />
     );
+  }
+
+  if (route.kind === "verify") {
+    return <VerifyEmail token={route.token} onVerified={onAuthenticated} />;
   }
 
   if (route.kind === "invite" && !user) {

@@ -53,7 +53,7 @@ type tableSpec struct {
 
 func tableSpecs() []tableSpec {
 	return []tableSpec{
-		{"users", []string{"id", "email", "email_lower", "display_name", "password_hash", "is_admin", "disabled", "created_at", "updated_at", "quota_bytes"},
+		{"users", []string{"id", "email", "email_lower", "display_name", "password_hash", "is_admin", "disabled", "created_at", "updated_at", "quota_bytes", "email_verify_pending"},
 			func(d *Dump) *[]map[string]any { return &d.Users }},
 		{"spaces", []string{"id", "slug", "name", "owner_id", "is_personal", "created_at", "updated_at", "scanned_at"},
 			func(d *Dump) *[]map[string]any { return &d.Spaces }},
@@ -180,6 +180,14 @@ func Import(ctx context.Context, d *db.DB, r io.Reader) (*ImportResult, error) {
 	default:
 		return nil, fmt.Errorf("dump is version %d, this build understands versions 1 through %d",
 			dump.Version, DumpVersion)
+	}
+
+	// Dumps written before email verification existed lack the column; every
+	// account in them was a confirmed one.
+	for _, u := range dump.Users {
+		if _, ok := u["email_verify_pending"]; !ok {
+			u["email_verify_pending"] = 0
+		}
 	}
 
 	var existing int

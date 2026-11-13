@@ -96,6 +96,16 @@ folder to an address that is not registered creates an invitation carrying that
 access, emailed when SMTP is set (otherwise the link is shown to you to send).
 The access is granted when they sign up.
 
+**Open invites and email confirmation** — an invite issued without an address lets
+whoever holds the link choose one. With SMTP configured, such an account cannot
+sign in until the person follows a confirmation link sent to that address (valid
+24 hours, reissued by signing in); until then it has no personal space and
+receives none of the access waiting for that address. An unconfirmed account is
+removed when its link expires, and an admin-created account or an invite
+addressed to the same email replaces it immediately. Without SMTP there is no way
+to prove the address, so an open-invite account is active at once but never
+collects access that was shared to its email before it existed.
+
 **Audit log** — sign-ins, shares, and admin actions, filterable in the admin
 panel, kept queryable for a configurable window and then rotated to monthly JSONL
 files you can grep or ship elsewhere.
@@ -193,7 +203,7 @@ Every flag has a `FILEYARD_`-prefixed environment variable.
 | `--login-allow-private` | `FILEYARD_LOGIN_ALLOW_PRIVATE` | `true` | Keep the built-in private and loopback ranges on that list. Set `false` behind a proxy that does not pass the client address |
 | — | `FILEYARD_ADMIN_EMAIL` / `_PASSWORD` | — | Creates the first admin, applied only while no users exist |
 | — | `FILEYARD_SETUP_TOKEN` | — | Enables browser first-run setup and protects it with this one-time token (16+ characters) |
-| — | `FILEYARD_SMTP_HOST` / `_PORT` / `_USER` / `_PASS` / `_FROM` | — | Optional. Sends notification, invite, password-reset and two-factor emails. Nothing breaks when unset — invites fall back to a link you copy yourself, and password reset is replaced by an admin-set temporary password |
+| — | `FILEYARD_SMTP_HOST` / `_PORT` / `_USER` / `_PASS` / `_FROM` | — | Optional. Sends notification, invite, password-reset and two-factor emails. Requires `FILEYARD_BASE_URL`, so emailed links cannot be redirected by a forged `Host` header. Nothing breaks when unset — invites fall back to a link you copy yourself, and password reset is replaced by an admin-set temporary password |
 
 Behind a reverse proxy, set `--base-url` so share links are correct, and do not
 buffer or impose a request timeout on `/mcp`, `/api/spaces/*/zip`, or file
@@ -207,6 +217,18 @@ After 10 failed sign-ins an address is blocked for 15 minutes, then 30, 1 hour
 and so on up to 24 hours; it is forgotten after a day without attempts. Each
 account separately locks for a flat 15 minutes, so nobody can keep you out of your own
 account for longer by failing as you. People already signed in are not affected.
+
+That account lock does not apply to a browser you have signed in from before: it
+carries a cookie (`fileyard_device`, sent only to the sign-in endpoints, 180 days)
+that gives it a failed-password budget of its own. Someone who knows only your email
+can lock out new browsers, not yours. The cookie authenticates nothing by itself. On a
+new device, completing a password reset lifts the lock, and the sign-in page says so.
+
+Password-reset email is limited so the form cannot be used to flood or sabotage a
+mailbox: per account, 1, 5 and 15 minutes between emails and then hourly, at most 5
+a day; per address, 10 requests an hour across all accounts. Up to three reset
+links stay valid at once, so a request made by someone else does not void the one
+you are about to click, and using any of them voids the rest.
 **Administration** lists blocked addresses and can unblock them, and keeps a
 never-block list: the private ranges (`10.0.0.0/8`, `172.16.0.0/12`,
 `192.168.0.0/16`, `127.0.0.0/8`, `fc00::/7`) are on it from the start so a home

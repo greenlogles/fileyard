@@ -230,7 +230,9 @@ export function AdminView() {
                 <td>{u.email}</td>
                 <td>{u.displayName}</td>
                 <td>{u.isAdmin ? <span className="badge">admin</span> : "user"}</td>
-                <td>{u.disabled ? <span className="badge warn">disabled</span> : "active"}</td>
+                <td>{u.disabled ? <span className="badge warn">disabled</span>
+                  : u.emailUnverified ? <span className="badge warn" title="Waiting for the email confirmation link; removed if it expires">unconfirmed</span>
+                  : "active"}</td>
                 <td style={{ whiteSpace: "nowrap" }}>
                   {formatBytes(u.usageBytes)} of{" "}
                   <input
