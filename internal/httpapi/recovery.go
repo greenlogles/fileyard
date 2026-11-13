@@ -209,8 +209,8 @@ func (s *Server) inviteForShare(w http.ResponseWriter, r *http.Request, sharer *
 // applyPendingShares grants what was promised to this address before it had an
 // account. A failure is logged, never returned: the account exists and the
 // sharer can simply share again.
-func (s *Server) applyPendingShares(ctx context.Context, inviteID string, u *auth.User) {
-	pending, err := s.auth.TakePendingShares(ctx, inviteID, u.Email)
+func (s *Server) applyPendingShares(ctx context.Context, inviteID string, u *auth.User, proven bool) {
+	pending, err := s.auth.TakePendingShares(ctx, inviteID, u.Email, proven)
 	if err != nil {
 		s.log.Warn("could not read pending shares", "user", u.ID, "error", err)
 	}

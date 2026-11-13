@@ -937,7 +937,7 @@ func TestPendingSharesFollowOnlyAnAddressedInvite(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			got, err := s.TakePendingShares(ctx, inv.ID, u.Email)
+			got, err := s.TakePendingShares(ctx, inv.ID, u.Email, false)
 			if err != nil {
 				t.Fatal(err)
 			}

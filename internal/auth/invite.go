@@ -112,10 +112,25 @@ func (s *Service) LookupInvite(ctx context.Context, token string) (*Invite, erro
 // cannot both get an account: the loser's update matches zero rows and the whole
 // transaction rolls back.
 func (s *Service) AcceptInvite(ctx context.Context, token, email, password, displayName string) (*User, error) {
+	u, _, err := s.acceptInvite(ctx, token, email, password, displayName, false)
+	return u, err
+}
+
+// AcceptInviteUnverified is AcceptInvite for when the server can send email.
+// For an open invite -- no address named, so the bearer typed one -- the
+// account is created pending and a confirmation token is returned to mail.
+// For an addressed invite the address is the inviter's statement and no
+// confirmation is needed, so the token is empty and the account is ready.
+func (s *Service) AcceptInviteUnverified(ctx context.Context, token, email, password, displayName string) (*User, string, error) {
+	return s.acceptInvite(ctx, token, email, password, displayName, true)
+}
+
+func (s *Service) acceptInvite(ctx context.Context, token, email, password, displayName string, verifyOpen bool) (*User, string, error) {
 	inv, err := s.LookupInvite(ctx, token)
 	if err != nil {
-		return nil, err
+		return nil, "", err
 	}
+	pending := verifyOpen && inv.Email == ""
 
 	email = strings.TrimSpace(email)
 	if inv.Email != "" && !strings.EqualFold(inv.Email, email) {
@@ -125,15 +140,21 @@ func (s *Service) AcceptInvite(ctx context.Context, token, email, password, disp
 		email = inv.Email
 	}
 	if err := validateEmail(email); err != nil {
-		return nil, err
+		return nil, "", err
 	}
 	if len([]rune(password)) < 8 {
-		return nil, ErrWeakPassword
+		return nil, "", ErrWeakPassword
 	}
 
 	hash, err := HashPasswordContext(ctx, password, s.params)
 	if err != nil {
-		return nil, err
+		return nil, "", err
+	}
+	var verifyToken string
+	if pending {
+		if verifyToken, err = NewToken(); err != nil {
+			return nil, "", err
+		}
 	}
 	if displayName == "" {
 		displayName, _, _ = strings.Cut(email, "@")
@@ -146,15 +167,25 @@ func (s *Service) AcceptInvite(ctx context.Context, token, email, password, disp
 		DisplayName: displayName,
 		IsAdmin:     inv.IsAdmin,
 		CreatedAt:   db.ToTime(now),
+
+		EmailVerifyPending: pending,
 	}
 
 	err = s.db.Tx(ctx, func(tx *db.Tx) error {
+		// An addressed invite is the inviter vouching for the address, which
+		// outranks someone else's unconfirmed claim on it.
+		if inv.Email != "" {
+			if err := supersedeUnverified(ctx, tx, email); err != nil {
+				return err
+			}
+		}
 		// The user must exist before the invite can point at it: accepted_by is
 		// a foreign key into users.
 		_, err := tx.ExecContext(ctx, `
-			INSERT INTO users (id, email, email_lower, display_name, password_hash, is_admin, disabled, created_at, updated_at)
-			VALUES (?, ?, ?, ?, ?, ?, 0, ?, ?)`,
-			u.ID, email, strings.ToLower(email), displayName, hash, boolInt(inv.IsAdmin), now, now)
+			INSERT INTO users (id, email, email_lower, display_name, password_hash, is_admin, disabled,
+			                   email_verify_pending, created_at, updated_at)
+			VALUES (?, ?, ?, ?, ?, ?, 0, ?, ?, ?)`,
+			u.ID, email, strings.ToLower(email), displayName, hash, boolInt(inv.IsAdmin), boolInt(pending), now, now)
 		if err != nil {
 			if isUniqueViolation(err) {
 				return ErrEmailTaken
@@ -174,12 +205,15 @@ func (s *Service) AcceptInvite(ctx context.Context, token, email, password, disp
 		if n, _ := res.RowsAffected(); n == 0 {
 			return ErrInviteInvalid
 		}
+		if pending {
+			return insertVerification(ctx, tx, u.ID, inv.ID, verifyToken, now)
+		}
 		return nil
 	})
 	if err != nil {
-		return nil, err
+		return nil, "", err
 	}
-	return u, nil
+	return u, verifyToken, nil
 }
 
 func (s *Service) ListInvites(ctx context.Context) ([]Invite, error) {

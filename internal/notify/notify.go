@@ -355,3 +355,20 @@ func (s *Service) SendPasswordReset(ctx context.Context, to, url string, expires
 	}
 	return nil
 }
+
+// SendEmailVerification emails the link that activates an account created
+// through an open invite, proving the address belongs to whoever signed up.
+func (s *Service) SendEmailVerification(ctx context.Context, to, url string, expires time.Time) error {
+	if !s.MailEnabled() {
+		return ErrMailNotConfigured
+	}
+	subject := "Confirm your email for " + appName
+	body := "An account on " + appName + " was created with this address.\n\n" +
+		"Confirm it here to finish signing up:\n" + url + "\n\n" +
+		"This link expires " + expires.Format("on 2 January 2006 at 15:04 MST") + ".\n" +
+		"If this was not you, ignore this message -- the account will be removed when the link expires.\n"
+	if err := s.mailer.Send(ctx, to, subject, body); err != nil {
+		return fmt.Errorf("send verification email: %w", err)
+	}
+	return nil
+}

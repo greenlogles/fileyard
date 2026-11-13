@@ -185,7 +185,7 @@ func (s *Server) handleMCPAuthorize(w http.ResponseWriter, r *http.Request) {
 	data := consentData{
 		AppName: config.AppName, ClientName: client.Name, UserEmail: user.Email,
 		RedirectTo: redirectOrigin(req.RedirectURI),
-		Scope: scopeText, WantsWrite: strings.Contains(scopeText, mcpauth.ScopeWrite),
+		Scope:      scopeText, WantsWrite: strings.Contains(scopeText, mcpauth.ScopeWrite),
 		CSRF: sess.CSRFToken, Request: req, Spaces: spaces,
 	}
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")

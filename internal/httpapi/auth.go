@@ -28,6 +28,9 @@ type userDTO struct {
 	// MustChangePassword tells the UI to show the replace-your-password screen;
 	// requireSession enforces it regardless of what the UI does.
 	MustChangePassword bool `json:"mustChangePassword,omitempty"`
+	// EmailUnverified marks an account still waiting on its confirmation link,
+	// so the admin list can say why it cannot sign in.
+	EmailUnverified bool `json:"emailUnverified,omitempty"`
 }
 
 func toUserDTO(u *auth.User) userDTO {
@@ -35,6 +38,7 @@ func toUserDTO(u *auth.User) userDTO {
 		ID: u.ID, Email: u.Email, DisplayName: u.DisplayName,
 		IsAdmin: u.IsAdmin, Disabled: u.Disabled,
 		MustChangePassword: u.MustChangePassword,
+		EmailUnverified:    u.EmailVerifyPending,
 	}
 }
 
@@ -64,6 +68,8 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 		})
 
 		switch {
+		case errors.Is(err, auth.ErrEmailUnverified):
+			s.resendVerification(w, r, req.Email)
 		case errors.Is(err, auth.ErrRateLimited):
 			writeErr(w, http.StatusTooManyRequests, err.Error())
 		case errors.Is(err, auth.ErrAccountDisabled):
@@ -319,14 +325,39 @@ func (s *Server) handleAcceptInvite(w http.ResponseWriter, r *http.Request) {
 	// Read the invite before consuming it so the sender is known afterwards.
 	inv, invErr := s.auth.LookupInvite(r.Context(), r.PathValue("token"))
 
-	user, err := s.auth.AcceptInvite(r.Context(), r.PathValue("token"),
-		req.Email, req.Password, req.DisplayName)
+	// With working email, an open invite's account starts pending until the
+	// typed address is proved. Without email there is no way to prove it, and
+	// the pending-share restriction in TakePendingShares is the safeguard.
+	var (
+		user        *auth.User
+		verifyToken string
+		err         error
+	)
+	if s.mailLinksUsable() {
+		user, verifyToken, err = s.auth.AcceptInviteUnverified(r.Context(), r.PathValue("token"),
+			req.Email, req.Password, req.DisplayName)
+	} else {
+		user, err = s.auth.AcceptInvite(r.Context(), r.PathValue("token"),
+			req.Email, req.Password, req.DisplayName)
+	}
 	if err != nil {
 		if errors.Is(err, auth.ErrInviteInvalid) {
 			writeErr(w, http.StatusNotFound, "this invite is invalid, expired, or already used")
 			return
 		}
 		s.writeServiceErr(w, r, err)
+		return
+	}
+
+	if verifyToken != "" {
+		emailed := s.sendVerification(r, user.Email, verifyToken)
+		// 202: the account exists but is not usable yet. No session, no
+		// personal space, no shares -- all of that waits for the link.
+		writeJSON(w, http.StatusAccepted, map[string]any{
+			"verificationRequired": true,
+			"email":                user.Email,
+			"emailed":              emailed,
+		})
 		return
 	}
 
@@ -338,7 +369,7 @@ func (s *Server) handleAcceptInvite(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if invErr == nil {
-		s.applyPendingShares(r.Context(), inv.ID, user)
+		s.applyPendingShares(r.Context(), inv.ID, user, false)
 		if sender, err := s.auth.GetUser(r.Context(), inv.CreatedBy); err == nil {
 			s.notify.Notify(r.Context(), notify.Event{
 				UserID: sender.ID, Kind: notify.KindInviteAccepted,
@@ -355,6 +386,84 @@ func (s *Server) handleAcceptInvite(w http.ResponseWriter, r *http.Request) {
 	}
 	s.setSessionCookie(w, r, token, sess.ExpiresAt)
 	writeJSON(w, http.StatusCreated, sessionDTO{User: toUserDTO(user), CSRFToken: sess.CSRFToken})
+}
+
+// mailLinksUsable reports whether the server can email a link that is safe to
+// follow: mail configured, and an origin that does not come from the request.
+func (s *Server) mailLinksUsable() bool {
+	return s.notify.MailEnabled() && s.cfg.BaseURL != ""
+}
+
+// sendVerification mails a confirmation link and reports whether it went out.
+func (s *Server) sendVerification(r *http.Request, to, token string) bool {
+	url := s.siteURL(r, "/verify-email/"+token)
+	if err := s.notify.SendEmailVerification(r.Context(), to, url, time.Now().Add(auth.VerifyTTL)); err != nil {
+		s.log.Warn("could not send verification email", "to", to, "error", err)
+		return false
+	}
+	return true
+}
+
+// resendVerification answers a correct password on an unconfirmed account. The
+// person proved the password, so telling them the account is waiting on their
+// address reveals nothing they did not already know.
+func (s *Server) resendVerification(w http.ResponseWriter, r *http.Request, email string) {
+	msg := "Confirm your email address first, using the link we sent you."
+	if s.mailLinksUsable() {
+		u, token, err := s.auth.ResendVerification(r.Context(), email)
+		switch {
+		case err == nil:
+			if s.sendVerification(r, u.Email, token) {
+				msg = "Confirm your email address first. We sent a new link to " + u.Email + "."
+			}
+		case errors.Is(err, auth.ErrVerifyThrottled):
+		default:
+			s.log.Warn("could not reissue email verification", "error", err)
+		}
+	}
+	writeJSON(w, http.StatusForbidden, map[string]any{"error": msg, "verificationRequired": true})
+}
+
+// handleVerifyEmail follows an emailed confirmation link: activate the
+// account, give it what an invite acceptance normally gives, and sign it in.
+func (s *Server) handleVerifyEmail(w http.ResponseWriter, r *http.Request) {
+	// This signs the caller in, so it must not be triggerable cross-site with
+	// an attacker's token (login CSRF). A JSON content type cannot be sent by
+	// a plain form, and a cross-origin fetch with one needs a preflight this
+	// server never grants.
+	if !strings.HasPrefix(r.Header.Get("Content-Type"), "application/json") {
+		writeErr(w, http.StatusUnsupportedMediaType, "send this request as JSON")
+		return
+	}
+	var req struct{}
+	if err := decodeOptionalJSON(r, &req); err != nil {
+		writeErr(w, http.StatusBadRequest, "invalid request body")
+		return
+	}
+	user, inviteID, err := s.auth.VerifyEmail(r.Context(), r.PathValue("token"))
+	if errors.Is(err, auth.ErrVerifyInvalid) {
+		writeErr(w, http.StatusNotFound, err.Error())
+		return
+	}
+	if err != nil {
+		s.writeServiceErr(w, r, err)
+		return
+	}
+	if err := s.createPersonalSpace(r.Context(), user); err != nil {
+		s.writeServiceErr(w, r, err)
+		return
+	}
+	// Proven now, so shares waiting for this address on other invites apply
+	// as they would for an invite addressed to it.
+	s.applyPendingShares(r.Context(), inviteID, user, true)
+
+	token, sess, err := s.auth.CreateSession(r.Context(), user.ID, r.UserAgent(), s.clientIP(r))
+	if err != nil {
+		s.writeServiceErr(w, r, err)
+		return
+	}
+	s.setSessionCookie(w, r, token, sess.ExpiresAt)
+	writeJSON(w, http.StatusOK, sessionDTO{User: toUserDTO(user), CSRFToken: sess.CSRFToken})
 }
 
 func displayNameOnly(u *auth.User) string {

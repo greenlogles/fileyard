@@ -216,17 +216,20 @@ func (s *Service) AddInviteShare(ctx context.Context, inviteID, spaceID, path, r
 // itself addressed to this email. An open invite (no address) lets its bearer
 // choose any email at signup, and nothing proves they own it; following the
 // address there would hand them whatever was shared with the real owner.
-func (s *Service) TakePendingShares(ctx context.Context, inviteID, email string) ([]PendingShare, error) {
+// proven says the caller has independently confirmed the address (the
+// emailed confirmation link was followed), which unlocks the same collection.
+func (s *Service) TakePendingShares(ctx context.Context, inviteID, email string, proven bool) ([]PendingShare, error) {
 	email = strings.ToLower(strings.TrimSpace(email))
 	var invitedEmail string
 	if err := s.db.QueryRowContext(ctx,
-		`SELECT email FROM invites WHERE id = ?`, inviteID).Scan(&invitedEmail); err != nil {
+		`SELECT email FROM invites WHERE id = ?`, inviteID).Scan(&invitedEmail); err != nil &&
+		!errors.Is(err, sql.ErrNoRows) {
 		return nil, fmt.Errorf("look up accepted invite: %w", err)
 	}
 	// Left empty for an open or mismatched invite, which switches off the
 	// second clause below.
 	matchEmail := ""
-	if invitedEmail != "" && strings.ToLower(strings.TrimSpace(invitedEmail)) == email {
+	if proven || (invitedEmail != "" && strings.ToLower(strings.TrimSpace(invitedEmail)) == email) {
 		matchEmail = email
 	}
 	rows, err := s.db.QueryContext(ctx, `

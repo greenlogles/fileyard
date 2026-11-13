@@ -177,3 +177,93 @@ func TestSpaceStorageDetailsAreForManagers(t *testing.T) {
 		t.Errorf("manager response = %s; want bucket details", body)
 	}
 }
+
+func TestOpenInviteRequiresEmailConfirmationWhenMailWorks(t *testing.T) {
+	ctx := context.Background()
+	d := dbtest.Open(t)
+	log := slog.New(slog.NewTextHandler(io.Discard, nil))
+	as := auth.NewService(d)
+	admin, _ := as.CreateUser(ctx, "admin@example.com", "password123", "Admin", true)
+	sps := space.NewService(d, t.TempDir())
+	team, err := sps.Create(ctx, "Team", admin.ID, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Access promised to carol@ before she had an account.
+	addressed, _ := as.CreateInvite(ctx, admin.ID, "carol@example.com", false)
+	if err := as.AddInviteShare(ctx, addressed.ID, team.ID, "", "viewer", admin.ID); err != nil {
+		t.Fatal(err)
+	}
+	open, _ := as.CreateInvite(ctx, admin.ID, "", false)
+
+	const base = "https://files.example.com"
+	m := &bodyMailer{ch: make(chan string, 4)}
+	srv := New(Deps{Config: config.Config{BaseURL: base}, Log: log, Auth: as, Spaces: sps,
+		Notify: notify.NewService(d, m, base, log), UI: http.NotFoundHandler()}).Handler()
+	post := func(path, body, contentType string) *httptest.ResponseRecorder {
+		r := httptest.NewRequest(http.MethodPost, path, strings.NewReader(body))
+		if contentType != "" {
+			r.Header.Set("Content-Type", contentType)
+		}
+		w := httptest.NewRecorder()
+		srv.ServeHTTP(w, r)
+		return w
+	}
+	hasSession := func(w *httptest.ResponseRecorder) bool {
+		for _, c := range w.Result().Cookies() {
+			if c.Name == sessionCookie && c.Value != "" {
+				return true
+			}
+		}
+		return false
+	}
+
+	w := post("/api/auth/invite/"+open.Token, `{"email":"carol@example.com","password":"password123"}`, "application/json")
+	if w.Code != http.StatusAccepted || hasSession(w) {
+		t.Fatalf("open invite accept = %d, session %v; want 202 and no session. body %s", w.Code, hasSession(w), w.Body.String())
+	}
+	var token string
+	select {
+	case body := <-m.ch:
+		i := strings.Index(body, base+"/verify-email/")
+		if i < 0 {
+			t.Fatalf("verification email has no link on the base URL:\n%s", body)
+		}
+		token = strings.Fields(body[i+len(base+"/verify-email/"):])[0]
+	case <-time.After(2 * time.Second):
+		t.Fatal("no verification email sent")
+	}
+
+	w = post("/api/auth/login", `{"email":"carol@example.com","password":"password123"}`, "application/json")
+	if w.Code != http.StatusForbidden || !strings.Contains(w.Body.String(), `"verificationRequired":true`) || hasSession(w) {
+		t.Fatalf("login before confirming = %d %s", w.Code, w.Body.String())
+	}
+
+	// A plain cross-site form cannot set a JSON content type.
+	if w = post("/api/auth/verify-email/"+token, "", "application/x-www-form-urlencoded"); w.Code != http.StatusUnsupportedMediaType {
+		t.Fatalf("form-encoded confirm = %d, want 415", w.Code)
+	}
+	w = post("/api/auth/verify-email/"+token, `{}`, "application/json")
+	if w.Code != http.StatusOK || !hasSession(w) {
+		t.Fatalf("confirm = %d, session %v; body %s", w.Code, hasSession(w), w.Body.String())
+	}
+
+	carol, err := as.GetUserByEmail(ctx, "carol@example.com")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if role, err := sps.Resolve(ctx, carol.ID, team.ID, ""); err != nil || role != space.RoleViewer {
+		t.Errorf("pending share after confirmation: role %q err %v, want viewer", role, err)
+	}
+	mine, err := sps.ListForUser(ctx, carol.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	personal := false
+	for _, sp := range mine {
+		personal = personal || (sp.IsPersonal && sp.OwnerID == carol.ID)
+	}
+	if !personal {
+		t.Error("no personal space after confirmation")
+	}
+}

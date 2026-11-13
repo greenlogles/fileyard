@@ -96,6 +96,16 @@ folder to an address that is not registered creates an invitation carrying that
 access, emailed when SMTP is set (otherwise the link is shown to you to send).
 The access is granted when they sign up.
 
+**Open invites and email confirmation** — an invite issued without an address lets
+whoever holds the link choose one. With SMTP configured, such an account cannot
+sign in until the person follows a confirmation link sent to that address (valid
+24 hours, reissued by signing in); until then it has no personal space and
+receives none of the access waiting for that address. An unconfirmed account is
+removed when its link expires, and an admin-created account or an invite
+addressed to the same email replaces it immediately. Without SMTP there is no way
+to prove the address, so an open-invite account is active at once but never
+collects access that was shared to its email before it existed.
+
 **Audit log** — sign-ins, shares, and admin actions, filterable in the admin
 panel, kept queryable for a configurable window and then rotated to monthly JSONL
 files you can grep or ship elsewhere.

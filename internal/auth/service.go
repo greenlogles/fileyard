@@ -64,6 +64,10 @@ type User struct {
 	// MustChangePassword is set when someone else chose the password. The
 	// session works only for replacing it until it is cleared.
 	MustChangePassword bool
+	// EmailVerifyPending marks an account whose address is unproven (created
+	// through an open invite while email is configured). It cannot sign in and
+	// is invisible to lookups by email until confirmed.
+	EmailVerifyPending bool
 }
 
 type Session struct {
@@ -123,6 +127,11 @@ func (s *Service) CreateUser(ctx context.Context, email, password, displayName s
 		IsAdmin:     isAdmin,
 		CreatedAt:   db.ToTime(now),
 	}
+	// Every caller of CreateUser vouches for the address (admin, setup, SSO
+	// with a verified email), so it outranks an unconfirmed claim on it.
+	if err := supersedeUnverified(ctx, s.db, email); err != nil {
+		return nil, err
+	}
 	_, err = s.db.ExecContext(ctx, `
 		INSERT INTO users (id, email, email_lower, display_name, password_hash, is_admin, disabled, created_at, updated_at)
 		VALUES (?, ?, ?, ?, ?, ?, 0, ?, ?)`,
@@ -141,7 +150,11 @@ func (s *Service) GetUser(ctx context.Context, id string) (*User, error) {
 }
 
 func (s *Service) GetUserByEmail(ctx context.Context, email string) (*User, error) {
-	return s.scanUser(s.db.QueryRowContext(ctx, selectUser+` WHERE email_lower = ?`, strings.ToLower(strings.TrimSpace(email))))
+	// An unconfirmed account does not own its address yet. Hiding it here makes
+	// every caller -- sharing, password reset, invites, SSO linking -- treat
+	// the address as unclaimed, which is what it is.
+	return s.scanUser(s.db.QueryRowContext(ctx, selectUser+` WHERE email_lower = ? AND email_verify_pending = 0`,
+		strings.ToLower(strings.TrimSpace(email))))
 }
 
 func (s *Service) ListUsers(ctx context.Context) ([]User, error) {
@@ -324,11 +337,13 @@ func (s *Service) Authenticate(ctx context.Context, email, password, rateKey str
 		createdAt   int64
 		quotaBytes  int64
 		mustChange  int
+		pending     int
 	)
 	err := s.db.QueryRowContext(ctx, `
-		SELECT id, email, display_name, password_hash, is_admin, disabled, created_at, quota_bytes, must_change_password
+		SELECT id, email, display_name, password_hash, is_admin, disabled, created_at, quota_bytes,
+		       must_change_password, email_verify_pending
 		FROM users WHERE email_lower = ?`, emailLower).
-		Scan(&id, &emailStored, &displayName, &hash, &isAdmin, &disabled, &createdAt, &quotaBytes, &mustChange)
+		Scan(&id, &emailStored, &displayName, &hash, &isAdmin, &disabled, &createdAt, &quotaBytes, &mustChange, &pending)
 
 	if errors.Is(err, sql.ErrNoRows) {
 		// Hash a dummy password anyway. Returning immediately makes an unknown
@@ -356,6 +371,12 @@ func (s *Service) Authenticate(ctx context.Context, email, password, rateKey str
 
 	s.clearIPFailures(ctx, ipKeyPrefix+rateKey)
 	s.clearFailures(ctx, "user:"+emailLower)
+
+	// After the password, like disabled: only the holder of the password
+	// learns the account is waiting for confirmation.
+	if pending == 1 {
+		return nil, ErrEmailUnverified
+	}
 
 	// Transparently upgrade a hash made with weaker parameters.
 	if NeedsRehash(hash, s.params) {
@@ -621,6 +642,14 @@ func (s *Service) PurgeExpired(ctx context.Context) error {
 		// after the lock ends lets it go -- purging it sooner would unblock it.
 		{"login attempts", `DELETE FROM login_attempts WHERE last_failed < ? AND strikes = 0`,
 			[]any{now - failureWindow.Milliseconds()}},
+		// An unconfirmed account whose every link has expired: the address was
+		// never proved, so the claim on it lapses and frees it for its owner.
+		// Pending accounts have no personal space or shares, so nothing else
+		// is left behind.
+		{"unconfirmed accounts", `DELETE FROM users WHERE email_verify_pending = 1 AND created_at < ?
+			AND NOT EXISTS (SELECT 1 FROM email_verifications v WHERE v.user_id = users.id AND v.expires_at >= ?)`,
+			[]any{now - VerifyTTL.Milliseconds(), now}},
+		{"email verifications", `DELETE FROM email_verifications WHERE expires_at < ?`, []any{now}},
 		{"login strikes", `DELETE FROM login_attempts WHERE last_failed < ? AND (locked_until IS NULL OR locked_until < ?)`,
 			[]any{now - strikeDecay.Milliseconds(), now - strikeDecay.Milliseconds()}},
 	}
@@ -634,7 +663,7 @@ func (s *Service) PurgeExpired(ctx context.Context) error {
 
 // ---------------------------------------------------------------- helpers
 
-const selectUser = `SELECT id, email, display_name, is_admin, disabled, created_at, quota_bytes, must_change_password FROM users`
+const selectUser = `SELECT id, email, display_name, is_admin, disabled, created_at, quota_bytes, must_change_password, email_verify_pending FROM users`
 
 type rowScanner interface{ Scan(dest ...any) error }
 
@@ -644,11 +673,11 @@ func (s *Service) scanUser(row rowScanner) (*User, error) {
 
 func scanUserRow(row rowScanner) (*User, error) {
 	var (
-		u                          User
-		isAdmin, disabled, mustChg int
-		createdAt                  int64
+		u                                   User
+		isAdmin, disabled, mustChg, pending int
+		createdAt                           int64
 	)
-	err := row.Scan(&u.ID, &u.Email, &u.DisplayName, &isAdmin, &disabled, &createdAt, &u.QuotaBytes, &mustChg)
+	err := row.Scan(&u.ID, &u.Email, &u.DisplayName, &isAdmin, &disabled, &createdAt, &u.QuotaBytes, &mustChg, &pending)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, ErrNotFound
 	}
@@ -658,6 +687,7 @@ func scanUserRow(row rowScanner) (*User, error) {
 	u.IsAdmin = isAdmin == 1
 	u.Disabled = disabled == 1
 	u.MustChangePassword = mustChg == 1
+	u.EmailVerifyPending = pending == 1
 	u.CreatedAt = db.ToTime(createdAt)
 	return &u, nil
 }
