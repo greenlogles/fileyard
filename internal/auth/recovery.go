@@ -211,13 +211,30 @@ func (s *Service) AddInviteShare(ctx context.Context, inviteID, spaceID, path, r
 // TakePendingShares returns and removes everything waiting for this address:
 // the shares on the invite just accepted, plus those on any other unused invite
 // to the same address, so a second share sent before signup is not lost.
+//
+// Shares on other invites are collected only when the accepted invite was
+// itself addressed to this email. An open invite (no address) lets its bearer
+// choose any email at signup, and nothing proves they own it; following the
+// address there would hand them whatever was shared with the real owner.
 func (s *Service) TakePendingShares(ctx context.Context, inviteID, email string) ([]PendingShare, error) {
+	email = strings.ToLower(strings.TrimSpace(email))
+	var invitedEmail string
+	if err := s.db.QueryRowContext(ctx,
+		`SELECT email FROM invites WHERE id = ?`, inviteID).Scan(&invitedEmail); err != nil {
+		return nil, fmt.Errorf("look up accepted invite: %w", err)
+	}
+	// Left empty for an open or mismatched invite, which switches off the
+	// second clause below.
+	matchEmail := ""
+	if invitedEmail != "" && strings.ToLower(strings.TrimSpace(invitedEmail)) == email {
+		matchEmail = email
+	}
 	rows, err := s.db.QueryContext(ctx, `
 		SELECT sh.id, sh.space_id, sh.path, sh.role, sh.created_by
 		FROM invite_shares sh JOIN invites i ON i.id = sh.invite_id
 		WHERE sh.invite_id = ?
-		   OR (lower(i.email) = ? AND i.accepted_at IS NULL AND i.expires_at > ?)`,
-		inviteID, strings.ToLower(strings.TrimSpace(email)), db.Now())
+		   OR (? <> '' AND lower(i.email) = ? AND i.accepted_at IS NULL AND i.expires_at > ?)`,
+		inviteID, matchEmail, matchEmail, db.Now())
 	if err != nil {
 		return nil, fmt.Errorf("list pending shares: %w", err)
 	}

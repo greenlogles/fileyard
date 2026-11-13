@@ -9,9 +9,15 @@ import (
 
 	"github.com/greenlogles/fileyard/internal/db"
 	"github.com/greenlogles/fileyard/internal/dbtest"
+	"github.com/greenlogles/fileyard/internal/space"
 )
 
 func newTestService(t *testing.T) *Service {
+	s, _ := newTestServiceDB(t)
+	return s
+}
+
+func newTestServiceDB(t *testing.T) (*Service, *db.DB) {
 	t.Helper()
 	ctx := context.Background()
 	d := dbtest.Open(t)
@@ -27,7 +33,57 @@ func newTestService(t *testing.T) *Service {
 		VALUES ('sp1', 'sp1', 'Space', 'u1', 0, 0)`); err != nil {
 		t.Fatal(err)
 	}
-	return NewService(d)
+	// A link is valid only while its creator manages the target, so the
+	// creator has to be what space creation makes the owner: a manager.
+	if _, err := d.ExecContext(ctx, `
+		INSERT INTO space_members (space_id, user_id, role, created_at)
+		VALUES ('sp1', 'u1', 'manager', 0)`); err != nil {
+		t.Fatal(err)
+	}
+	return NewService(d, space.NewService(d, t.TempDir())), d
+}
+
+// A link lends its creator's authority to anyone holding the URL, so it must
+// stop working when that authority ends -- not only when the account is
+// deleted.
+func TestLinkLapsesWithCreatorAccess(t *testing.T) {
+	cases := []struct {
+		name   string
+		revoke string
+	}{
+		{"removed from space", `DELETE FROM space_members WHERE user_id = 'u2'`},
+		{"demoted to editor", `UPDATE space_members SET role = 'editor' WHERE user_id = 'u2'`},
+		{"account disabled", `UPDATE users SET disabled = 1 WHERE id = 'u2'`},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			ctx := context.Background()
+			s, d := newTestServiceDB(t)
+			if _, err := d.ExecContext(ctx, `
+				INSERT INTO users (id, email, email_lower, password_hash, created_at, updated_at)
+				VALUES ('u2', 'm@b.com', 'm@b.com', 'x', 0, 0)`); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := d.ExecContext(ctx, `
+				INSERT INTO space_members (space_id, user_id, role, created_at)
+				VALUES ('sp1', 'u2', 'manager', 0)`); err != nil {
+				t.Fatal(err)
+			}
+			l, err := s.Create(ctx, "sp1", "Photos", "u2", Options{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := s.Resolve(ctx, l.Token, ""); err != nil {
+				t.Fatalf("fresh link: %v", err)
+			}
+			if _, err := d.ExecContext(ctx, c.revoke); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := s.Resolve(ctx, l.Token, ""); !errors.Is(err, ErrNotFound) {
+				t.Fatalf("after creator %s: err = %v, want ErrNotFound", c.name, err)
+			}
+		})
+	}
 }
 
 func TestCreateAndResolve(t *testing.T) {

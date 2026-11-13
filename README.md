@@ -193,7 +193,7 @@ Every flag has a `FILEYARD_`-prefixed environment variable.
 | `--login-allow-private` | `FILEYARD_LOGIN_ALLOW_PRIVATE` | `true` | Keep the built-in private and loopback ranges on that list. Set `false` behind a proxy that does not pass the client address |
 | — | `FILEYARD_ADMIN_EMAIL` / `_PASSWORD` | — | Creates the first admin, applied only while no users exist |
 | — | `FILEYARD_SETUP_TOKEN` | — | Enables browser first-run setup and protects it with this one-time token (16+ characters) |
-| — | `FILEYARD_SMTP_HOST` / `_PORT` / `_USER` / `_PASS` / `_FROM` | — | Optional. Sends notification, invite, password-reset and two-factor emails. Nothing breaks when unset — invites fall back to a link you copy yourself, and password reset is replaced by an admin-set temporary password |
+| — | `FILEYARD_SMTP_HOST` / `_PORT` / `_USER` / `_PASS` / `_FROM` | — | Optional. Sends notification, invite, password-reset and two-factor emails. Requires `FILEYARD_BASE_URL`, so emailed links cannot be redirected by a forged `Host` header. Nothing breaks when unset — invites fall back to a link you copy yourself, and password reset is replaced by an admin-set temporary password |
 
 Behind a reverse proxy, set `--base-url` so share links are correct, and do not
 buffer or impose a request timeout on `/mcp`, `/api/spaces/*/zip`, or file

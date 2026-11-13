@@ -90,14 +90,13 @@ func (s *Server) serveContent(w http.ResponseWriter, r *http.Request, entry *fil
 	h.Set("Accept-Ranges", "bytes")
 	h.Set("Last-Modified", entry.ModTime.UTC().Format(http.TimeFormat))
 
-	contentType := entry.MimeType
-	if !inline {
-		contentType = "application/octet-stream"
-	} else if isRiskyInline(entry.Ext) {
-		// HTML and SVG uploaded by one user and opened by another would run in
-		// this origin. The CSP blocks scripts, but forcing a download is the
-		// stronger guarantee and costs nothing.
-		contentType = "text/plain; charset=utf-8"
+	contentType := "application/octet-stream"
+	if inline {
+		if ct, ok := files.InlineContentType(entry.Ext); ok {
+			contentType = ct
+		} else {
+			inline = false
+		}
 	}
 	h.Set("Content-Type", contentType)
 	h.Set("Content-Disposition", contentDisposition(entry.Name, inline))
@@ -118,14 +117,6 @@ func (s *Server) serveContent(w http.ResponseWriter, r *http.Request, entry *fil
 	}
 	h.Set("Content-Length", strconv.FormatInt(entry.Size, 10))
 	io.Copy(w, rc)
-}
-
-func isRiskyInline(ext string) bool {
-	switch ext {
-	case "html", "htm", "svg", "xhtml", "xml":
-		return true
-	}
-	return false
 }
 
 // contentDisposition encodes the filename twice: a sanitized ASCII form for old

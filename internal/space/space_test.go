@@ -454,3 +454,107 @@ func TestVersioningSupportedFailsClosed(t *testing.T) {
 		t.Error("the server default overrode a backend that cannot keep history")
 	}
 }
+
+// AddMember is an upsert, so without a guard "adding" the owner with a lower
+// role demotes them below the level needed to manage their own space.
+func TestOwnerCannotBeDemoted(t *testing.T) {
+	ctx := context.Background()
+	f := newFixture(t)
+
+	for _, role := range []Role{RoleViewer, RoleEditor} {
+		if err := f.svc.AddMember(ctx, f.space.ID, f.alice.ID, role); !errors.Is(err, ErrOwnerRoleChange) {
+			t.Errorf("demoting owner to %s gave %v, want ErrOwnerRoleChange", role, err)
+		}
+	}
+	if role, err := f.svc.Resolve(ctx, f.alice.ID, f.space.ID, ""); err != nil || role != RoleManager {
+		t.Errorf("owner role = %q, %v; want manager", role, err)
+	}
+	if err := f.svc.AddMember(ctx, f.space.ID, f.bob.ID, RoleViewer); err != nil {
+		t.Errorf("adding a non-owner member: %v", err)
+	}
+}
+
+// A grant is the creator's authority passed on. When the creator loses it,
+// everyone they shared with must lose it too -- including through a chain of
+// re-shares -- and the grant must also drop out of ListGrantsForUser, which
+// search and MCP use to decide what a user can see.
+func TestGrantLapsesWithCreatorAuthority(t *testing.T) {
+	cases := []struct {
+		name   string
+		revoke func(ctx context.Context, f *fixture, carol *auth.User) error
+	}{
+		{"creator removed", func(ctx context.Context, f *fixture, carol *auth.User) error {
+			return f.svc.RemoveMember(ctx, f.space.ID, f.bob.ID)
+		}},
+		{"creator demoted", func(ctx context.Context, f *fixture, carol *auth.User) error {
+			return f.svc.AddMember(ctx, f.space.ID, f.bob.ID, RoleEditor)
+		}},
+		{"creator disabled", func(ctx context.Context, f *fixture, carol *auth.User) error {
+			return f.auth.SetDisabled(ctx, f.bob.ID, true)
+		}},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			ctx := context.Background()
+			f := newFixture(t)
+			carol, err := f.auth.CreateUser(ctx, "carol@example.com", "password123", "Carol", false)
+			if err != nil {
+				t.Fatal(err)
+			}
+			dave, err := f.auth.CreateUser(ctx, "dave@example.com", "password123", "Dave", false)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := f.svc.AddMember(ctx, f.space.ID, f.bob.ID, RoleManager); err != nil {
+				t.Fatal(err)
+			}
+			// bob -> carol (manager on Photos) -> dave (viewer on Photos/2026)
+			if _, err := f.svc.AddGrant(ctx, f.space.ID, "Photos", carol.ID, RoleManager, f.bob.ID); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := f.svc.AddGrant(ctx, f.space.ID, "Photos/2026", dave.ID, RoleViewer, carol.ID); err != nil {
+				t.Fatal(err)
+			}
+			for _, u := range []*auth.User{carol, dave} {
+				if _, err := f.svc.Resolve(ctx, u.ID, f.space.ID, "Photos/2026"); err != nil {
+					t.Fatalf("%s before revocation: %v", u.Email, err)
+				}
+			}
+
+			if err := c.revoke(ctx, f, carol); err != nil {
+				t.Fatal(err)
+			}
+			for _, u := range []*auth.User{carol, dave} {
+				if _, err := f.svc.Resolve(ctx, u.ID, f.space.ID, "Photos/2026"); !errors.Is(err, ErrForbidden) {
+					t.Errorf("%s kept access after %s: %v", u.Email, c.name, err)
+				}
+				gs, err := f.svc.ListGrantsForUser(ctx, u.ID)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if len(gs) != 0 {
+					t.Errorf("%s still lists %d grants after %s", u.Email, len(gs), c.name)
+				}
+			}
+		})
+	}
+}
+
+// Two grantees vouching for each other must not keep a dead chain alive.
+func TestGrantCycleDoesNotVouchForItself(t *testing.T) {
+	ctx := context.Background()
+	f := newFixture(t)
+	carol, err := f.auth.CreateUser(ctx, "carol@example.com", "password123", "Carol", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.svc.AddGrant(ctx, f.space.ID, "Photos", f.bob.ID, RoleManager, carol.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.svc.AddGrant(ctx, f.space.ID, "Photos", carol.ID, RoleManager, f.bob.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.svc.Resolve(ctx, f.bob.ID, f.space.ID, "Photos"); !errors.Is(err, ErrForbidden) {
+		t.Errorf("cyclic grants granted access: %v", err)
+	}
+}

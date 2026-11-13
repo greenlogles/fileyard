@@ -118,13 +118,13 @@ func run(args []string) error {
 		WithQuota(quotaSvc)
 	trashSvc := files.NewTrashService(fileSvc, database, cfg.TrashRetention)
 	uploadSvc := files.NewUploadService(fileSvc, database)
-	linkSvc := share.NewService(database).WithLogger(log)
+	linkSvc := share.NewService(database, spaceSvc).WithLogger(log)
 	thumbGen := thumb.NewGenerator(cfg.ThumbWorkers, cfg.ThumbMaxPixels, log)
 
 	// A Sender with no host configured reports itself disabled, so notify needs
 	// no nil checks and email silently stays off -- the common homelab case.
 	var mailer notify.Mailer = mail.Disabled{}
-	if cfg.SMTPHost != "" && cfg.SMTPFrom != "" {
+	if cfg.MailEnabled() {
 		mailer = mail.New(mail.Config{
 			Host: cfg.SMTPHost, Port: cfg.SMTPPort,
 			User: cfg.SMTPUser, Pass: cfg.SMTPPass, From: cfg.SMTPFrom,

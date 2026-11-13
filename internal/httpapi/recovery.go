@@ -25,7 +25,10 @@ func (s *Server) handleForgotPassword(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, "invalid request body")
 		return
 	}
-	if !s.notify.MailEnabled() {
+	// No BaseURL means the link would be built from the request's Host header,
+	// which the anonymous caller controls. config.validate refuses that
+	// combination at startup; this keeps the handler safe on its own.
+	if !s.notify.MailEnabled() || s.cfg.BaseURL == "" {
 		writeErr(w, http.StatusConflict,
 			"Password reset by email is not available because this server has no email configured. Ask an administrator to set a temporary password for you.")
 		return

@@ -428,6 +428,9 @@ var editableEnv = map[string]string{
 // therefore safe to edit at runtime.
 func (c Config) PinnedBy(name string) string { return c.pinned[name] }
 
+// MailEnabled reports whether SMTP is configured enough to send anything.
+func (c Config) MailEnabled() bool { return c.SMTPHost != "" && c.SMTPFrom != "" }
+
 // Editable reports whether the admin panel may change this setting.
 func (c Config) Editable(name string) bool {
 	_, ok := editableEnv[name]
@@ -488,6 +491,16 @@ func (c *Config) validate() error {
 	}
 	if c.VersionRetention < 0 {
 		return fmt.Errorf("version-retention cannot be negative, got %s", c.VersionRetention)
+	}
+
+	if c.MailEnabled() && c.BaseURL == "" {
+		// Emailed links (password reset, invites) would otherwise be built from
+		// the request's Host header. An unauthenticated forgot-password request
+		// with a forged Host then mails the victim a valid reset token pointing
+		// at the attacker's server. A localhost default is no substitute: it
+		// would put a link in the email that works for nobody.
+		return fmt.Errorf("FILEYARD_BASE_URL is required when SMTP is configured, " +
+			"so emailed reset and invite links cannot be redirected by a forged Host header")
 	}
 
 	if c.OIDCIssuer != "" {

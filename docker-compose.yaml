@@ -126,6 +126,8 @@ services:
 
       # Optional outbound email. Compose reads .env for interpolation but does
       # not pass variables into a container unless they are mapped here.
+      # Setting SMTP requires FILEYARD_BASE_URL: emailed reset and invite links
+      # are never built from the request's Host header.
       FILEYARD_SMTP_HOST: ${FILEYARD_SMTP_HOST:-}
       FILEYARD_SMTP_PORT: ${FILEYARD_SMTP_PORT:-587}
       FILEYARD_SMTP_USER: ${FILEYARD_SMTP_USER:-}

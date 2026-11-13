@@ -161,6 +161,27 @@ func PreviewKind(ext string) string {
 	}
 }
 
+// InlineContentType decides how a file may be rendered when opened in the
+// browser rather than downloaded. It is an allowlist: only media the browser
+// renders without running code in this origin keep their real type. Text and
+// source code -- including HTML, SVG, JavaScript and CSS -- become text/plain,
+// because served with their real type from the app's own origin they would
+// satisfy the CSP's script-src 'self' and run against the viewer's session.
+// Anything else is refused inline (ok=false) and downloads instead.
+//
+// SVG is deliberately not an image here: it is a script-capable document.
+func InlineContentType(ext string) (contentType string, ok bool) {
+	switch {
+	case ext == "svg":
+		return "text/plain; charset=utf-8", true
+	case browserNativeImage[ext], directPlayVideo[ext], previewableAudio[ext], ext == "pdf":
+		return MimeType(ext), true
+	case previewableText[ext]:
+		return "text/plain; charset=utf-8", true
+	}
+	return "", false
+}
+
 // IsVideoContainer reports whether a file is video the UI should mark as
 // present but not directly playable, so the user gets an explanation rather
 // than a silently broken player.

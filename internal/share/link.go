@@ -12,6 +12,7 @@ import (
 
 	"github.com/greenlogles/fileyard/internal/auth"
 	"github.com/greenlogles/fileyard/internal/db"
+	"github.com/greenlogles/fileyard/internal/space"
 	"github.com/greenlogles/fileyard/internal/vfs"
 )
 
@@ -74,12 +75,25 @@ type Options struct {
 }
 
 type Service struct {
-	db  *db.DB
-	log *slog.Logger
+	db     *db.DB
+	access AccessChecker
+	log    *slog.Logger
 }
 
-func NewService(database *db.DB) *Service {
-	return &Service{db: database, log: slog.Default()}
+// AccessChecker is the slice of space.Service a link needs: whether its
+// creator still manages what it points at.
+type AccessChecker interface {
+	Require(ctx context.Context, userID, spaceID, filePath string, need space.Role) (space.Role, error)
+}
+
+// NewService requires access so the creator check cannot be left unwired: a
+// link is the creator's authority lent to anyone holding the URL, and it must
+// lapse when that authority does.
+func NewService(database *db.DB, access AccessChecker) *Service {
+	if access == nil {
+		panic("share.NewService: access checker is required")
+	}
+	return &Service{db: database, access: access, log: slog.Default()}
 }
 
 // WithLogger replaces the logger so best-effort failures stay visible.
@@ -232,13 +246,15 @@ func (s *Service) resolveToken(ctx context.Context, token string) (*Link, string
 		maxDownloads sql.NullInt64
 		createdAt    int64
 		revokedAt    sql.NullInt64
+		creatorOff   int
 	)
 	err := s.db.QueryRowContext(ctx, `
-		SELECT id, space_id, path, mode, password_hash, expires_at, max_downloads,
-		       download_count, created_by, created_at, revoked_at
-		FROM public_links WHERE token_hash = ?`, auth.HashToken(token)).
+		SELECT l.id, l.space_id, l.path, l.mode, l.password_hash, l.expires_at, l.max_downloads,
+		       l.download_count, l.created_by, l.created_at, l.revoked_at, u.disabled
+		FROM public_links l JOIN users u ON u.id = l.created_by
+		WHERE l.token_hash = ?`, auth.HashToken(token)).
 		Scan(&l.ID, &l.SpaceID, &l.Path, &mode, &passwordHash, &expiresAt,
-			&maxDownloads, &l.DownloadCount, &l.CreatedBy, &createdAt, &revokedAt)
+			&maxDownloads, &l.DownloadCount, &l.CreatedBy, &createdAt, &revokedAt, &creatorOff)
 
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, "", ErrNotFound
@@ -269,6 +285,18 @@ func (s *Service) resolveToken(ctx context.Context, token string) (*Link, string
 	}
 	if l.MaxDownloads != nil && l.DownloadCount >= *l.MaxDownloads {
 		return nil, "", ErrExhausted
+	}
+	// The creator must still be able to publish this today. Reported as
+	// not-found, like any other unavailable link, so a visitor learns nothing
+	// about what happened to the person who shared it.
+	if creatorOff == 1 {
+		return nil, "", ErrNotFound
+	}
+	if _, err := s.access.Require(ctx, l.CreatedBy, l.SpaceID, l.Path, space.RoleManager); err != nil {
+		if errors.Is(err, space.ErrForbidden) || errors.Is(err, space.ErrNotFound) {
+			return nil, "", ErrNotFound
+		}
+		return nil, "", fmt.Errorf("check share creator access: %w", err)
 	}
 	return &l, passwordHash, nil
 }

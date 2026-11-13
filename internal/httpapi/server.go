@@ -761,7 +761,8 @@ func (s *Server) writeServiceErr(w http.ResponseWriter, r *http.Request, err err
 		writeErr(w, http.StatusConflict, err.Error())
 	case errors.Is(err, auth.ErrEmailTaken):
 		writeErr(w, http.StatusConflict, "that email is already registered")
-	case errors.Is(err, auth.ErrLastAdmin), errors.Is(err, space.ErrOwnerRemoval):
+	case errors.Is(err, auth.ErrLastAdmin), errors.Is(err, space.ErrOwnerRemoval),
+		errors.Is(err, space.ErrOwnerRoleChange):
 		writeErr(w, http.StatusConflict, err.Error())
 	case errors.Is(err, thumb.ErrUnsupported):
 		writeErr(w, http.StatusUnsupportedMediaType, "no preview available for this format")
