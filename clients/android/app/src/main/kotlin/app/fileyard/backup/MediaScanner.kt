@@ -15,7 +15,36 @@ data class MediaItem(
     val takenAt: Long,
     val mimeType: String,
     val isVideo: Boolean,
+    val folder: FolderRef = FolderRef("", ""),
 )
+
+/**
+ * The folder an item sits in: MediaStore's bucket id (empty when it has none)
+ * and its path relative to the volume, e.g. "DCIM/Camera/".
+ */
+data class FolderRef(val id: String, val path: String) {
+    /**
+     * Null [chosen] means no choice was ever made, which backs up every folder:
+     * that was the only behaviour before the choice existed, and an update must
+     * not quietly stop backing anything up.
+     */
+    fun isChosen(chosen: Set<String>?): Boolean = chosen == null || id in chosen
+}
+
+/** A folder on the device holding media, as offered in the backup settings. */
+data class DeviceFolder(val id: String, val name: String, val path: String, val count: Int)
+
+/** Groups media by folder, most populated first, for choosing what to back up. */
+fun foldersOf(refs: List<FolderRef>): List<DeviceFolder> =
+    refs.groupBy { it.id }.map { (id, inFolder) ->
+        val path = inFolder.first().path
+        DeviceFolder(
+            id = id,
+            name = path.trimEnd('/').substringAfterLast('/').ifEmpty { "Storage root" },
+            path = path,
+            count = inFolder.size,
+        )
+    }.sortedWith(compareByDescending<DeviceFolder> { it.count }.thenBy { it.path.lowercase() })
 
 /**
  * Enumerates the camera roll.
@@ -33,7 +62,12 @@ data class MediaItem(
 class MediaScanner(context: Context) {
     private val resolver = context.applicationContext.contentResolver
 
-    fun scan(includeVideo: Boolean): List<MediaItem> {
+    fun scan(includeVideo: Boolean, folders: Set<String>? = null): List<MediaItem> =
+        scanAll(includeVideo).filter { it.folder.isChosen(folders) }
+
+    fun folders(includeVideo: Boolean): List<DeviceFolder> = foldersOf(scanAll(includeVideo).map { it.folder })
+
+    private fun scanAll(includeVideo: Boolean): List<MediaItem> {
         val out = mutableListOf<MediaItem>()
         out += query(
             MediaStore.Images.Media.EXTERNAL_CONTENT_URI,
@@ -61,6 +95,8 @@ class MediaScanner(context: Context) {
             MediaStore.MediaColumns.MIME_TYPE,
             MediaStore.MediaColumns.DATE_MODIFIED,
             takenColumn,
+            MediaStore.MediaColumns.BUCKET_ID,
+            MediaStore.MediaColumns.RELATIVE_PATH,
         )
         val out = mutableListOf<MediaItem>()
         resolver.query(collection, columns, null, null, null)?.use { c ->
@@ -70,6 +106,8 @@ class MediaScanner(context: Context) {
             val mimeIdx = c.getColumnIndexOrThrow(MediaStore.MediaColumns.MIME_TYPE)
             val modIdx = c.getColumnIndexOrThrow(MediaStore.MediaColumns.DATE_MODIFIED)
             val takenIdx = c.getColumnIndex(takenColumn)
+            val bucketIdx = c.getColumnIndexOrThrow(MediaStore.MediaColumns.BUCKET_ID)
+            val relIdx = c.getColumnIndexOrThrow(MediaStore.MediaColumns.RELATIVE_PATH)
 
             while (c.moveToNext()) {
                 val id = c.getLong(idIdx)
@@ -95,6 +133,7 @@ class MediaScanner(context: Context) {
                     takenAt = taken,
                     mimeType = c.getString(mimeIdx).orEmpty(),
                     isVideo = isVideo,
+                    folder = FolderRef(c.getString(bucketIdx).orEmpty(), c.getString(relIdx).orEmpty()),
                 )
             }
         }

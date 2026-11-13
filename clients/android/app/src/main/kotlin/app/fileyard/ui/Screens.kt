@@ -12,7 +12,9 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
@@ -105,9 +107,11 @@ fun SignInScreen(vm: AppViewModel) {
     var code by remember { mutableStateOf("") }
     val needsCode = vm.challenge != null
 
+    // Outside the Scaffold, so nothing else keeps it clear of the system bars.
     Column(
         Modifier
             .fillMaxSize()
+            .safeDrawingPadding()
             .padding(24.dp)
             .verticalScroll(rememberScrollState()),
         verticalArrangement = Arrangement.spacedBy(12.dp),
@@ -198,6 +202,11 @@ fun HomeScreen(vm: AppViewModel) {
                 Icon(Icons.Outlined.Refresh, contentDescription = null)
                 Text(" Retry")
             }
+            // Without this a wrong address, a revoked token or an unreachable
+            // server is a dead end: Retry repeats the same failing request.
+            TextButton(onClick = { vm.signOut() }, modifier = Modifier.padding(top = 4.dp)) {
+                Text("Change server or sign out")
+            }
         }
     }
 }
@@ -228,6 +237,17 @@ fun SettingsScreen(vm: AppViewModel, onRequestPermissions: () -> Unit, onBack: (
     var video by remember { mutableStateOf(prefs.includeVideo) }
     var folder by remember { mutableStateOf(prefs.backupFolder) }
     var pickingSpace by remember { mutableStateOf(false) }
+    var choosingFolders by remember { mutableStateOf(false) }
+    LaunchedEffect(Unit) { vm.loadDeviceFolders() }
+
+    if (choosingFolders) {
+        FolderChooser(
+            folders = vm.deviceFolders,
+            chosen = vm.backupFolders,
+            onDismiss = { choosingFolders = false },
+            onSave = { vm.chooseBackupFolders(it); choosingFolders = false },
+        )
+    }
 
     Column(
         Modifier
@@ -317,6 +337,23 @@ fun SettingsScreen(vm: AppViewModel, onRequestPermissions: () -> Unit, onBack: (
                     Text("Include videos")
                     Switch(checked = video, onCheckedChange = { video = it; vm.setIncludeVideo(it) })
                 }
+                Row(
+                    Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Column(Modifier.weight(1f)) {
+                        Text("Device folders")
+                        Text(
+                            folderSummary(vm.backupFolders, vm.deviceFolders),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    TextButton(onClick = { onRequestPermissions(); vm.loadDeviceFolders(); choosingFolders = true }) {
+                        Text("Choose")
+                    }
+                }
 
                 HorizontalDivider()
                 Text(
@@ -337,6 +374,77 @@ fun SettingsScreen(vm: AppViewModel, onRequestPermissions: () -> Unit, onBack: (
         if (vm.busy) CircularProgressIndicator()
         vm.error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
     }
+}
+
+private fun folderSummary(chosen: Set<String>?, folders: List<app.fileyard.backup.DeviceFolder>?): String {
+    if (chosen == null) return "Every folder with photos or videos"
+    val names = folders.orEmpty().filter { it.id in chosen }.map { it.name }
+    return when {
+        names.isEmpty() -> "None of the folders on this device"
+        names.size <= 3 -> names.joinToString(", ")
+        else -> names.take(2).joinToString(", ") + " and ${names.size - 2} more"
+    }
+}
+
+@Composable
+private fun FolderChooser(
+    folders: List<app.fileyard.backup.DeviceFolder>?,
+    chosen: Set<String>?,
+    onDismiss: () -> Unit,
+    onSave: (Set<String>) -> Unit,
+) {
+    // Seeded once the list arrives, so "every folder" shows as every box ticked.
+    var selection by remember(folders) {
+        mutableStateOf(chosen ?: folders.orEmpty().map { it.id }.toSet())
+    }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Folders to back up") },
+        text = {
+            when {
+                folders == null -> CircularProgressIndicator()
+                folders.isEmpty() -> Text("No photos or videos found. If you have not allowed access to photos, allow it and try again.")
+                else -> Column {
+                    Text(
+                        "Folders you leave unticked, and folders created later, are not backed up. Already uploaded files stay on the server.",
+                        style = MaterialTheme.typography.bodySmall,
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        TextButton(onClick = { selection = folders.map { it.id }.toSet() }) { Text("All") }
+                        TextButton(onClick = { selection = emptySet() }) { Text("None") }
+                    }
+                    LazyColumn(Modifier.heightIn(max = 360.dp)) {
+                        items(folders, key = { it.id }) { f ->
+                            Row(
+                                Modifier
+                                    .fillMaxWidth()
+                                    .clickable { selection = if (f.id in selection) selection - f.id else selection + f.id },
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Checkbox(checked = f.id in selection, onCheckedChange = null, modifier = Modifier.padding(8.dp))
+                                Column(Modifier.weight(1f)) {
+                                    Text(f.name, style = MaterialTheme.typography.bodyLarge)
+                                    Text(
+                                        "${f.path.ifEmpty { "/" }} · ${f.count}",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            // An empty choice would leave backup on and doing nothing; turning
+            // it off is the honest way to get that.
+            TextButton(onClick = { onSave(selection) }, enabled = !folders.isNullOrEmpty() && selection.isNotEmpty()) {
+                Text("Save")
+            }
+        },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } },
+    )
 }
 
 @Composable

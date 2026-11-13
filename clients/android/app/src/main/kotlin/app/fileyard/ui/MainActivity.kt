@@ -8,8 +8,14 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
+import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.asPaddingValues
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
+import androidx.compose.ui.unit.dp
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Backup
 import androidx.compose.material.icons.outlined.Folder
@@ -35,6 +41,10 @@ class MainActivity : ComponentActivity() {
         private set
 
     override fun onCreate(savedInstanceState: Bundle?) {
+        // Targeting 35+ already draws behind the status bar, but the icons keep
+        // the platform theme's light colour; this picks them per light/dark mode
+        // so they stay readable over the app's light surface.
+        enableEdgeToEdge()
         super.onCreate(savedInstanceState)
         conflictIntent = intent?.getLongExtra("sync_conflict", -1L) ?: -1L
         setContent {
@@ -103,7 +113,10 @@ private fun App() {
 
     Scaffold(
         bottomBar = {
-            NavigationBar {
+            // Material's 80dp default is roomy for three items; the icons keep
+            // their size and only the padding around them goes.
+            val gestureInset = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
+            NavigationBar(modifier = androidx.compose.ui.Modifier.height(64.dp + gestureInset)) {
                 NavigationBarItem(
                     selected = current is Screen.Sync,
                     onClick = { vm.openSync() },

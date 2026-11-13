@@ -60,7 +60,7 @@ class BackupRunner(
         val spaceId = prefs.backupSpaceId
         if (spaceId.isEmpty()) return Outcome(0, 0, 0, 0, fatal = "no space chosen")
 
-        val all = scanner.scan(prefs.includeVideo)
+        val all = scanner.scan(prefs.includeVideo, prefs.backupFolders)
         val pending = all.filter {
             !queue.isUploaded(it.id, it.size) && queue.failures(it.id) < BackupQueue.MAX_ATTEMPTS
         }

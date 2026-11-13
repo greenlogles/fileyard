@@ -18,6 +18,8 @@ import app.fileyard.OpenCache
 import app.fileyard.Prefs
 import app.fileyard.backup.BackupQueue
 import app.fileyard.backup.BackupWorker
+import app.fileyard.backup.DeviceFolder
+import app.fileyard.backup.MediaScanner
 import app.fileyard.backup.Naming
 import app.fileyard.net.ApiException
 import app.fileyard.net.FileYardClient
@@ -71,6 +73,11 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     var storageSummary by mutableStateOf<StorageSummary?>(null)
         private set
     var backupEnabled by mutableStateOf(prefs.backupEnabled)
+        private set
+    /** Null until loaded; empty when the media permission is missing or there is no media. */
+    var deviceFolders by mutableStateOf<List<DeviceFolder>?>(null)
+        private set
+    var backupFolders by mutableStateOf(prefs.backupFolders)
         private set
     var openRequest by mutableStateOf<OpenRequest?>(null)
         private set
@@ -419,6 +426,22 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
     fun setIncludeVideo(on: Boolean) {
         prefs.includeVideo = on
+        loadDeviceFolders()
+    }
+
+    fun loadDeviceFolders() {
+        viewModelScope.launch {
+            deviceFolders = try {
+                withContext(Dispatchers.IO) { MediaScanner(getApplication()).folders(prefs.includeVideo) }
+            } catch (e: SecurityException) {
+                emptyList()
+            }
+        }
+    }
+
+    fun chooseBackupFolders(ids: Set<String>) {
+        prefs.backupFolders = ids
+        backupFolders = ids
     }
 
     /**
