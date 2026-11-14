@@ -9,6 +9,9 @@ import org.junit.Test
 import app.fileyard.net.ApiException
 import app.fileyard.net.FileYardClient
 import app.fileyard.net.Uploader
+import app.fileyard.download.Fetch
+import java.io.File
+import java.nio.file.Files
 import java.io.ByteArrayInputStream
 import java.io.IOException
 import java.security.MessageDigest
@@ -226,6 +229,59 @@ class ProtocolTest : ServerTest() {
         assertEquals("https://files.example.com/", FileYardClient.normalize("https://files.example.com/").toString())
         // A stated https is never downgraded.
         assertTrue(FileYardClient.normalize("https://x.example.com").isHttps)
+    }
+
+    @Test
+    fun `an interrupted download resumes instead of starting over`() {
+        val dir = scratch("dl-resume")
+        val bytes = Random(7).nextBytes(3 * 1024 * 1024)
+        val path = "$dir/resumed.bin"
+        Uploader(client).upload(spaceId, path, bytes.size.toLong()) { ByteArrayInputStream(bytes) }
+
+        val part = File(Files.createTempDirectory("fetch").toFile(), "x.part")
+        val fetch = Fetch(client)
+        fetch.file(spaceId, path, part, stopped = { part.length() >= 1024 * 1024 }) { _, _ -> }
+        val kept = part.length()
+        assertTrue("first attempt should stop part-way, got $kept", kept in 1024 * 1024 until bytes.size)
+
+        var firstReport = -1L
+        fetch.file(spaceId, path, part, stopped = { false }) { received, _ -> if (firstReport < 0) firstReport = received }
+        assertEquals("the second attempt should continue from the kept bytes", kept, firstReport)
+        assertEquals(sha256(bytes), sha256(part.readBytes()))
+    }
+
+    @Test
+    fun `a partial download of a file that changed starts over`() {
+        // If-Range is the guard: resuming against the new version would glue
+        // the old head to the new tail and save it without complaint.
+        val dir = scratch("dl-changed")
+        val path = "$dir/changed.bin"
+        val old = Random(8).nextBytes(2 * 1024 * 1024)
+        Uploader(client).upload(spaceId, path, old.size.toLong()) { ByteArrayInputStream(old) }
+
+        val part = File(Files.createTempDirectory("fetch").toFile(), "x.part")
+        val fetch = Fetch(client)
+        fetch.file(spaceId, path, part, stopped = { part.length() >= 512 * 1024 }) { _, _ -> }
+
+        client.delete(spaceId, path)
+        val new = Random(9).nextBytes(old.size + 4096)
+        Uploader(client).upload(spaceId, path, new.size.toLong()) { ByteArrayInputStream(new) }
+
+        fetch.file(spaceId, path, part, stopped = { false }) { _, _ -> }
+        assertEquals(sha256(new), sha256(part.readBytes()))
+    }
+
+    @Test
+    fun `a zip download streams an archive`() {
+        val dir = scratch("dl-zip")
+        for (n in listOf("a.txt", "b.txt")) {
+            val b = "hello $n".toByteArray()
+            Uploader(client).upload(spaceId, "$dir/$n", b.size.toLong()) { ByteArrayInputStream(b) }
+        }
+        val part = File(Files.createTempDirectory("fetch").toFile(), "x.part")
+        Fetch(client).zip(spaceId, listOf("$dir/a.txt", "$dir/b.txt"), part, stopped = { false }) { _, _ -> }
+        val head = part.readBytes().take(2).map { it.toInt().toChar() }.joinToString("")
+        assertEquals("PK", head)
     }
 
     private fun sha256(b: ByteArray): String =
