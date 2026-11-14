@@ -231,6 +231,28 @@ class FileYardClient(
         return res.body ?: throw IOException("empty response body")
     }
 
+    /**
+     * Opens a file for reading from [offset], as long as it is still the file
+     * whose ETag is [ifRange]. The caller closes the response.
+     *
+     * A 206 continues the earlier bytes. A 200 is the whole file and means the
+     * caller must start over: it changed on the server, or its backend cannot
+     * seek. The server decides that through If-Range, so a partial download is
+     * never completed with bytes from a different version of the file.
+     */
+    fun openFrom(spaceId: String, path: String, offset: Long, ifRange: String?): Response {
+        val url = base.newBuilder()
+            .addPathSegments("api/spaces/$spaceId/file")
+            .addQueryParameter("path", path)
+            .build()
+        val b = Request.Builder().url(url).get()
+        if (offset > 0 && !ifRange.isNullOrEmpty()) {
+            b.header("Range", "bytes=$offset-")
+            b.header("If-Range", ifRange)
+        }
+        return call(b)
+    }
+
     fun hash(spaceId: String, path: String): String {
         val url = base.newBuilder().addPathSegments("api/spaces/$spaceId/hash")
             .addQueryParameter("path", path).build()

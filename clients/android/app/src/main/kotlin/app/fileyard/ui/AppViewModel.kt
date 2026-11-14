@@ -12,7 +12,10 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import android.net.Uri
 import android.provider.OpenableColumns
-import app.fileyard.Downloads
+import androidx.work.WorkInfo
+import androidx.work.WorkManager
+import app.fileyard.download.DownloadWorker
+import java.util.UUID
 import app.fileyard.Notifications
 import app.fileyard.OpenCache
 import app.fileyard.Prefs
@@ -48,6 +51,8 @@ sealed interface Screen {
 data class OpenRequest(val uri: Uri, val mimeType: String)
 data class ConflictComparison(val local: String?, val remote: String?, val note: String)
 data class UploadProgress(val id: String, val name: String, val progress: Int, val done: Boolean)
+/** A background download as the browse screen shows it; [total] is -1 when unknown, as for a zip. */
+data class DownloadProgress(val id: UUID, val name: String, val received: Long, val total: Long, val waiting: Boolean)
 
 class AppViewModel(app: Application) : AndroidViewModel(app) {
     val prefs = Prefs(app)
@@ -217,13 +222,9 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
     fun search(query: String) { searchQuery = query }
 
-    /** Saves a file into the device's Downloads folder and notifies when it's ready to open. */
-    fun download(space: Space, entry: Entry) = work {
-        val saved = client().open(space.id, entry.path).use { body ->
-            Downloads.save(getApplication(), entry.name, entry.mimeType, body.byteStream())
-        }
-        notice = "Saved ${saved.name} to Downloads"
-        Notifications.notifyDownloaded(getApplication(), saved, entry.mimeType)
+    /** Saves a file into the device's Downloads folder in the background; see [DownloadWorker]. */
+    fun download(space: Space, entry: Entry) {
+        DownloadWorker.file(getApplication(), space.id, entry.path, entry.name, entry.mimeType)
     }
 
     /** Downloads into the app cache, then lets Android offer a compatible app. */
@@ -304,14 +305,8 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     fun bulkDownload(space: Space) {
         val paths = selected.toList()
         if (paths.isEmpty()) return
-        work {
-            val saved = client().zip(space.id, paths).use { body ->
-                Downloads.save(getApplication(), "fileyard-export-${System.currentTimeMillis()}.zip", "application/zip", body.byteStream())
-            }
-            notice = "Saved ${saved.name} to Downloads"
-            Notifications.notifyDownloaded(getApplication(), saved, "application/zip")
-            selected = emptySet()
-        }
+        DownloadWorker.zip(getApplication(), space.id, paths, "fileyard-export-${System.currentTimeMillis()}.zip")
+        selected = emptySet()
     }
 
     /**
@@ -400,6 +395,43 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     private fun join(folder: String, relative: String) = if (folder.isEmpty()) relative else "$folder/$relative"
 
     var notice by mutableStateOf<String?>(null)
+
+    var downloads by mutableStateOf<List<DownloadProgress>>(emptyList())
+        private set
+    /** Downloads seen unfinished in this process, so only their completion is announced, once. */
+    private val watchedDownloads = mutableSetOf<UUID>()
+
+    init {
+        viewModelScope.launch(Dispatchers.IO) {
+            try { DownloadWorker.sweep(getApplication()) } catch (_: Exception) {}
+        }
+        viewModelScope.launch {
+            WorkManager.getInstance(app).getWorkInfosByTagFlow(DownloadWorker.TAG).collect { infos ->
+                val unfinished = infos.filterNot { it.state.isFinished }
+                downloads = unfinished.map {
+                    DownloadProgress(
+                        it.id,
+                        DownloadWorker.nameOf(it),
+                        it.progress.getLong(DownloadWorker.KEY_RECEIVED, 0),
+                        it.progress.getLong(DownloadWorker.KEY_TOTAL, -1),
+                        waiting = it.state != WorkInfo.State.RUNNING,
+                    )
+                }
+                infos.filter { it.id in watchedDownloads && it.state.isFinished }.forEach {
+                    val name = it.outputData.getString(DownloadWorker.KEY_NAME) ?: DownloadWorker.nameOf(it)
+                    when (it.state) {
+                        WorkInfo.State.SUCCEEDED -> notice = "Saved $name to Downloads"
+                        WorkInfo.State.FAILED -> error = "$name: ${it.outputData.getString(DownloadWorker.KEY_ERROR) ?: "download failed"}"
+                        else -> {}
+                    }
+                    watchedDownloads -= it.id
+                }
+                watchedDownloads += unfinished.map { it.id }
+            }
+        }
+    }
+
+    fun cancelDownload(id: UUID) = DownloadWorker.cancel(getApplication(), id)
 
     fun up() {
         val s = screen

@@ -7,6 +7,7 @@ import android.content.Context
 import android.content.Intent
 import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
+import java.util.concurrent.atomic.AtomicInteger
 
 /**
  * The "file downloaded" notification.
@@ -18,7 +19,8 @@ import androidx.core.app.NotificationManagerCompat
 object Notifications {
     private const val CHANNEL = "downloads"
     private const val CONFLICT_CHANNEL = "sync-conflicts"
-    private var nextId = DOWNLOAD_ID_BASE
+    // Atomic because downloads now finish on worker threads, several at once.
+    private val nextId = AtomicInteger(DOWNLOAD_ID_BASE)
 
     fun notifyDownloaded(context: Context, saved: SavedDownload, mimeType: String) {
         val manager = NotificationManagerCompat.from(context)
@@ -53,7 +55,25 @@ object Notifications {
         // A fresh id per download rather than one reused id, so downloading a
         // second file does not silently replace the first file's notification
         // before the user has tapped it.
-        manager.notify(nextId++, notification)
+        manager.notify(nextId.getAndIncrement(), notification)
+    }
+
+    /** A download that gave up. Without this its progress notification just vanishes, as it does on success. */
+    fun notifyDownloadFailed(context: Context, name: String, reason: String) {
+        val manager = NotificationManagerCompat.from(context)
+        if (!manager.areNotificationsEnabled()) return
+        context.getSystemService(NotificationManager::class.java).createNotificationChannel(
+            NotificationChannel(CHANNEL, "Downloads", NotificationManager.IMPORTANCE_DEFAULT)
+        )
+        manager.notify(
+            nextId.getAndIncrement(),
+            NotificationCompat.Builder(context, CHANNEL)
+                .setContentTitle(name)
+                .setContentText("Download failed: $reason")
+                .setSmallIcon(android.R.drawable.stat_notify_error)
+                .setAutoCancel(true)
+                .build(),
+        )
     }
 
     fun notifySyncConflict(context: Context, conflictId: Long, mountName: String, path: String) {

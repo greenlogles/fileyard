@@ -732,7 +732,12 @@ fun BrowseScreen(
                 }
             }
 
-            UploadToasts(vm.uploads, Modifier.align(Alignment.BottomCenter).padding(bottom = 88.dp))
+            UploadToasts(
+                vm.uploads,
+                vm.downloads,
+                onCancelDownload = { vm.cancelDownload(it) },
+                modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = 88.dp),
+            )
 
             FloatingActionButton(
                 onClick = { fabOpen = true },
@@ -978,9 +983,51 @@ private fun SheetAction(icon: androidx.compose.ui.graphics.vector.ImageVector, l
 }
 
 @Composable
-private fun UploadToasts(uploads: List<UploadProgress>, modifier: Modifier = Modifier) {
-    if (uploads.isEmpty()) return
+private fun UploadToasts(
+    uploads: List<UploadProgress>,
+    downloads: List<DownloadProgress>,
+    onCancelDownload: (java.util.UUID) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    if (uploads.isEmpty() && downloads.isEmpty()) return
+    val context = LocalContext.current
     Column(modifier.fillMaxWidth().padding(horizontal = 12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        downloads.forEach { d ->
+            Surface(shape = RoundedCornerShape(10.dp), tonalElevation = 4.dp, modifier = Modifier.fillMaxWidth()) {
+                Column(Modifier.padding(start = 10.dp, top = 2.dp, bottom = 10.dp)) {
+                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                        Icon(Icons.Outlined.Download, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Text(
+                            d.name,
+                            style = MaterialTheme.typography.labelMedium,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f).padding(start = 6.dp),
+                        )
+                        val size = { n: Long -> android.text.format.Formatter.formatShortFileSize(context, n) }
+                        Text(
+                            when {
+                                d.waiting -> "Waiting"
+                                d.total > 0 -> "${d.received * 100 / d.total}%"
+                                else -> size(d.received)
+                            },
+                            style = MaterialTheme.typography.labelSmall,
+                        )
+                        IconButton(onClick = { onCancelDownload(d.id) }) {
+                            Icon(Icons.Outlined.Close, contentDescription = "Cancel download")
+                        }
+                    }
+                    if (d.total > 0 && !d.waiting) {
+                        LinearProgressIndicator(
+                            progress = { d.received.toFloat() / d.total },
+                            modifier = Modifier.fillMaxWidth().padding(end = 10.dp),
+                        )
+                    } else {
+                        LinearProgressIndicator(Modifier.fillMaxWidth().padding(end = 10.dp))
+                    }
+                }
+            }
+        }
         uploads.forEach { u ->
             Surface(shape = RoundedCornerShape(10.dp), tonalElevation = 4.dp, modifier = Modifier.fillMaxWidth()) {
                 Column(Modifier.padding(10.dp)) {
