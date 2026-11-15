@@ -394,6 +394,10 @@ a:hover { text-decoration: underline; }
 .dropdown-menu hr { border: 0; border-top: 1px solid var(--border); margin: 4px 0; }
 .upload-dropdown .dropdown-menu { top: calc(100% + 6px); right: 0; }
 .account-menu-wrap .dropdown-menu { bottom: calc(100% + 6px); left: 0; width: 200px; }
+.user-picker .dropdown-menu { top: calc(100% + 4px); left: 0; right: 0; max-height: 260px; overflow-y: auto; }
+.user-picker .dropdown-menu button { flex-direction: column; align-items: flex-start; gap: 1px; }
+.user-picker .dropdown-menu button.active { background: var(--bg-hover); }
+.user-picker .dropdown-menu .hint { font-size: 12px; }
 
 /* ---------------------------------------------------------------- file list */
 

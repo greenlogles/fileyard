@@ -165,6 +165,40 @@ func (s *Server) handleListMembers(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"members": members})
 }
 
+// userSuggestionDTO is deliberately narrower than userDTO: a space manager
+// picking a recipient needs a name and an address, not admin or account state.
+type userSuggestionDTO struct {
+	ID          string `json:"id"`
+	Email       string `json:"email"`
+	DisplayName string `json:"displayName"`
+}
+
+// handleMemberCandidates suggests accounts to share with. It requires manager
+// rights on the space (and on ?path= for a folder share) so the directory is
+// visible only to someone who could share with those people anyway. Living
+// under /members keeps it closed to app tokens through tokenScopeFor.
+func (s *Server) handleMemberCandidates(w http.ResponseWriter, r *http.Request) {
+	u := userFrom(r.Context())
+	spaceID := r.PathValue("id")
+	if _, err := s.spaces.Require(r.Context(), u.ID, spaceID, r.URL.Query().Get("path"), space.RoleManager); err != nil {
+		s.writeServiceErr(w, r, err)
+		return
+	}
+	users, err := s.auth.SearchUsers(r.Context(), r.URL.Query().Get("q"), 20)
+	if err != nil {
+		s.writeServiceErr(w, r, err)
+		return
+	}
+	out := make([]userSuggestionDTO, 0, len(users))
+	for _, c := range users {
+		if c.ID == u.ID {
+			continue
+		}
+		out = append(out, userSuggestionDTO{ID: c.ID, Email: c.Email, DisplayName: c.DisplayName})
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"users": out})
+}
+
 func (s *Server) handleAddMember(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		Email string     `json:"email"`

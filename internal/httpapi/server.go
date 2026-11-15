@@ -216,6 +216,7 @@ func (s *Server) Handler() http.Handler {
 	authed.HandleFunc("POST /api/admin/storage/test", s.requireAdmin(s.handleTestStorage))
 	authed.HandleFunc("POST /api/spaces/{id}/scan", s.handleScanSpace)
 	authed.HandleFunc("GET /api/spaces/{id}/members", s.handleListMembers)
+	authed.HandleFunc("GET /api/spaces/{id}/members/candidates", s.handleMemberCandidates)
 	authed.HandleFunc("POST /api/spaces/{id}/members", s.handleAddMember)
 	authed.HandleFunc("DELETE /api/spaces/{id}/members/{userId}", s.handleRemoveMember)
 

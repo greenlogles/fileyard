@@ -133,6 +133,12 @@ export interface Member {
   isOwner: boolean;
 }
 
+export interface UserSuggestion {
+  id: string;
+  email: string;
+  displayName: string;
+}
+
 export interface ShareLink {
   id: string;
   spaceId: string;
@@ -421,6 +427,9 @@ export const api = {
     request<ShareInvite | undefined>("POST", `/api/spaces/${id}/members`, { email, role }),
   removeMember: (id: string, userId: string) =>
     request<void>("DELETE", `/api/spaces/${id}/members/${userId}`),
+  memberCandidates: (id: string, q: string, path = "") =>
+    request<{ users: UserSuggestion[] }>("GET",
+      `/api/spaces/${id}/members/candidates?q=${encodeURIComponent(q)}&path=${encodeURIComponent(path)}`),
 
   // --- files
   list: (spaceId: string, path: string, cursor?: string, limit?: number) => {

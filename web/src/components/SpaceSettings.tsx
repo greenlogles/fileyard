@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState } from "react";
 import { api, isShareInvite, type Member, type Role, type Space } from "../api";
+import { UserPicker } from "./UserPicker";
 
 // Everything about a space that is not its files: who is in it, what it is
 // called, and removing it.
@@ -135,13 +136,12 @@ export function SpaceSettings({
 
         {canManage && (
           <div style={{ display: "flex", gap: 6, marginBottom: 12 }}>
-            <input
-              className="input"
-              style={{ flex: 1 }}
-              placeholder="their@email.address"
+            <UserPicker
+              spaceId={space.id}
               value={email}
-              onChange={(e) => setEmail(e.target.value)}
-              onKeyDown={(e) => { if (e.key === "Enter") void addMember(); }}
+              onChange={setEmail}
+              onSubmit={() => void addMember()}
+              exclude={members.map((m) => m.email)}
             />
             <select className="input" value={role} onChange={(e) => setRole(e.target.value as Role)}>
               <option value="viewer">Can view</option>

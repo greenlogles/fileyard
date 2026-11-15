@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState } from "react";
 import { api, isShareInvite, formatDate, type Entry, type Grant, type Role, type ShareLink } from "../api";
+import { UserPicker } from "./UserPicker";
 
 // Sharing has two independent halves: named users (a grant) and an unlisted
 // public URL (a link). They are shown together because "share this folder" is
@@ -83,8 +84,8 @@ export function ShareDialog({
 
         <h3 style={{ fontSize: 13.5, margin: "0 0 8px" }}>People</h3>
         <div style={{ display: "flex", gap: 6, marginBottom: 10 }}>
-          <input className="input" style={{ flex: 1 }} placeholder="their@email.address"
-            value={email} onChange={(e) => setEmail(e.target.value)} />
+          <UserPicker spaceId={spaceId} path={entry.path} value={email} onChange={setEmail}
+            onSubmit={() => void addPerson()} exclude={grants.map((g) => g.userEmail)} />
           <select className="input" value={role} onChange={(e) => setRole(e.target.value as Role)}>
             <option value="viewer">Can view</option>
             <option value="editor">Can edit</option>

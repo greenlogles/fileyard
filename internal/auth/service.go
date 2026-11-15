@@ -179,6 +179,32 @@ func (s *Service) ListUsers(ctx context.Context) ([]User, error) {
 	return out, rows.Err()
 }
 
+// SearchUsers suggests share recipients: active, confirmed accounts whose
+// email or display name contains q. Disabled and unconfirmed accounts are left
+// out for the same reason GetUserByEmail hides the latter -- sharing with them
+// would not reach anyone who can sign in.
+func (s *Service) SearchUsers(ctx context.Context, q string, limit int) ([]User, error) {
+	pat := "%" + strings.NewReplacer(`\`, `\\`, `%`, `\%`, `_`, `\_`).Replace(strings.ToLower(strings.TrimSpace(q))) + "%"
+	rows, err := s.db.QueryContext(ctx, selectUser+`
+		WHERE disabled = 0 AND email_verify_pending = 0
+		  AND (email_lower LIKE ? ESCAPE '\' OR LOWER(display_name) LIKE ? ESCAPE '\')
+		ORDER BY email_lower LIMIT ?`, pat, pat, limit)
+	if err != nil {
+		return nil, fmt.Errorf("search users: %w", err)
+	}
+	defer rows.Close()
+
+	var out []User
+	for rows.Next() {
+		u, err := scanUserRow(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, *u)
+	}
+	return out, rows.Err()
+}
+
 // SetDisabled blocks or restores login. Existing sessions are dropped so the
 // change takes effect immediately rather than at the next expiry.
 func (s *Service) SetDisabled(ctx context.Context, userID string, disabled bool) error {
