@@ -183,7 +183,7 @@ export interface MCPConnection {
 
 export interface Notification {
   id: string;
-  kind: "share_grant" | "share_space" | "drop_upload" | "invite_accepted";
+  kind: "share_grant" | "share_space" | "drop_upload" | "invite_accepted" | "space_owner";
   actorName: string;
   spaceId?: string;
   spaceName?: string;
@@ -403,6 +403,8 @@ export const api = {
     request<{ ok: boolean; message: string }>("POST", "/api/admin/storage/test", s3),
   renameSpace: (id: string, name: string) => request<Space>("PATCH", `/api/spaces/${id}`, { name }),
   deleteSpace: (id: string) => request<{ note: string }>("DELETE", `/api/spaces/${id}`),
+  transferSpace: (id: string, userId: string) =>
+    request<{ ownerId: string }>("PUT", `/api/spaces/${id}/owner`, { userId }),
   scanSpace: (id: string) =>
     request<{ added: number; updated: number; removed: number }>("POST", `/api/spaces/${id}/scan`),
   listMembers: (id: string) => request<{ members: Member[] }>("GET", `/api/spaces/${id}/members`),
@@ -486,6 +488,7 @@ export const api = {
       } | null;
       spaces: {
         id: string; name: string; slug: string; bytes: number; scannedAt?: string;
+        ownerId: string; isPersonal: boolean;
         origin: "created" | "discovered"; folder: string; readOnly?: "server" | "mount" | "permission";
       }[];
       watcher: { running: boolean; degraded: boolean; reason?: string; watchDirs: number };

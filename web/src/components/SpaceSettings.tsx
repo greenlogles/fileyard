@@ -27,6 +27,7 @@ export function SpaceSettings({
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
   const [confirmDelete, setConfirmDelete] = useState(false);
+  const [confirmOwner, setConfirmOwner] = useState<Member | null>(null);
 
   const isOwner = space.ownerId === currentUserId;
   const canManage = space.role === "manager";
@@ -71,6 +72,20 @@ export function SpaceSettings({
       onChanged();
     } catch (err: any) {
       setError(err.message || "Could not remove that person");
+    }
+  }
+
+  async function transfer(m: Member) {
+    try {
+      await api.transferSpace(space.id, m.userId);
+      setConfirmOwner(null);
+      setNotice(`${m.displayName || m.email} now owns this space. You can still manage it.`);
+      setError("");
+      await load();
+      onChanged();
+    } catch (err: any) {
+      setConfirmOwner(null);
+      setError(err.message || "Could not transfer the space");
     }
   }
 
@@ -154,6 +169,11 @@ export function SpaceSettings({
                 <td style={{ textAlign: "right" }}>
                   {/* The owner cannot be removed — the server refuses it too,
                       since a space with no manager is unrecoverable. */}
+                  {isOwner && !space.isPersonal && !m.isOwner && (
+                    <button className="btn sm" style={{ marginRight: 6 }} onClick={() => setConfirmOwner(m)}>
+                      Make owner
+                    </button>
+                  )}
                   {canManage && !m.isOwner && (
                     <button className="btn sm danger" onClick={() => removeMember(m.userId)}>
                       Remove
@@ -164,6 +184,19 @@ export function SpaceSettings({
             ))}
           </tbody>
         </table>
+
+        {confirmOwner && (
+          <div className="banner warn" style={{ margin: "12px 0 0", display: "block" }}>
+            <p style={{ margin: "0 0 10px" }}>
+              Make {confirmOwner.displayName || confirmOwner.email} the owner of
+              &ldquo;{space.name}&rdquo;? Its files will count towards their storage
+              instead of yours, and only they will be able to delete it. You stay a
+              manager, and they can remove you.
+            </p>
+            <button className="btn primary" onClick={() => void transfer(confirmOwner)}>Transfer ownership</button>{" "}
+            <button className="btn" onClick={() => setConfirmOwner(null)}>Cancel</button>
+          </div>
+        )}
 
         {canManage && (
           <>

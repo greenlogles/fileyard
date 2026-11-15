@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -233,6 +234,73 @@ func (s *Server) handleRemoveMember(w http.ResponseWriter, r *http.Request) {
 		UserID: u.ID, Action: audit.ActionMemberRemoved, SpaceID: spaceID, Detail: target, IP: s.clientIP(r),
 	})
 	w.WriteHeader(http.StatusNoContent)
+}
+
+// handleTransferSpace changes a space's owner. The owner may hand it to
+// someone already in it; an admin may hand it to any active account, which is
+// how a shared space is rescued before its owner's account is deleted (that
+// deletion cascades the owner's spaces out of the database).
+func (s *Server) handleTransferSpace(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		UserID string `json:"userId"`
+	}
+	if err := decodeJSON(r, &req); err != nil || req.UserID == "" {
+		writeErr(w, http.StatusBadRequest, "userId is required")
+		return
+	}
+	u := userFrom(r.Context())
+	spaceID := r.PathValue("id")
+
+	sp, err := s.spaces.Get(r.Context(), spaceID)
+	if err != nil {
+		s.writeServiceErr(w, r, err)
+		return
+	}
+	if !u.IsAdmin {
+		// Outsiders get the same refusal as on every other per-space route.
+		if _, err := s.spaces.Require(r.Context(), u.ID, spaceID, "", space.RoleViewer); err != nil {
+			s.writeServiceErr(w, r, err)
+			return
+		}
+		// Only the owner, for the same reason only the owner may delete: a
+		// manager was invited to help run the space, not to give it away.
+		if sp.OwnerID != u.ID {
+			writeErr(w, http.StatusForbidden, "only the owner can transfer a space")
+			return
+		}
+		// The space's bytes move onto the new owner's quota, so it goes only
+		// to someone who has already been given access, not to any address.
+		members, err := s.spaces.ListMembers(r.Context(), spaceID)
+		if err != nil {
+			s.writeServiceErr(w, r, err)
+			return
+		}
+		if !slices.ContainsFunc(members, func(m space.Member) bool { return m.UserID == req.UserID }) {
+			writeErr(w, http.StatusConflict, "add them to the space before making them its owner")
+			return
+		}
+	}
+	if err := s.spaces.TransferOwnership(r.Context(), spaceID, req.UserID); err != nil {
+		s.writeServiceErr(w, r, err)
+		return
+	}
+	if sp.OwnerID == req.UserID {
+		writeJSON(w, http.StatusOK, map[string]any{"ownerId": req.UserID})
+		return
+	}
+	from, to := s.emailOf(r.Context(), sp.OwnerID), s.emailOf(r.Context(), req.UserID)
+	s.audit.Record(r.Context(), audit.Entry{
+		UserID: u.ID, Action: audit.ActionSpaceTransferred, SpaceID: spaceID,
+		Detail: sp.Name + ": " + from + " -> " + to, IP: s.clientIP(r),
+	})
+	if req.UserID != u.ID {
+		s.notify.Notify(r.Context(), notify.Event{
+			UserID: req.UserID, Kind: notify.KindSpaceOwner,
+			ActorID: u.ID, ActorName: displayOf(u),
+			SpaceID: spaceID, SpaceName: sp.Name, Email: to,
+		})
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ownerId": req.UserID})
 }
 
 // ---------------------------------------------------------------- grants

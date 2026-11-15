@@ -327,7 +327,7 @@ export function AdminView() {
         {stats && (
           <table className="table">
             <thead>
-              <tr><th>Space</th><th>Folder on disk</th><th>Size</th><th>Last scan</th></tr>
+              <tr><th>Space</th><th>Owner</th><th>Folder on disk</th><th>Size</th><th>Last scan</th></tr>
             </thead>
             <tbody>
               {stats.spaces.map((sp) => (
@@ -341,6 +341,26 @@ export function AdminView() {
                         style={{ marginLeft: 6, opacity: 0.6, verticalAlign: "middle" }}>
                         <Icon name="lock" size={13} />
                       </span>
+                    )}
+                  </td>
+                  <td>
+                    {/* A personal space is its owner's home, so the server
+                        refuses to move it; show who it belongs to instead. */}
+                    {sp.isPersonal ? (
+                      users.find((u) => u.id === sp.ownerId)?.email ?? sp.ownerId
+                    ) : (
+                      <select className="input" style={{ maxWidth: 220, padding: "2px 6px" }}
+                        value={sp.ownerId}
+                        onChange={(e) => {
+                          const to = users.find((u) => u.id === e.target.value);
+                          if (!to) return;
+                          void act(() => api.transferSpace(sp.id, to.id),
+                            `${to.email} now owns ${sp.name}. Its files count towards their storage.`);
+                        }}>
+                        {users.filter((u) => !u.disabled || u.id === sp.ownerId).map((u) => (
+                          <option key={u.id} value={u.id}>{u.email}</option>
+                        ))}
+                      </select>
                     )}
                   </td>
                   <td style={{ fontFamily: "ui-monospace, monospace", fontSize: 12.5 }}>{sp.folder}</td>
@@ -807,6 +827,7 @@ const AUDIT_FILTERS = [
   { value: "share.link_created", label: "Public links created" },
   { value: "share.grant_added", label: "Folders shared" },
   { value: "user.created", label: "Accounts created" },
+  { value: "space.owner_changed", label: "Space owners changed" },
   { value: "settings.changed", label: "Settings changed" },
 ];
 

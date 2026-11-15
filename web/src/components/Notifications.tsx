@@ -17,6 +17,8 @@ function describe(n: Notification): string {
       return `${who} gave you ${n.detail} access to "${n.spaceName}"`;
     case "drop_upload":
       return `Someone uploaded "${n.detail}" to "${where}"`;
+    case "space_owner":
+      return `${who} made you the owner of "${n.spaceName}"`;
     case "invite_accepted":
       return `${who} accepted your invitation`;
     default:

@@ -558,3 +558,94 @@ func TestGrantCycleDoesNotVouchForItself(t *testing.T) {
 		t.Errorf("cyclic grants granted access: %v", err)
 	}
 }
+
+func TestTransferOwnership(t *testing.T) {
+	ctx := context.Background()
+	f := newFixture(t)
+	shared, err := f.svc.Create(ctx, "Family", f.alice.ID, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := f.svc.AddMember(ctx, shared.ID, f.bob.ID, RoleViewer); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := f.svc.TransferOwnership(ctx, shared.ID, f.bob.ID); err != nil {
+		t.Fatal(err)
+	}
+	got, err := f.svc.Get(ctx, shared.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.OwnerID != f.bob.ID {
+		t.Fatalf("owner = %s, want bob", got.OwnerID)
+	}
+	roles := map[string]Role{}
+	members, err := f.svc.ListMembers(ctx, shared.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, m := range members {
+		roles[m.UserID] = m.Role
+		if m.IsOwner != (m.UserID == f.bob.ID) {
+			t.Errorf("%s: isOwner = %v", m.Email, m.IsOwner)
+		}
+	}
+	// The new owner is promoted; the previous one keeps managing.
+	if roles[f.bob.ID] != RoleManager || roles[f.alice.ID] != RoleManager {
+		t.Errorf("roles after transfer = %v, want both manager", roles)
+	}
+	// The ownership rules now protect bob, and no longer alice.
+	if err := f.svc.RemoveMember(ctx, shared.ID, f.bob.ID); !errors.Is(err, ErrOwnerRemoval) {
+		t.Errorf("removing the new owner: err = %v, want ErrOwnerRemoval", err)
+	}
+	if err := f.svc.RemoveMember(ctx, shared.ID, f.alice.ID); err != nil {
+		t.Errorf("removing the previous owner: %v", err)
+	}
+	// Transferring to the current owner changes nothing and is not an error.
+	if err := f.svc.TransferOwnership(ctx, shared.ID, f.bob.ID); err != nil {
+		t.Errorf("transfer to current owner: %v", err)
+	}
+}
+
+func TestTransferOwnershipRefusals(t *testing.T) {
+	ctx := context.Background()
+	f := newFixture(t)
+	shared, err := f.svc.Create(ctx, "Family", f.alice.ID, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	carol, err := f.auth.CreateUser(ctx, "carol@example.com", "password123", "Carol", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := f.auth.SetDisabled(ctx, carol.ID, true); err != nil {
+		t.Fatal(err)
+	}
+
+	tests := []struct {
+		name    string
+		spaceID string
+		to      string
+		want    error
+	}{
+		{"personal space", f.space.ID, f.bob.ID, ErrPersonalTransfer},
+		{"disabled account", shared.ID, carol.ID, ErrTransferTarget},
+		{"no such account", shared.ID, "nobody", ErrTransferTarget},
+		{"no such space", "nospace", f.bob.ID, ErrNotFound},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if err := f.svc.TransferOwnership(ctx, tt.spaceID, tt.to); !errors.Is(err, tt.want) {
+				t.Errorf("err = %v, want %v", err, tt.want)
+			}
+		})
+	}
+	got, err := f.svc.Get(ctx, shared.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.OwnerID != f.alice.ID {
+		t.Errorf("a refused transfer changed the owner to %s", got.OwnerID)
+	}
+}

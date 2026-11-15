@@ -337,6 +337,7 @@ func (s *Server) handleAdminStats(w http.ResponseWriter, r *http.Request) {
 		Name      string `json:"name"`
 		Slug      string `json:"slug"`
 		OwnerID   string `json:"ownerId"`
+		Personal  bool   `json:"isPersonal"`
 		Bytes     int64  `json:"bytes"`
 		ScannedAt any    `json:"scannedAt"`
 		Origin    string `json:"origin"`
@@ -356,7 +357,7 @@ func (s *Server) handleAdminStats(w http.ResponseWriter, r *http.Request) {
 		}
 		stats = append(stats, spaceStat{
 			ID: sp.ID, Name: sp.Name, Slug: sp.Slug,
-			OwnerID: sp.OwnerID, Bytes: b, ScannedAt: sp.ScannedAt,
+			OwnerID: sp.OwnerID, Personal: sp.IsPersonal, Bytes: b, ScannedAt: sp.ScannedAt,
 			Origin: sp.Origin, Folder: s.spaces.Folder(r.Context(), sp.ID), ReadOnly: sp.ReadOnly,
 		})
 	}

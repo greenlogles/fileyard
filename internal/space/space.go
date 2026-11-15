@@ -33,6 +33,11 @@ var (
 	ErrOwnerRemoval = errors.New("the owner cannot be removed from their own space")
 	// ErrOwnerRoleChange refuses demoting the owner below manager.
 	ErrOwnerRoleChange = errors.New("the owner's role in their own space cannot be changed")
+	// ErrPersonalTransfer refuses giving away a personal space: it is where an
+	// account's own files live, and its owner would be left with none.
+	ErrPersonalTransfer = errors.New("a personal space cannot change owner")
+	// ErrTransferTarget refuses a new owner who is missing or disabled.
+	ErrTransferTarget = errors.New("the new owner must be an active account")
 	// ErrReadOnly refuses a write to a read-only space. It is returned joined
 	// with ErrForbidden, so every caller that handles one handles the other.
 	ErrReadOnly = errors.New("this space is read-only")
@@ -587,6 +592,56 @@ func (s *Service) RemoveMember(ctx context.Context, spaceID, userID string) erro
 		return ErrNotMember
 	}
 	return nil
+}
+
+// TransferOwnership makes toUserID the space's owner. The new owner becomes a
+// manager if they were not one already, and the previous owner stays a
+// manager: the transfer moves the responsibilities that come with ownership
+// (the space's bytes count against the owner's quota, and only the owner may
+// delete the space) without locking anyone out. The new owner can remove the
+// previous one afterwards like any other member.
+//
+// Who may ask for a transfer is the caller's decision, not this method's.
+func (s *Service) TransferOwnership(ctx context.Context, spaceID, toUserID string) error {
+	return s.db.Tx(ctx, func(tx *db.Tx) error {
+		var ownerID string
+		var personal int
+		err := tx.QueryRowContext(ctx,
+			`SELECT owner_id, is_personal FROM spaces WHERE id = ?`, spaceID).Scan(&ownerID, &personal)
+		if errors.Is(err, sql.ErrNoRows) {
+			return ErrNotFound
+		}
+		if err != nil {
+			return fmt.Errorf("look up space: %w", err)
+		}
+		if personal == 1 {
+			return ErrPersonalTransfer
+		}
+		var disabled int
+		err = tx.QueryRowContext(ctx, `SELECT disabled FROM users WHERE id = ?`, toUserID).Scan(&disabled)
+		if errors.Is(err, sql.ErrNoRows) || (err == nil && disabled == 1) {
+			return ErrTransferTarget
+		}
+		if err != nil {
+			return fmt.Errorf("look up new owner: %w", err)
+		}
+		if ownerID == toUserID {
+			return nil
+		}
+		now := db.Now()
+		if _, err := tx.ExecContext(ctx, `
+			INSERT INTO space_members (space_id, user_id, role, created_at)
+			VALUES (?, ?, ?, ?)
+			ON CONFLICT (space_id, user_id) DO UPDATE SET role = excluded.role`,
+			spaceID, toUserID, string(RoleManager), now); err != nil {
+			return fmt.Errorf("make new owner a manager: %w", err)
+		}
+		if _, err := tx.ExecContext(ctx,
+			`UPDATE spaces SET owner_id = ?, updated_at = ? WHERE id = ?`, toUserID, now, spaceID); err != nil {
+			return fmt.Errorf("transfer space: %w", err)
+		}
+		return nil
+	})
 }
 
 func (s *Service) ListMembers(ctx context.Context, spaceID string) ([]Member, error) {

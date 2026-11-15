@@ -207,6 +207,7 @@ func (s *Server) Handler() http.Handler {
 	authed.HandleFunc("POST /api/spaces", s.handleCreateSpace)
 	authed.HandleFunc("PATCH /api/spaces/{id}", s.handleRenameSpace)
 	authed.HandleFunc("DELETE /api/spaces/{id}", s.handleDeleteSpace)
+	authed.HandleFunc("PUT /api/spaces/{id}/owner", s.handleTransferSpace)
 	authed.HandleFunc("GET /api/spaces/{id}/changes", s.handleChanges)
 	authed.HandleFunc("GET /api/spaces/{id}/storage", s.handleSpaceStorage)
 	authed.HandleFunc("POST /api/admin/storage/test", s.requireAdmin(s.handleTestStorage))
@@ -445,7 +446,8 @@ func tokenScopeFor(r *http.Request) (string, bool) {
 		return auth.ScopeSharesWrite, true
 	}
 	if strings.Contains(p, "/members") || strings.Contains(p, "/grants") ||
-		strings.Contains(p, "/versioning") || strings.HasSuffix(p, "/scan") {
+		strings.Contains(p, "/versioning") || strings.HasSuffix(p, "/scan") ||
+		strings.HasSuffix(p, "/owner") {
 		return "", false
 	}
 	if r.Method == http.MethodGet || r.Method == http.MethodHead {
@@ -770,7 +772,8 @@ func (s *Server) writeServiceErr(w http.ResponseWriter, r *http.Request, err err
 	case errors.Is(err, auth.ErrEmailTaken):
 		writeErr(w, http.StatusConflict, "that email is already registered")
 	case errors.Is(err, auth.ErrLastAdmin), errors.Is(err, space.ErrOwnerRemoval),
-		errors.Is(err, space.ErrOwnerRoleChange):
+		errors.Is(err, space.ErrOwnerRoleChange), errors.Is(err, space.ErrPersonalTransfer),
+		errors.Is(err, space.ErrTransferTarget):
 		writeErr(w, http.StatusConflict, err.Error())
 	case errors.Is(err, thumb.ErrUnsupported):
 		writeErr(w, http.StatusUnsupportedMediaType, "no preview available for this format")

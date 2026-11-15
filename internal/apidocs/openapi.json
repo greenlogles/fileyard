@@ -2369,6 +2369,77 @@
         }
       }
     },
+    "/api/spaces/{id}/owner": {
+      "put": {
+        "tags": [
+          "sharing"
+        ],
+        "summary": "Transfer ownership",
+        "description": "Makes another account the space's owner. The space's files then count against the new owner's quota, and only the new owner can delete the space. The new owner becomes a manager and the previous owner stays a manager. The owner may transfer only to an existing member; an admin may transfer to any active account. Personal spaces cannot change owner. Refused to app tokens.",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "description": "Space id."
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "userId"
+                ],
+                "properties": {
+                  "userId": {
+                    "type": "string",
+                    "description": "The new owner's user id."
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Transferred.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "ownerId": {
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          }
+        }
+      }
+    },
     "/api/shared": {
       "get": {
         "tags": [

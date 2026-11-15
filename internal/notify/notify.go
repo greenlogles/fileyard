@@ -29,6 +29,7 @@ const (
 	KindShareSpace     Kind = "share_space"     // someone added you to a space
 	KindDropUpload     Kind = "drop_upload"     // someone uploaded via your file-drop link
 	KindInviteAccepted Kind = "invite_accepted" // someone you invited signed up
+	KindSpaceOwner     Kind = "space_owner"     // someone made you a space's owner
 )
 
 type Notification struct {
@@ -164,6 +165,10 @@ func render(e Event, baseURL string) (subject, body string) {
 		subject = fmt.Sprintf("%s added you to \"%s\"", who, e.SpaceName)
 		body = fmt.Sprintf("%s gave you %s access to the space \"%s\".",
 			who, e.Detail, e.SpaceName)
+	case KindSpaceOwner:
+		subject = fmt.Sprintf("%s made you the owner of \"%s\"", who, e.SpaceName)
+		body = fmt.Sprintf("%s made you the owner of the space \"%s\". Its files now count "+
+			"towards your storage, and you are the one who can delete it.", who, e.SpaceName)
 	case KindDropUpload:
 		subject = fmt.Sprintf("New upload to \"%s\"", where)
 		body = fmt.Sprintf("Someone uploaded %s through your file-drop link for \"%s\".",

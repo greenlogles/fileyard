@@ -654,6 +654,10 @@ These are real and currently unfinished. Do not describe them as working.
   the GObject provider class, emblem display and menus are not. Folder
   emblems do not roll up their children. No Dolphin, Caja or Finder
   extension exists.
+- **Deleting an account deletes its spaces' rows**, shared ones included
+  (`spaces.owner_id` cascades). The files stay on disk, but the other members
+  lose access. Nothing warns about this: transfer the shared spaces first
+  (Administration > Storage, or the owner's space settings).
 - **Local renames are a delete and a create**: the client's scanner will not
   guess at a move, so renaming a large folder locally re-uploads it. The
   server's own scanner has the same restraint for the same reason.
