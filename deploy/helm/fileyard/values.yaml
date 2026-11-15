@@ -1,0 +1,110 @@
+# FileYard Helm chart. There is deliberately no replicaCount: the server is a
+# single process (SQLite writer, file watcher, janitor and discovery state all
+# live in it), so the Deployment is fixed at one replica with Recreate updates.
+
+image:
+  repository: git.lagoland.xyz/greenlogles/fileyard
+  # Empty uses the chart's appVersion. "latest" follows main.
+  tag: ""
+  pullPolicy: IfNotPresent
+
+imagePullSecrets: []
+
+# Non-secret settings, rendered into a ConfigMap and passed as environment
+# variables. Any variable from the main README works here. An empty value
+# counts as unset, so the matching field stays editable in Administration; a
+# non-empty value pins it there read-only.
+config:
+  FILEYARD_LOG_LEVEL: info
+  FILEYARD_DB_DRIVER: sqlite
+  # The public origin, e.g. https://files.example.com. Needed behind an
+  # Ingress, or invite and share links point at the pod.
+  FILEYARD_BASE_URL: ""
+  # true only together with networkPolicy.enabled, or an equivalent guarantee
+  # that nothing but the ingress controller reaches the pod.
+  FILEYARD_TRUST_PROXY: "false"
+  FILEYARD_WATCH: auto
+  FILEYARD_VERSIONING: "false"
+  FILEYARD_PUBLIC_UPLOAD_MAX_BYTES: "268435456"
+
+# Credentials. Either name a Secret you manage (recommended: keeps passwords
+# out of values files and Helm's release history), or list the variables under
+# env and the chart creates the Secret.
+secret:
+  existingSecret: ""
+  env: {}
+    # FILEYARD_ADMIN_EMAIL: admin@example.com
+    # FILEYARD_ADMIN_PASSWORD: change-me
+    # FILEYARD_SETUP_TOKEN: ""
+    # FILEYARD_DB_DSN: postgres://fileyard:CHANGE-ME@postgres:5432/fileyard?sslmode=disable
+    # FILEYARD_SMTP_USER: ""
+    # FILEYARD_SMTP_PASS: ""
+
+persistence:
+  # Holds spaces/ (the mirrored file tree), the SQLite database and
+  # secret.key. The claim is kept on `helm uninstall`; delete it yourself.
+  existingClaim: ""
+  # Empty uses the cluster's default class.
+  storageClass: ""
+  size: 50Gi
+
+# The uid/gid the server runs as. Must be able to read and write the volume;
+# fsGroup does not apply to hostPath and most NFS volumes.
+runAsUser: 1000
+runAsGroup: 1000
+
+service:
+  type: ClusterIP
+  port: 8080
+
+ingress:
+  enabled: false
+  className: nginx
+  # Defaults for ingress-nginx: WebDAV clients PUT whole files in one request,
+  # and large downloads outlive the 60s default timeout. Other controllers need
+  # their own equivalents.
+  annotations:
+    nginx.ingress.kubernetes.io/proxy-body-size: "0"
+    nginx.ingress.kubernetes.io/proxy-request-buffering: "off"
+    nginx.ingress.kubernetes.io/proxy-read-timeout: "3600"
+    nginx.ingress.kubernetes.io/proxy-send-timeout: "3600"
+  host: files.example.com
+  # Name of a TLS secret for host (e.g. created by cert-manager). Empty means
+  # no tls block.
+  tlsSecretName: ""
+
+# Admit traffic only from the ingress controller's namespace. Required when
+# FILEYARD_TRUST_PROXY is true: otherwise any pod in the cluster can reach the
+# Service and forge X-Forwarded-For to dodge the login throttle. Enforced only
+# by a CNI that implements NetworkPolicy.
+networkPolicy:
+  enabled: false
+  ingressNamespace: ingress-nginx
+
+# Thumbnail decoding peaks at 48-78 MB per worker, and the worker count is
+# min(CPUs, 4) with CPUs read from the cgroup limit. Raise memory before CPU.
+resources:
+  requests:
+    cpu: 100m
+    memory: 256Mi
+  limits:
+    cpu: "2"
+    memory: 1Gi
+
+# Extra volumes, e.g. host folders served through FILEYARD_ATTACH:
+#   extraVolumes:
+#     - name: photos
+#       hostPath: {path: /srv/photos, type: Directory}
+#   extraVolumeMounts:
+#     - name: photos
+#       mountPath: /attach/photos
+#       readOnly: true
+#   config:
+#     FILEYARD_ATTACH: /attach/photos
+extraVolumes: []
+extraVolumeMounts: []
+
+podAnnotations: {}
+nodeSelector: {}
+tolerations: []
+affinity: {}

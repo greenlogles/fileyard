@@ -727,6 +727,17 @@ Read its README before exposing it: behind an ingress, the login throttle needs
 `FILEYARD_TRUST_PROXY` plus the NetworkPolicy, or
 `FILEYARD_LOGIN_ALLOW_PRIVATE=false`.
 
+Or with Helm, from [`deploy/helm/fileyard/`](deploy/helm/fileyard/):
+
+```bash
+helm install fileyard deploy/helm/fileyard -n fileyard --create-namespace \
+  --set secret.env.FILEYARD_ADMIN_EMAIL=admin@example.com \
+  --set secret.env.FILEYARD_ADMIN_PASSWORD='change-me'
+```
+
+Settings go under `config:` in a values file; see the chart's README for
+Ingress, an existing Secret, and publishing the chart to a registry.
+
 ## Building
 
 Needs Go 1.26.10+ (the patch floor includes security fixes used by the rooted
