@@ -110,6 +110,10 @@ services:
       #   FILEYARD_ATTACH=/attach/devices/*?readonly=1:/attach/photos
       FILEYARD_ATTACH: ${FILEYARD_ATTACH:-}
       #
+      # Give every new account its own personal space. Set to false when each
+      # user is given a named space through FILEYARD_ATTACH instead.
+      FILEYARD_PERSONAL_SPACES: ${FILEYARD_PERSONAL_SPACES:-true}
+      #
       # Public origin, used for invite and share links. Set it when running
       # behind a reverse proxy, or those links point at the container.
       FILEYARD_BASE_URL: ${FILEYARD_BASE_URL:-}

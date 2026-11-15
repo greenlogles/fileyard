@@ -118,12 +118,9 @@ func (s *Server) handleDeleteSpace(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusForbidden, "only the owner can delete a space")
 		return
 	}
-	// A personal space is where an account's files live; removing it would
-	// leave the user with nowhere to put anything.
-	if sp.IsPersonal {
-		writeErr(w, http.StatusConflict, "a personal space cannot be deleted")
-		return
-	}
+	// A personal space may go too: an account given named attached spaces has
+	// no use for it, and one with no spaces at all is already a supported
+	// state (--personal-spaces=false). The files stay on disk either way.
 	if err := s.spaces.Delete(r.Context(), spaceID); err != nil {
 		s.writeServiceErr(w, r, err)
 		return
