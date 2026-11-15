@@ -123,6 +123,7 @@ internal/mail/       SMTP sender, disabled when unconfigured
 internal/maint/      backup snapshots, export/import for a backend migration
 internal/dbtest/     opens SQLite or Postgres for the shared test suite
 internal/webui/      embed shim for the built UI
+deploy/kubernetes/   kustomize manifests for the published image (one replica, by design)
 web/                 React + TypeScript + Vite
 ```
 

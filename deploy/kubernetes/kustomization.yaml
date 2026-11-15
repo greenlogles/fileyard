@@ -1,0 +1,43 @@
+# FileYard on Kubernetes, from the published image.
+#
+#   cp secret.env.example secret.env    # then edit it
+#   kubectl apply -k deploy/kubernetes
+#
+# See README.md in this directory before applying to a real cluster.
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+
+namespace: fileyard
+
+resources:
+  - namespace.yaml
+  - pvc.yaml
+  - deployment.yaml
+  - service.yaml
+  # Optional. Edit the host first; see README.md.
+  # - ingress.yaml
+  # Optional. Needed if you set FILEYARD_TRUST_PROXY=true; see README.md.
+  # - networkpolicy.yaml
+
+images:
+  - name: git.lagoland.xyz/greenlogles/fileyard
+    # Pin a released X.Y.Z for a real install; latest follows main.
+    newTag: latest
+
+# Generated rather than hand-written so that the name carries a content hash:
+# editing either file and re-applying rolls the pod, instead of leaving it on
+# the old values until something else restarts it.
+configMapGenerator:
+  - name: fileyard-config
+    envs:
+      - config.env
+
+secretGenerator:
+  - name: fileyard-secret
+    envs:
+      - secret.env
+
+labels:
+  - pairs:
+      app.kubernetes.io/name: fileyard
+    includeSelectors: true

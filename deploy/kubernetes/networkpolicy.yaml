@@ -1,0 +1,27 @@
+# Optional. Admits traffic to the FileYard pod only from the ingress
+# controller's namespace.
+#
+# Apply this when FILEYARD_TRUST_PROXY=true. That setting makes the server take
+# the visitor address from X-Forwarded-For, and any pod that can reach the
+# Service directly could otherwise send that header itself and pick the
+# address its failed sign-ins are throttled under.
+#
+# Only enforced by a CNI that implements NetworkPolicy (Calico, Cilium, ...).
+# k3s's default flannel does, through its bundled policy controller.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: fileyard
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/component: server
+  policyTypes:
+    - Ingress
+  ingress:
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: ingress-nginx
+      ports:
+        - port: 8080

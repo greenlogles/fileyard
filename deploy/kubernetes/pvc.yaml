@@ -1,0 +1,17 @@
+# Holds spaces/ (the mirrored file tree) and, with SQLite, the database.
+# ReadWriteOnce on purpose: one pod is the only supported topology, see
+# deployment.yaml.
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: fileyard-data
+spec:
+  accessModes:
+    - ReadWriteOnce
+  # Leave unset for the cluster's default class. On NFS- or SMB-backed classes
+  # the file watcher turns itself off and the periodic rescan does the work;
+  # see FILEYARD_WATCH and FILEYARD_RESCAN_INTERVAL in config.env.
+  # storageClassName: local-path
+  resources:
+    requests:
+      storage: 50Gi
