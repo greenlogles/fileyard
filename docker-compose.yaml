@@ -105,7 +105,10 @@ services:
       # readonly=1 refuses writes, thumbs=0 turns thumbnails off (useful for
       # folders an app such as Immich scans: it would import .yf/thumbs as
       # photos). New folders appear in Administration waiting for an owner.
-      # FILEYARD_ATTACH: /attach/devices/*?readonly=1:/attach/photos
+      # Empty (the default) attaches nothing. Paths are as seen inside the
+      # container, so each one needs a matching volume above. Example:
+      #   FILEYARD_ATTACH=/attach/devices/*?readonly=1:/attach/photos
+      FILEYARD_ATTACH: ${FILEYARD_ATTACH:-}
       #
       # Public origin, used for invite and share links. Set it when running
       # behind a reverse proxy, or those links point at the container.
