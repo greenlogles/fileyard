@@ -957,12 +957,16 @@ no role-resolution path ever meets a space without an owner.
 
 ### Read-only
 
-Two sources, both decided by the operator, both enforced the same way:
+Three sources, all decided on the host, all enforced the same way:
 
 - **`readonly=1` on the entry.** The intended setting for backup targets: an
   edit made through FileYard leaves the next backup disagreeing with the device.
 - **A read-only mount, detected** with `statfs` at each rescan. Without the
   check, the space would look writable and every write would fail with `EROFS`.
+- **A folder the server's user cannot write**, detected with `access(2)` at
+  each rescan -- typically one created by root on the host. It covers the
+  folder and any `.yf` already in it. Without the check, opening the backend
+  fails at the sidecar `mkdir` and every listing of the space is a 500.
 
 Enforcement, as built:
 

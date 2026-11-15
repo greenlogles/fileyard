@@ -325,6 +325,63 @@ func TestReadOnlySpaceRefusesWritesButNotManagement(t *testing.T) {
 	}
 }
 
+// A folder created by root on the host is readable but not writable by the
+// server's user. Opening it writable fails at the sidecar mkdir, which used to
+// surface as a 500 on every listing; it must be served read-only instead, and
+// become writable again once the ownership is fixed.
+func TestUnwritableDiscoveredFolderIsReadOnly(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root bypasses directory permissions")
+	}
+	tests := []struct {
+		name  string
+		setup func(t *testing.T, dir string) (lock, unlock string)
+	}{
+		{"folder", func(t *testing.T, dir string) (string, string) { return dir, dir }},
+		{"leftover sidecar", func(t *testing.T, dir string) (string, string) {
+			side := filepath.Join(dir, ".yf")
+			mustMkdir(t, side)
+			return side, side
+		}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			f := newDiscFixture(t, func(dev, apps string) string { return apps + "/*" })
+			ctx := context.Background()
+			dir := filepath.Join(f.apps, "immich")
+			lock, unlock := tt.setup(t, dir)
+			if err := os.Chmod(lock, 0o555); err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = os.Chmod(unlock, 0o755) })
+
+			f.discover(t)
+			sp := f.spaceAt(t, dir)
+			if sp == nil || sp.ReadOnly != ReadOnlyPermission {
+				t.Fatalf("space = %+v, want read-only %q", sp, ReadOnlyPermission)
+			}
+			b, err := f.svc.Backend(ctx, sp.ID)
+			if err != nil {
+				t.Fatalf("backend of an unwritable folder: %v", err)
+			}
+			if _, err := b.Create(ctx, "x.txt"); !errors.Is(err, storage.ErrReadOnly) {
+				t.Fatalf("backend write: %v, want ErrReadOnly", err)
+			}
+
+			if err := os.Chmod(unlock, 0o755); err != nil {
+				t.Fatal(err)
+			}
+			f.discover(t)
+			if sp = f.spaceAt(t, dir); sp == nil || sp.ReadOnly != "" {
+				t.Fatalf("after chmod: space = %+v, want writable", sp)
+			}
+			if _, err := f.svc.Backend(ctx, sp.ID); err != nil {
+				t.Fatalf("backend after chmod: %v", err)
+			}
+		})
+	}
+}
+
 func TestWritableDiscoveredSpaceKeepsItsSidecarInTree(t *testing.T) {
 	f := newDiscFixture(t, func(dev, apps string) string { return apps + "/*" })
 	ctx := context.Background()

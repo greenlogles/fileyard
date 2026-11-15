@@ -335,7 +335,9 @@ export function AdminView() {
                   <td>
                     {sp.name}
                     {sp.readOnly && (
-                      <span title={sp.readOnly === "mount" ? "mounted read-only" : "read-only by configuration"}
+                      <span title={sp.readOnly === "mount" ? "mounted read-only"
+                        : sp.readOnly === "permission" ? "read-only: no write permission for the server's user"
+                        : "read-only by configuration"}
                         style={{ marginLeft: 6, opacity: 0.6, verticalAlign: "middle" }}>
                         <Icon name="lock" size={13} />
                       </span>

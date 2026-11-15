@@ -27,6 +27,10 @@ const (
 const (
 	ReadOnlyServer = "server" // the attach entry says readonly=1
 	ReadOnlyMount  = "mount"  // the folder is on a read-only mount
+	// ReadOnlyPermission is a folder this process may read but not write,
+	// typically one created by root on the host. Served read-only rather than
+	// refused: opening it writable fails at the first sidecar mkdir.
+	ReadOnlyPermission = "permission"
 )
 
 // DefaultMissingGrace is how long a discovered folder may be missing before its
@@ -303,6 +307,8 @@ func (s *Service) discoverLocked(ctx context.Context) ([]EntryStatus, error) {
 			st.readOnly = ReadOnlyServer
 		case mountReadOnly(k.path):
 			st.readOnly = ReadOnlyMount
+		case !treeWritable(k.path):
+			st.readOnly = ReadOnlyPermission
 		}
 		states[k.id] = st
 	}

@@ -35,14 +35,16 @@ export interface Space {
   // from FILEYARD_ATTACH.
   origin?: "created" | "discovered";
   // Why writes are refused: "server" (the attach entry says readonly=1) or
-  // "mount" (the folder is on a read-only mount). Absent when writable.
-  readOnly?: "server" | "mount";
+  // "mount" (the folder is on a read-only mount), or "permission" (the server's
+  // user cannot write the folder). Absent when writable.
+  readOnly?: "server" | "mount" | "permission";
   noThumbs?: boolean;
 }
 
 export function readOnlyReason(sp: Space): string {
   if (sp.readOnly === "server") return "Read-only: set by the server's configuration";
   if (sp.readOnly === "mount") return "Read-only: the folder is mounted read-only";
+  if (sp.readOnly === "permission") return "Read-only: the server has no write permission on the folder";
   return "";
 }
 
@@ -484,7 +486,7 @@ export const api = {
       } | null;
       spaces: {
         id: string; name: string; slug: string; bytes: number; scannedAt?: string;
-        origin: "created" | "discovered"; folder: string; readOnly?: "server" | "mount";
+        origin: "created" | "discovered"; folder: string; readOnly?: "server" | "mount" | "permission";
       }[];
       watcher: { running: boolean; degraded: boolean; reason?: string; watchDirs: number };
       watchMode: string;

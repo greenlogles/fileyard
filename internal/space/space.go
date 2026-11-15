@@ -68,7 +68,8 @@ type Space struct {
 	// folder found from FILEYARD_ATTACH).
 	Origin string `json:"origin"`
 	// ReadOnly says why writes are refused, or is empty: "server" for an
-	// attach entry with readonly=1, "mount" for a folder on a read-only mount.
+	// attach entry with readonly=1, "mount" for a folder on a read-only mount,
+	// "permission" for a folder the server's user cannot write.
 	ReadOnly string `json:"readOnly,omitempty"`
 	// NoThumbs is set for spaces whose attach entry turned thumbnails off.
 	NoThumbs bool `json:"noThumbs,omitempty"`
