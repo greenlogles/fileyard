@@ -149,6 +149,15 @@ export interface ShareLink {
 export interface SearchHit extends Entry {
   spaceId: string;
   spaceName: string;
+  /** Found in the file's extracted text rather than its name or path. */
+  contentMatch?: boolean;
+}
+
+export interface ContentIndexStats {
+  enabled: boolean;
+  files: number;
+  bytes: number;
+  bytesExact: boolean;
 }
 
 export interface SessionInfo {
@@ -444,7 +453,8 @@ export const api = {
   emptyTrash: (spaceId: string) => request<void>("DELETE", `/api/spaces/${spaceId}/trash`),
 
   // --- search & sharing
-  search: (q: string) => request<{ hits: SearchHit[] | null }>("GET", `/api/search?q=${encodeURIComponent(q)}`),
+  search: (q: string) =>
+    request<{ hits: SearchHit[] | null; contentSearched?: boolean }>("GET", `/api/search?q=${encodeURIComponent(q)}`),
   sharedWithMe: () => request<{ grants: Grant[] | null }>("GET", "/api/shared"),
   listGrants: (spaceId: string) => request<{ grants: Grant[] | null }>("GET", `/api/spaces/${spaceId}/grants`),
   addGrant: (spaceId: string, path: string, email: string, role: Role) =>
@@ -496,6 +506,8 @@ export const api = {
       rescanInterval: string;
     }>("GET", "/api/admin/stats"),
   adminScanAll: () => request<{ results: unknown[] }>("POST", "/api/admin/scan"),
+  adminContentIndex: () => request<ContentIndexStats>("GET", "/api/admin/content-index"),
+  adminClearContentIndex: () => request<{ removed: number }>("DELETE", "/api/admin/content-index"),
   adminDiscovery: () => request<DiscoveryStatus>("GET", "/api/admin/discovery"),
   adminAssignDiscovered: (paths: string[], ownerId: string) =>
     request<{ spaces: Space[] }>("POST", "/api/admin/discovery/assign", { paths, ownerId }),

@@ -109,7 +109,22 @@ func (s *Service) Search(ctx context.Context, o SearchOptions) (*SearchResult, e
 			args = append(args, strings.TrimPrefix(strings.ToLower(ext), "."))
 		}
 	}
-	if q := strings.TrimSpace(o.Query); q != "" {
+	if q := strings.TrimSpace(o.Query); q != "" && !s.cfg.IndexContent {
+		// Names and paths only. Rows that Ensure cached on demand must not
+		// match either, or a search would find exactly the files someone
+		// happened to open and nothing else.
+		if s.db.IsPostgres() {
+			query += ` AND f.search_text LIKE ? ESCAPE '\'`
+			args = append(args, "%"+escapeLike(strings.ToLower(q))+"%")
+		} else {
+			fts := literalFTS(q)
+			if fts == "" {
+				return &SearchResult{}, nil
+			}
+			query += ` AND f.rowid IN (SELECT rowid FROM files_fts WHERE files_fts MATCH ?)`
+			args = append(args, fts)
+		}
+	} else if q != "" {
 		if s.db.IsPostgres() {
 			query += ` AND (to_tsvector('simple', coalesce(a.text, '')) @@ plainto_tsquery('simple', ?) OR f.search_text LIKE ? ESCAPE '\')`
 			args = append(args, q, "%"+escapeLike(strings.ToLower(q))+"%")

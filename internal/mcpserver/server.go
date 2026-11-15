@@ -365,7 +365,7 @@ func (s *Service) addOpenAISearchTools(server *mcp.Server) {
 	type searchOutput struct {
 		Results []result `json:"results"`
 	}
-	mcp.AddTool(server, &mcp.Tool{Name: "search", Description: "Search connected " + config.AppName + " filenames, paths, and extracted document text. This compatibility tool returns id/title/url results for ChatGPT.", Meta: oauthMeta(mcpauth.ScopeRead), Annotations: readAnnotations("Search files")},
+	mcp.AddTool(server, &mcp.Tool{Name: "search", Description: "Search connected " + config.AppName + " " + s.searchScope() + ". This compatibility tool returns id/title/url results for ChatGPT.", Meta: oauthMeta(mcpauth.ScopeRead), Annotations: readAnnotations("Search files")},
 		func(ctx context.Context, _ *mcp.CallToolRequest, in searchInput) (*mcp.CallToolResult, searchOutput, error) {
 			p, err := principalFrom(ctx)
 			if err != nil {
@@ -454,7 +454,7 @@ func (s *Service) addOpenAISearchTools(server *mcp.Server) {
 
 func (s *Service) addRichSearchTool(server *mcp.Server) {
 	type input struct {
-		Query          string   `json:"query,omitempty" jsonschema:"Words to match in filenames, paths, or extracted text"`
+		Query          string   `json:"query,omitempty" jsonschema:"Words to match in filenames and paths, and in extracted text when the server indexes file contents"`
 		SpaceIDs       []string `json:"spaceIds,omitempty" jsonschema:"Optional subset of connected space IDs"`
 		Extensions     []string `json:"extensions,omitempty" jsonschema:"Extensions with or without a leading dot"`
 		FilenameRegex  string   `json:"filenameRegex,omitempty" jsonschema:"Go/RE2 regular expression matched against the base filename"`
@@ -475,7 +475,7 @@ func (s *Service) addRichSearchTool(server *mcp.Server) {
 		Files      []hit  `json:"files"`
 		NextCursor string `json:"nextCursor,omitempty"`
 	}
-	mcp.AddTool(server, &mcp.Tool{Name: "search_files", Description: "Search and filter connected files by extracted text, extension, RE2 filename pattern, creation/modified dates, size/name/date sort, and cursor pagination.", Meta: oauthMeta(mcpauth.ScopeRead), Annotations: readAnnotations("Search and filter files")},
+	mcp.AddTool(server, &mcp.Tool{Name: "search_files", Description: "Search and filter connected files: query matches " + s.searchScope() + "; also filter by extension, RE2 filename pattern, creation/modified dates, with size/name/date sort and cursor pagination.", Meta: oauthMeta(mcpauth.ScopeRead), Annotations: readAnnotations("Search and filter files")},
 		func(ctx context.Context, _ *mcp.CallToolRequest, in input) (*mcp.CallToolResult, output, error) {
 			p, err := principalFrom(ctx)
 			if err != nil {
@@ -653,6 +653,15 @@ func (s *Service) addWriteTools(server *mcp.Server) {
 			item, err := s.trash.DeleteIfMatch(ctx, in.SpaceID, in.Path, p.User.ID, in.ExpectedETag)
 			return nil, trashOutput{Item: item}, err
 		})
+}
+
+// searchScope tells the model what a query is matched against, so it does not
+// conclude a phrase is absent from every file when only names were searched.
+func (s *Service) searchScope() string {
+	if s.content.IndexesContent() {
+		return "filenames, paths, and extracted document text"
+	}
+	return "filenames and paths (file contents are not indexed on this server; use read_file_text on a specific file)"
 }
 
 func (s *Service) allowedSearchRoots(ctx context.Context, p *mcpauth.Principal) ([]content.SearchRoot, error) {

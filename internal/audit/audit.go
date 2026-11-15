@@ -60,6 +60,7 @@ const (
 	ActionSettingChanged   Action = "settings.changed"
 	ActionMCPConnected     Action = "mcp.connected"
 	ActionMCPRevoked       Action = "mcp.revoked"
+	ActionContentCleared   Action = "content_index.cleared"
 )
 
 // Entry is one recorded event.

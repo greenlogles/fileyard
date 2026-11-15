@@ -42,6 +42,9 @@ services:
       FILEYARD_MCP_WORKERS: ${FILEYARD_MCP_WORKERS:-}
       FILEYARD_MCP_MAX_ANALYZE_BYTES: ${FILEYARD_MCP_MAX_ANALYZE_BYTES:-}
       FILEYARD_MCP_MAX_TEXT_BYTES: ${FILEYARD_MCP_MAX_TEXT_BYTES:-}
+      # Read every file and index its text so search matches inside documents.
+      # Off by default: on a large library it is a full read and a large DB.
+      FILEYARD_MCP_INDEX_CONTENT: ${FILEYARD_MCP_INDEX_CONTENT:-false}
       # bootstrap the first admin on an empty database
       FILEYARD_ADMIN_EMAIL: ${FILEYARD_ADMIN_EMAIL:-}
       FILEYARD_ADMIN_PASSWORD: ${FILEYARD_ADMIN_PASSWORD:-}

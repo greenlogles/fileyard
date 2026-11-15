@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from "react";
-import { api, formatBytes, formatDate, type AdminUser, type AllowedNetwork, type AuditEntry, type BlockedIP, type DiscoveryStatus, type Invite } from "../api";
+import { api, formatBytes, formatDate, type AdminUser, type AllowedNetwork, type AuditEntry, type BlockedIP, type ContentIndexStats, type DiscoveryStatus, type Invite } from "../api";
 import { Icon } from "./Icon";
 
 export function AdminView() {
@@ -371,6 +371,8 @@ export function AdminView() {
             </tbody>
           </table>
         )}
+
+        <ContentIndex />
 
         {discovery?.enabled && (
           <DiscoveredFolders status={discovery} users={users} onChanged={load} />
@@ -943,6 +945,70 @@ function AuditLog() {
 // The failure this catches is silent: files owned by a different uid are simply
 // absent from listings and skipped by scans, with nothing anywhere saying why.
 // Run on demand rather than on a timer, because it walks every space.
+function ContentIndex() {
+  const [stats, setStats] = useState<ContentIndexStats | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  const [message, setMessage] = useState("");
+
+  const load = useCallback(() => {
+    api.adminContentIndex()
+      .then((s) => { setStats(s); setError(""); })
+      .catch((err: any) => setError(err.message || "Could not read the content index size"));
+  }, []);
+  useEffect(load, [load]);
+
+  async function clear() {
+    if (!stats) return;
+    const refill = stats.enabled
+      ? " Content indexing is on, so the background sweep will start rebuilding it within a minute."
+      : "";
+    if (!confirm(`Delete the extracted text of ${stats.files.toLocaleString()} files (${formatBytes(stats.bytes)})?` +
+      ` Files themselves are not touched.${refill}`)) return;
+    setBusy(true);
+    setError("");
+    setMessage("");
+    try {
+      const res = await api.adminClearContentIndex();
+      setMessage(`Removed indexed content for ${res.removed.toLocaleString()} files.`);
+      load();
+    } catch (err: any) {
+      setError(err.message || "Could not clear the content index");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <>
+      <h2>Content index</h2>
+      {error && <div className="banner error">{error}</div>}
+      {message && <div className="banner">{message}</div>}
+      {stats && (
+        <div className="card" style={{ marginBottom: 14 }}>
+          <div style={{ display: "flex", gap: 24, flexWrap: "wrap", marginBottom: 10 }}>
+            <Stat label={stats.bytesExact ? "Space in the database" : "Extracted text (tables and index add more)"}
+              value={formatBytes(stats.bytes)} />
+            <Stat label="Files with extracted text or metadata" value={stats.files.toLocaleString()} />
+            <Stat label="Indexing" value={stats.enabled ? "On" : "Off"} />
+          </div>
+          <div style={{ display: "flex", gap: 10, alignItems: "center", flexWrap: "wrap" }}>
+            <button className="btn danger" onClick={() => void clear()} disabled={busy || stats.files === 0}>
+              {busy ? <span className="spin" /> : "Clear indexed content"}
+            </button>
+            <span className="hint">
+              {stats.enabled
+                ? "Text extracted from files so search and MCP can match inside them. It is rebuilt from the files."
+                : "Indexing is off (FILEYARD_MCP_INDEX_CONTENT). This is text cached earlier or by MCP reading single files."}
+              {" "}The database file keeps the freed space for reuse; it does not shrink on disk.
+            </span>
+          </div>
+        </div>
+      )}
+    </>
+  );
+}
+
 function StorageCheck() {
   const [report, setReport] = useState<Awaited<ReturnType<typeof api.adminSelfCheck>> | null>(null);
   const [busy, setBusy] = useState(false);

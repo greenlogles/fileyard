@@ -2,6 +2,7 @@ package httpapi
 
 import (
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"strconv"
@@ -411,6 +412,36 @@ func (s *Server) handleAdminScanAll(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"results": results})
+}
+
+func (s *Server) handleAdminContentIndex(w http.ResponseWriter, r *http.Request) {
+	if s.content == nil {
+		http.NotFound(w, r)
+		return
+	}
+	st, err := s.content.Stats(r.Context())
+	if err != nil {
+		s.writeServiceErr(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, st)
+}
+
+func (s *Server) handleAdminClearContentIndex(w http.ResponseWriter, r *http.Request) {
+	if s.content == nil {
+		http.NotFound(w, r)
+		return
+	}
+	removed, err := s.content.Clear(r.Context())
+	if err != nil {
+		s.writeServiceErr(w, r, err)
+		return
+	}
+	s.audit.Record(r.Context(), audit.Entry{
+		UserID: userFrom(r.Context()).ID, Action: audit.ActionContentCleared,
+		Detail: fmt.Sprintf("%d files", removed), IP: s.clientIP(r),
+	})
+	writeJSON(w, http.StatusOK, map[string]int64{"removed": removed})
 }
 
 func (s *Server) inviteURL(r *http.Request, token string) string {

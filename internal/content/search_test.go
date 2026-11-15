@@ -58,7 +58,7 @@ func TestSearchRootIsAppliedBeforePagination(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	svc := New(database, fileSvc, idx, Config{Workers: 1, MaxFileBytes: 1 << 20, MaxTextBytes: 1 << 20}, log)
+	svc := New(database, fileSvc, idx, Config{Workers: 1, MaxFileBytes: 1 << 20, MaxTextBytes: 1 << 20, IndexContent: true}, log)
 	for _, p := range []string{"allowed/report.txt", "secret/report.txt"} {
 		if _, err := svc.Ensure(ctx, sp.ID, p); err != nil {
 			t.Fatal(err)

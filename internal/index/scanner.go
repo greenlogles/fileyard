@@ -90,6 +90,10 @@ func (s *Scanner) ScanAll(ctx context.Context) ([]ScanResult, error) {
 	return out, nil
 }
 
+// scanBatchSize is how many rows one scan transaction writes before handing
+// the writer back. A var so tests can exercise the batch boundaries.
+var scanBatchSize = 1000
+
 // ScanSpace walks a space and brings the index in line with what is on disk.
 //
 // The comparison is by size and mtime, not by content hash: hashing every file
@@ -180,24 +184,40 @@ func (s *Scanner) ScanSpace(ctx context.Context, spaceID string) (*ScanResult, e
 	// a rename it can satisfy locally rather than a re-download.
 	renames, toInsert, toDelete := pairRenames(toInsert, toDelete)
 
-	// One transaction for the whole reconcile: a partial apply would leave the
-	// index describing a tree that never existed.
-	err = s.db.Tx(ctx, func(tx *db.Tx) error {
-		// Renames first: they free the old paths, and an insert that collides
-		// with a path still held by a row about to move would fail.
-		if err := renameRows(ctx, tx, renames); err != nil {
-			return err
+	// Applied in bounded transactions, not one. SQLite has a single writer,
+	// and a first scan of a 180k-file space held it for minutes, during
+	// which every other write -- session bookkeeping, uploads -- queued
+	// behind it. Each row and its journal entry still commit together, so a
+	// batch boundary only exposes a moment where some of this scan's changes
+	// are visible and others are not. That is no different from a scan
+	// interrupted by a crash, and the index is never assumed complete anyway:
+	// the next scan converges it.
+	//
+	// Renames go first and in one transaction: they free the old paths, and
+	// an insert that collides with a path still held by a row about to move
+	// would fail.
+	if err := s.db.Tx(ctx, func(tx *db.Tx) error {
+		return renameRows(ctx, tx, renames)
+	}); err != nil {
+		return nil, fmt.Errorf("apply renames for space %s: %w", spaceID, err)
+	}
+	for _, step := range []struct {
+		name    string
+		entries []Entry
+		apply   func(context.Context, *db.Tx, []Entry) error
+	}{
+		{"inserts", toInsert, insertEntries},
+		{"updates", toUpdate, updateEntries},
+		{"deletes", toDelete, deleteEntries},
+	} {
+		for start := 0; start < len(step.entries); start += scanBatchSize {
+			batch := step.entries[start:min(start+scanBatchSize, len(step.entries))]
+			if err := s.db.Tx(ctx, func(tx *db.Tx) error {
+				return step.apply(ctx, tx, batch)
+			}); err != nil {
+				return nil, fmt.Errorf("apply %s for space %s: %w", step.name, spaceID, err)
+			}
 		}
-		if err := insertEntries(ctx, tx, toInsert); err != nil {
-			return err
-		}
-		if err := updateEntries(ctx, tx, toUpdate); err != nil {
-			return err
-		}
-		return deleteEntries(ctx, tx, toDelete)
-	})
-	if err != nil {
-		return nil, fmt.Errorf("apply scan for space %s: %w", spaceID, err)
 	}
 
 	if err := s.spaces.MarkScanned(ctx, spaceID); err != nil {

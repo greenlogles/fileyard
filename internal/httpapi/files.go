@@ -471,6 +471,14 @@ func (s *Server) handleSearch(w http.ResponseWriter, r *http.Request) {
 		s.writeServiceErr(w, r, err)
 		return
 	}
+	if s.content != nil {
+		inText, err := s.content.ContentHits(r.Context(), ids, query, limit)
+		if err != nil {
+			s.writeServiceErr(w, r, err)
+			return
+		}
+		hits = mergeContentHits(hits, inText)
+	}
 
 	// A grant covers one subtree, not the whole space. Filter hits from
 	// grant-only spaces down to the granted paths, or a search would leak the
@@ -493,7 +501,27 @@ func (s *Server) handleSearch(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	writeJSON(w, http.StatusOK, map[string]any{"query": query, "hits": filtered})
+	writeJSON(w, http.StatusOK, map[string]any{"query": query, "hits": filtered,
+		"contentSearched": s.content.IndexesContent()})
+}
+
+// mergeContentHits appends text matches after name matches, skipping files
+// already found by name: a file called invoice.pdf that also mentions
+// "invoice" is a name match, and listing it twice helps nobody.
+func mergeContentHits(byName, byText []index.SearchHit) []index.SearchHit {
+	if len(byText) == 0 {
+		return byName
+	}
+	seen := make(map[string]bool, len(byName))
+	for _, h := range byName {
+		seen[h.ID] = true
+	}
+	for _, h := range byText {
+		if !seen[h.ID] {
+			byName = append(byName, h)
+		}
+	}
+	return byName
 }
 
 func contains(haystack []string, needle string) bool {

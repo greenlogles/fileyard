@@ -194,15 +194,20 @@ func run(args []string) error {
 	// when MCP was enabled, or those credentials would become live again the
 	// next time the operator turns it on.
 	mcpAuthSvc := mcpauth.New(database, authSvc, spaceSvc, cfg.BaseURL)
+	// Built even with MCP off, so an admin can see and clear a content cache
+	// left by an earlier period with indexing on. Run does nothing unless
+	// content indexing is enabled.
+	contentSvc := content.New(database, fileSvc, idx, content.Config{
+		Workers: cfg.MCPWorkers, MaxFileBytes: cfg.MCPMaxAnalyzeBytes, MaxTextBytes: cfg.MCPMaxTextBytes,
+		IndexContent: cfg.MCPIndexContent,
+	}, log)
 	var mcpHandler http.Handler
 	if cfg.MCP {
-		contentSvc := content.New(database, fileSvc, idx, content.Config{
-			Workers: cfg.MCPWorkers, MaxFileBytes: cfg.MCPMaxAnalyzeBytes, MaxTextBytes: cfg.MCPMaxTextBytes,
-		}, log)
 		mcpHandler = mcpserver.New(mcpAuthSvc, fileSvc, trashSvc, idx, contentSvc,
 			cfg.BaseURL, cfg.MCPMaxTextBytes, version, log)
 		go contentSvc.Run(ctx)
-		log.Info("remote MCP enabled", "endpoint", cfg.BaseURL+"/mcp", "workers", cfg.MCPWorkers)
+		log.Info("remote MCP enabled", "endpoint", cfg.BaseURL+"/mcp", "workers", cfg.MCPWorkers,
+			"index_content", cfg.MCPIndexContent)
 	}
 
 	davHandler := dav.NewHandler(authSvc, spaceSvc, log).WithQuota(idx, quotaSvc)
@@ -251,6 +256,7 @@ func run(args []string) error {
 		OIDCLink:  oidcLinker,
 		MCPAuth:   mcpAuthSvc,
 		MCP:       mcpHandler,
+		Content:   contentSvc,
 		DAV:       davHandler, UI: webui.Handler(),
 	})
 

@@ -157,6 +157,26 @@ func TestMCPRequiresHTTPSBaseURL(t *testing.T) {
 	}
 }
 
+// Content indexing is the most expensive thing MCP can do, so it is a separate
+// opt-in -- and one that would silently do nothing without MCP, so that is
+// refused rather than accepted.
+func TestMCPIndexContent(t *testing.T) {
+	c, err := Load([]string{"--mcp", "--base-url", "https://files.example.test"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c.MCPIndexContent {
+		t.Error("enabling MCP turned content indexing on; it must stay off by default")
+	}
+	if _, err := Load([]string{"--mcp-index-content"}); err == nil {
+		t.Error("Load accepted --mcp-index-content without --mcp")
+	}
+	c, err = Load([]string{"--mcp", "--base-url", "https://files.example.test", "--mcp-index-content"})
+	if err != nil || !c.MCPIndexContent {
+		t.Errorf("Load with both flags = %v, MCPIndexContent=%v; want it on", err, c.MCPIndexContent)
+	}
+}
+
 func TestBaseURLMustBeAnOrigin(t *testing.T) {
 	for _, value := range []string{
 		"files.example.test",

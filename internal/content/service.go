@@ -23,6 +23,10 @@ type Config struct {
 	Workers      int
 	MaxFileBytes int64
 	MaxTextBytes int64
+	// IndexContent enables the background sweep and lets search match
+	// extracted text. Off, Ensure still analyzes one file on demand, but
+	// nothing reads the whole tree and search covers names and paths only.
+	IndexContent bool
 }
 
 type Service struct {
@@ -54,6 +58,9 @@ func New(database *db.DB, fileSvc *files.Service, idx *index.Scanner, cfg Config
 	return &Service{db: database, files: fileSvc, idx: idx, cfg: cfg, log: log,
 		analysisKey: key, sem: make(chan struct{}, cfg.Workers)}
 }
+
+// IndexesContent reports whether search matches extracted file text.
+func (s *Service) IndexesContent() bool { return s != nil && s.cfg.IndexContent }
 
 type Analysis struct {
 	FileID            string     `json:"fileId"`
@@ -101,6 +108,9 @@ type pendingFile struct {
 // finish before the next query so the same leading rows cannot be enqueued
 // repeatedly while workers are still reading them.
 func (s *Service) Run(ctx context.Context) {
+	if !s.cfg.IndexContent {
+		return
+	}
 	for {
 		batch, err := s.pending(ctx, 100)
 		if err != nil {

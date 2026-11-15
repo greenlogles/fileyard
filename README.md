@@ -183,6 +183,7 @@ Every flag has a `FILEYARD_`-prefixed environment variable.
 | `--mcp-workers` | `FILEYARD_MCP_WORKERS` | `min(NumCPU,2)` | Bounded document and media analysis workers |
 | `--mcp-max-analyze-bytes` | `FILEYARD_MCP_MAX_ANALYZE_BYTES` | `67108864` | Skip content/format analysis above this size; `0` is unlimited |
 | `--mcp-max-text-bytes` | `FILEYARD_MCP_MAX_TEXT_BYTES` | `1048576` | Maximum extracted or AI-created text per file |
+| `--mcp-index-content` | `FILEYARD_MCP_INDEX_CONTENT` | `false` | Extract and index the text of every file, so MCP and web search match inside documents. Requires `--mcp` |
 | `--trash-retention` | `FILEYARD_TRASH_RETENTION` | `720h` | How long deleted files survive |
 | `--max-upload-bytes` | `FILEYARD_MAX_UPLOAD_BYTES` | `0` | Per-file cap, 0 for unlimited |
 | `--public-upload-max-bytes` | `FILEYARD_PUBLIC_UPLOAD_MAX_BYTES` | `268435456` | Per-file cap for anonymous file-drop links; `0` disables this additional cap |
@@ -325,15 +326,25 @@ removing a member or narrowing a grant takes effect without waiting for a token
 to expire. Connected clients can be reviewed and revoked under **Settings → AI
 connections**.
 
-Read tools can search by full text, extension, RE2 filename expression, created
-or modified time, and sorting. “Created” uses an embedded capture/document date
+Read tools can search by name and path, extension, RE2 filename expression,
+created or modified time, and sorting. “Created” uses an embedded capture/document date
 when present and otherwise the date FileYard first indexed the file. Tools inspect
 JPEG/PNG/GIF/WebP/BMP/TIFF dimensions and EXIF dates,
 MP4/MOV/M4A/WebM/MKV duration, resolution, and codecs, plus ZIP/TAR/TGZ
 contents; and extract text from
 PDF, DOCX, XLSX, PPTX, OpenDocument, EPUB, HTML, and plain-text files. There is
-no OCR. Analysis is a rebuildable background index, so a newly added document
-may take a moment to become full-text searchable.
+no OCR. Without content indexing this happens one file at a time, when a tool
+asks for that file.
+
+Searching inside files is a separate opt-in, `FILEYARD_MCP_INDEX_CONTENT=true`.
+It starts a background sweep that reads every file once and stores its
+extracted text in the database, after which both MCP search and the web UI's
+search box match document contents as well as names. On a large library that
+is a full read of every space and can add hundreds of megabytes to the
+database, which is why it is off by default even with MCP enabled. A newly
+added document becomes searchable once the sweep reaches it. **Administration →
+Content index** shows how much space the extracted text takes and clears it;
+it is rebuilt from the files.
 
 Write consent enables folder creation, UTF-8 text/code-file creation and
 replacement (for recognized text extensions), copy, move, rename, and

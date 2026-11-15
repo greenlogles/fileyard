@@ -19,6 +19,7 @@ import (
 	"github.com/greenlogles/fileyard/internal/audit"
 	"github.com/greenlogles/fileyard/internal/auth"
 	"github.com/greenlogles/fileyard/internal/config"
+	"github.com/greenlogles/fileyard/internal/content"
 	"github.com/greenlogles/fileyard/internal/dav"
 	"github.com/greenlogles/fileyard/internal/files"
 	"github.com/greenlogles/fileyard/internal/index"
@@ -65,6 +66,7 @@ type Server struct {
 	oidcLink  *oidc.Linker
 	mcpAuth   *mcpauth.Service
 	mcp       http.Handler
+	content   *content.Service
 	dav       http.Handler
 	ui        http.Handler
 	// setupMu makes the empty-table check and first-user creation one operation
@@ -97,6 +99,7 @@ type Deps struct {
 	OIDCLink  *oidc.Linker
 	MCPAuth   *mcpauth.Service
 	MCP       http.Handler
+	Content   *content.Service
 	DAV       http.Handler
 	UI        http.Handler
 }
@@ -109,7 +112,7 @@ func New(d Deps) *Server {
 		notify: d.Notify, twofa: d.TwoFA, audit: d.Audit, watcher: d.Watcher, settings: d.Settings,
 		oidc: d.OIDC, oidcLink: d.OIDCLink, versions: d.Versions, selfcheck: d.SelfCheck,
 		quota:   d.Quota,
-		mcpAuth: d.MCPAuth, mcp: d.MCP,
+		mcpAuth: d.MCPAuth, mcp: d.MCP, content: d.Content,
 		dav: d.DAV, ui: d.UI,
 	}
 	if _, err := rand.Read(s.shareGrantKey[:]); err != nil {
@@ -281,6 +284,8 @@ func (s *Server) Handler() http.Handler {
 	authed.HandleFunc("DELETE /api/admin/invites/{inviteId}", s.requireAdmin(s.handleAdminRevokeInvite))
 	authed.HandleFunc("GET /api/admin/stats", s.requireAdmin(s.handleAdminStats))
 	authed.HandleFunc("POST /api/admin/scan", s.requireAdmin(s.handleAdminScanAll))
+	authed.HandleFunc("GET /api/admin/content-index", s.requireAdmin(s.handleAdminContentIndex))
+	authed.HandleFunc("DELETE /api/admin/content-index", s.requireAdmin(s.handleAdminClearContentIndex))
 	authed.HandleFunc("GET /api/admin/discovery", s.requireAdmin(s.handleAdminDiscovery))
 	authed.HandleFunc("POST /api/admin/discovery/assign", s.requireAdmin(s.handleAdminAssignDiscovered))
 	authed.HandleFunc("POST /api/admin/selfcheck", s.requireAdmin(s.handleAdminSelfCheck))
