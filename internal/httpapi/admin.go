@@ -321,6 +321,9 @@ func (s *Server) handleAdminStats(w http.ResponseWriter, r *http.Request) {
 		OwnerID   string `json:"ownerId"`
 		Bytes     int64  `json:"bytes"`
 		ScannedAt any    `json:"scannedAt"`
+		Origin    string `json:"origin"`
+		Folder    string `json:"folder"`
+		ReadOnly  string `json:"readOnly,omitempty"`
 	}
 	stats := make([]spaceStat, 0, len(spaces))
 	var total int64
@@ -336,6 +339,7 @@ func (s *Server) handleAdminStats(w http.ResponseWriter, r *http.Request) {
 		stats = append(stats, spaceStat{
 			ID: sp.ID, Name: sp.Name, Slug: sp.Slug,
 			OwnerID: sp.OwnerID, Bytes: b, ScannedAt: sp.ScannedAt,
+			Origin: sp.Origin, Folder: s.spaces.Folder(r.Context(), sp.ID), ReadOnly: sp.ReadOnly,
 		})
 	}
 
@@ -376,6 +380,12 @@ func (s *Server) handleAdminStats(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleAdminScanAll(w http.ResponseWriter, r *http.Request) {
+	// Discovery first, as in the periodic rescan: a folder added on the host
+	// should not wait an hour for its first appearance.
+	if _, err := s.spaces.Discover(r.Context()); err != nil {
+		s.writeServiceErr(w, r, err)
+		return
+	}
 	results, err := s.idx.ScanAll(r.Context())
 	if err != nil {
 		s.writeServiceErr(w, r, err)
@@ -614,4 +624,47 @@ func (s *Server) handleAdminSelfCheck(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, s.selfcheck.Run(r.Context()))
+}
+
+// handleAdminDiscovery reports FILEYARD_ATTACH: what each entry found, the
+// folders waiting for an owner, and the spaces whose folder is missing.
+func (s *Server) handleAdminDiscovery(w http.ResponseWriter, r *http.Request) {
+	st, err := s.spaces.Discovery(r.Context())
+	if err != nil {
+		s.writeServiceErr(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, st)
+}
+
+// handleAdminAssignDiscovered gives pending folders an owner. Discovery itself
+// never grants anyone access: an admin is not implicitly entitled to read a
+// folder because the server can see it.
+func (s *Server) handleAdminAssignDiscovered(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Paths   []string `json:"paths"`
+		OwnerID string   `json:"ownerId"`
+	}
+	if err := decodeJSON(r, &req); err != nil || len(req.Paths) == 0 || req.OwnerID == "" {
+		writeErr(w, http.StatusBadRequest, "paths and ownerId are required")
+		return
+	}
+	owner, err := s.auth.GetUser(r.Context(), req.OwnerID)
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, "no such user")
+		return
+	}
+	created, err := s.spaces.Assign(r.Context(), req.Paths, owner.ID)
+	admin := userFrom(r.Context())
+	for _, sp := range created {
+		s.audit.Record(r.Context(), audit.Entry{
+			UserID: admin.ID, Action: audit.ActionSpaceAssigned, IP: s.clientIP(r),
+			Detail: sp.Name + " -> " + owner.Email,
+		})
+	}
+	if err != nil {
+		s.writeServiceErr(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"spaces": created})
 }

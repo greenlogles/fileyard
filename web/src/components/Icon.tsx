@@ -2,7 +2,7 @@ import type { SVGProps } from "react";
 
 export type IconName =
   | "account" | "admin" | "back" | "bell" | "download" | "edit" | "file" | "folder"
-  | "grid" | "home" | "list" | "menu" | "more" | "people" | "plus"
+  | "grid" | "home" | "list" | "lock" | "menu" | "more" | "people" | "plus"
   | "refresh" | "search" | "settings" | "share" | "signout" | "trash"
   | "upload" | "versions";
 
@@ -18,6 +18,7 @@ const paths: Record<IconName, string> = {
   grid: "M4 4h7v7H4V4Zm9 0h7v7h-7V4ZM4 13h7v7H4v-7Zm9 0h7v7h-7v-7Z",
   home: "m3 11 9-8 9 8v10h-6v-6H9v6H3V11Z",
   list: "M4 5h3v3H4V5Zm5 0h11v3H9V5Zm-5 6h3v3H4v-3Zm5 0h11v3H9v-3Zm-5 6h3v3H4v-3Zm5 0h11v3H9v-3Z",
+  lock: "M17 9V7A5 5 0 0 0 7 7v2H5v12h14V9h-2ZM9 7a3 3 0 0 1 6 0v2H9V7Zm3 6.5a1.5 1.5 0 0 1 1 2.62V18h-2v-1.88a1.5 1.5 0 0 1 1-2.62Z",
   menu: "M3 6h18v2H3V6Zm0 5h18v2H3v-2Zm0 5h18v2H3v-2Z",
   more: "M6 10a2 2 0 1 0 0 4 2 2 0 0 0 0-4Zm6 0a2 2 0 1 0 0 4 2 2 0 0 0 0-4Zm6 0a2 2 0 1 0 0 4 2 2 0 0 0 0-4Z",
   people: "M9 11a4 4 0 1 0 0-8 4 4 0 0 0 0 8Zm6-1a3 3 0 1 0 0-6 3 3 0 0 0 0 6ZM9 13c-4.42 0-8 2.24-8 5v2h12v-2c0-1.28.52-2.44 1.43-3.37C13 13.61 11.08 13 9 13Zm6 0c-.48 0-.95.05-1.4.14A6.02 6.02 0 0 1 15 17v3h8v-2c0-2.76-3.58-5-8-5Z",

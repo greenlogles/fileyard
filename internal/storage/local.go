@@ -21,6 +21,13 @@ import (
 // ls, rsync, and restic, and the index is rebuildable from it.
 type Local struct {
 	root string // absolute, symlink-resolved
+
+	// scratch, when set, replaces the in-tree sidecar as LocalScratch: a
+	// folder on a read-only mount cannot hold .yf, so its thumbnails go here.
+	scratch string
+	// readOnly refuses every write through this backend. It is the last of
+	// the layers that keep a read-only space unchanged; see space.Require.
+	readOnly bool
 }
 
 var (
@@ -58,13 +65,87 @@ func NewLocal(root string) (*Local, error) {
 	return l, nil
 }
 
+// LocalOptions opens a folder FileYard did not create (SCOPE.md 11).
+type LocalOptions struct {
+	// ReadOnly refuses writes and leaves no sidecar in the tree.
+	ReadOnly bool
+	// Scratch is where thumbnails go when the tree cannot hold them. Required
+	// with ReadOnly, ignored otherwise.
+	Scratch string
+}
+
+// NewLocalAt opens an existing folder as a space. Unlike NewLocal it never
+// creates the root: a discovered folder that is missing is an unmounted
+// dataset or a typo, and creating it would hide both. A writable folder gets
+// its sidecar in the tree, exactly as a created space does, so publishing
+// stays a same-filesystem rename(2).
+func NewLocalAt(root string, opt LocalOptions) (*Local, error) {
+	real, err := filepath.EvalSymlinks(root)
+	if err != nil {
+		return nil, fmt.Errorf("resolve root %q: %w", root, err)
+	}
+	fi, err := os.Stat(real)
+	if err != nil {
+		return nil, fmt.Errorf("open root %q: %w", root, err)
+	}
+	if !fi.IsDir() {
+		return nil, fmt.Errorf("open root %q: %w", root, ErrNotDir)
+	}
+	l := &Local{root: real, readOnly: opt.ReadOnly}
+	if opt.ReadOnly {
+		if opt.Scratch == "" {
+			return nil, fmt.Errorf("open root %q: a read-only space needs a scratch directory", root)
+		}
+		for _, sub := range []string{"tmp", "thumbs"} {
+			if err := os.MkdirAll(filepath.Join(opt.Scratch, sub), 0o750); err != nil {
+				return nil, fmt.Errorf("create scratch %s: %w", sub, err)
+			}
+		}
+		l.scratch = opt.Scratch
+		return l, nil
+	}
+	r, err := l.OpenRoot()
+	if err != nil {
+		return nil, fmt.Errorf("open storage root: %w", err)
+	}
+	defer r.Close()
+	for _, sub := range []string{"tmp", "trash", "thumbs"} {
+		if err := r.MkdirAll(filepath.Join(vfs.SidecarDir, sub), 0o750); err != nil {
+			return nil, fmt.Errorf("create sidecar %s: %w", sub, mapRootError(err, sub))
+		}
+	}
+	return l, nil
+}
+
 func (l *Local) Root() string { return l.root }
+
+// ReadOnly reports whether this backend refuses writes.
+func (l *Local) ReadOnly() bool { return l.readOnly }
+
+// ExternalScratch reports whether b keeps its caches outside its own tree, in
+// which case nothing may be written through its os.Root -- thumbnails
+// included.
+func ExternalScratch(b Backend) bool {
+	l, ok := b.(*Local)
+	return ok && l.scratch != ""
+}
 
 // OpenRoot returns a fresh, independently closeable capability for the space.
 func (l *Local) OpenRoot() (*os.Root, error) { return os.OpenRoot(l.root) }
 
-func (l *Local) Capabilities() Caps      { return CapVersioning }
-func (l *Local) Unsupported(Caps) string { return "" }
+func (l *Local) Capabilities() Caps {
+	if l.readOnly {
+		return 0
+	}
+	return CapVersioning
+}
+
+func (l *Local) Unsupported(c Caps) string {
+	if l.readOnly && c.Has(CapVersioning) {
+		return "This space is read-only, so nothing in it is ever overwritten."
+	}
+	return ""
+}
 
 func cleanRootPath(p string) (clean, name string, err error) {
 	clean, err = vfs.CleanPath(p)
@@ -302,6 +383,9 @@ func CreateRootTemp(root *os.Root, dir, prefix string, perm os.FileMode) (*os.Fi
 }
 
 func (l *Local) Create(ctx context.Context, p string) (AtomicWriter, error) {
+	if l.readOnly {
+		return nil, ErrReadOnly
+	}
 	clean, name, err := cleanRootPath(p)
 	if err != nil {
 		return nil, err
@@ -404,6 +488,9 @@ func (a *atomicFile) Abort() error {
 }
 
 func (l *Local) Mkdir(ctx context.Context, p string) error {
+	if l.readOnly {
+		return ErrReadOnly
+	}
 	clean, name, err := cleanRootPath(p)
 	if err != nil {
 		return err
@@ -431,6 +518,9 @@ func (l *Local) Mkdir(ctx context.Context, p string) error {
 }
 
 func (l *Local) Rename(ctx context.Context, oldPath, newPath string) error {
+	if l.readOnly {
+		return ErrReadOnly
+	}
 	oldClean, oldName, err := cleanRootPath(oldPath)
 	if err != nil {
 		return err
@@ -481,6 +571,9 @@ func (l *Local) Rename(ctx context.Context, oldPath, newPath string) error {
 }
 
 func (l *Local) Remove(ctx context.Context, p string) error {
+	if l.readOnly {
+		return ErrReadOnly
+	}
 	clean, name, err := cleanRootPath(p)
 	if err != nil {
 		return err
@@ -513,6 +606,9 @@ func (l *Local) Remove(ctx context.Context, p string) error {
 }
 
 func (l *Local) RemoveAll(ctx context.Context, p string) error {
+	if l.readOnly {
+		return ErrReadOnly
+	}
 	clean, name, err := cleanRootPath(p)
 	if err != nil {
 		return err

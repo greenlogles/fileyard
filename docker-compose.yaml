@@ -40,6 +40,11 @@ services:
       # the mirrored tree under spaces/ is meant to be read without the app:
       #   - /srv/fileyard:/data
       - fileyard-data:/data
+      # Existing folders to serve as spaces without copying them under
+      # spaces/ -- see FILEYARD_ATTACH below. Mount them read-only when they
+      # are backup targets; FileYard notices and marks those spaces read-only.
+      #   - /tank/backups/devices:/attach/devices:ro
+      #   - /srv/photos:/attach/photos
     environment:
       FILEYARD_DATA: /data
       FILEYARD_ADDR: ":8080"
@@ -95,6 +100,13 @@ services:
       #   sudo sysctl -w fs.inotify.max_user_watches=524288
       # ----------------------------------------------------------------------
 
+      # Host folders served as spaces (mounted above). "dir/*" makes every
+      # subfolder its own space; "dir" makes one. Options after "?":
+      # readonly=1 refuses writes, thumbs=0 turns thumbnails off (useful for
+      # folders an app such as Immich scans: it would import .yf/thumbs as
+      # photos). New folders appear in Administration waiting for an owner.
+      # FILEYARD_ATTACH: /attach/devices/*?readonly=1:/attach/photos
+      #
       # Public origin, used for invite and share links. Set it when running
       # behind a reverse proxy, or those links point at the container.
       FILEYARD_BASE_URL: ${FILEYARD_BASE_URL:-}

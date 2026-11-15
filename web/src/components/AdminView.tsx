@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState } from "react";
-import { api, formatBytes, formatDate, type AdminUser, type AllowedNetwork, type AuditEntry, type BlockedIP, type Invite } from "../api";
+import { api, formatBytes, formatDate, type AdminUser, type AllowedNetwork, type AuditEntry, type BlockedIP, type DiscoveryStatus, type Invite } from "../api";
+import { Icon } from "./Icon";
 
 export function AdminView() {
   const [users, setUsers] = useState<AdminUser[]>([]);
@@ -11,6 +12,7 @@ export function AdminView() {
   const [quotaEdits, setQuotaEdits] = useState<Record<string, string>>({});
   const [invites, setInvites] = useState<Invite[]>([]);
   const [stats, setStats] = useState<Awaited<ReturnType<typeof api.adminStats>> | null>(null);
+  const [discovery, setDiscovery] = useState<DiscoveryStatus | null>(null);
   const [settings, setSettings] = useState<Setting[]>([]);
   const [newUser, setNewUser] = useState({ email: "", password: "", displayName: "", isAdmin: false });
   const [error, setError] = useState("");
@@ -25,9 +27,10 @@ export function AdminView() {
 
   const load = useCallback(async () => {
     try {
-      const [u, i, s, cfg] = await Promise.all([
-        api.adminUsers(), api.adminInvites(), api.adminStats(), api.adminSettings(),
+      const [u, i, s, cfg, d] = await Promise.all([
+        api.adminUsers(), api.adminInvites(), api.adminStats(), api.adminSettings(), api.adminDiscovery(),
       ]);
+      setDiscovery(d);
       setUsers(u.users ?? []);
       setInvites(i.invites ?? []);
       setStats(s);
@@ -88,6 +91,13 @@ export function AdminView() {
         <h1>Administration</h1>
         {error && <div className="banner error">{error}</div>}
         {notice && <div className="banner info">{notice}</div>}
+        {discovery && discovery.pending.length > 0 && (
+          <div className="banner info">
+            {discovery.pending.length === 1 ? "1 new folder needs" : `${discovery.pending.length} new folders need`} an
+            owner before anyone can open {discovery.pending.length === 1 ? "it" : "them"}.{" "}
+            <a href="#discovered-folders">Assign owners</a>
+          </div>
+        )}
 
         {stats && (
           <div style={{ display: "flex", gap: 24, marginBottom: 8, flexWrap: "wrap" }}>
@@ -311,7 +321,7 @@ export function AdminView() {
             Rescan all spaces
           </button>
           <span className="hint" style={{ marginLeft: 10 }}>
-            Picks up files added or removed outside FileYard.
+            Picks up files added or removed outside FileYard, and new folders from FILEYARD_ATTACH.
           </span>
         </div>
         {stats && (
@@ -322,14 +332,26 @@ export function AdminView() {
             <tbody>
               {stats.spaces.map((sp) => (
                 <tr key={sp.id}>
-                  <td>{sp.name}</td>
-                  <td style={{ fontFamily: "ui-monospace, monospace", fontSize: 12.5 }}>spaces/{sp.slug}</td>
+                  <td>
+                    {sp.name}
+                    {sp.readOnly && (
+                      <span title={sp.readOnly === "mount" ? "mounted read-only" : "read-only by configuration"}
+                        style={{ marginLeft: 6, opacity: 0.6, verticalAlign: "middle" }}>
+                        <Icon name="lock" size={13} />
+                      </span>
+                    )}
+                  </td>
+                  <td style={{ fontFamily: "ui-monospace, monospace", fontSize: 12.5 }}>{sp.folder}</td>
                   <td>{formatBytes(sp.bytes)}</td>
                   <td>{sp.scannedAt ? formatDate(sp.scannedAt) : "never"}</td>
                 </tr>
               ))}
             </tbody>
           </table>
+        )}
+
+        {discovery?.enabled && (
+          <DiscoveredFolders status={discovery} users={users} onChanged={load} />
         )}
 
         <StorageCheck />
@@ -487,6 +509,133 @@ function RescanIntervalField({
 // the lock doubles (up to a day), and the address is only forgotten after a
 // quiet day, so this also lists ones that have served their time but would be
 // locked longer next time. A lock on an account is separate and not listed.
+// Folders found from FILEYARD_ATTACH. Discovery grants nobody access: each
+// folder waits here until an admin names its owner (or, on a single-user
+// install, goes to that user automatically).
+function DiscoveredFolders({ status, users, onChanged }: {
+  status: DiscoveryStatus; users: AdminUser[]; onChanged: () => Promise<void>;
+}) {
+  const [selected, setSelected] = useState<Set<string>>(new Set());
+  const [owner, setOwner] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  const active = users.filter((u) => !u.disabled);
+
+  function toggle(path: string) {
+    setSelected((prev) => {
+      const next = new Set(prev);
+      if (next.has(path)) next.delete(path); else next.add(path);
+      return next;
+    });
+  }
+
+  async function assign() {
+    setBusy(true);
+    try {
+      await api.adminAssignDiscovered([...selected], owner);
+      setSelected(new Set());
+      setError("");
+      await onChanged();
+    } catch (err: any) {
+      setError(err.message || "Could not assign those folders");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  const allSelected = status.pending.length > 0 && selected.size === status.pending.length;
+
+  return (
+    <>
+      <h2 id="discovered-folders">Discovered folders</h2>
+      <p className="hint" style={{ marginBottom: 10 }}>
+        Folders on the server listed in <code>FILEYARD_ATTACH</code>. Each becomes a space once
+        it has an owner. A folder that goes missing is hidden at once and its space is removed
+        after 24 hours, unless every folder under an entry vanished together -- that is treated
+        as a mount problem and nothing is removed.
+      </p>
+      {error && <div className="banner error">{error}</div>}
+
+      <table className="table" style={{ marginBottom: 14 }}>
+        <thead>
+          <tr><th>Entry</th><th>Folders</th><th>Options</th><th>Status</th></tr>
+        </thead>
+        <tbody>
+          {status.entries.map((e) => (
+            <tr key={e.entry}>
+              <td style={{ fontFamily: "ui-monospace, monospace", fontSize: 12.5 }}>{e.dir}{e.split ? "/*" : ""}</td>
+              <td>{e.folders}</td>
+              <td>{[e.readOnly && "read-only", e.noThumbs && "no thumbnails"].filter(Boolean).join(", ") || "--"}</td>
+              <td>
+                {e.error
+                  ? <span className="badge warn" title={e.error}>cannot read</span>
+                  : e.guarded
+                    ? <span className="badge warn">every folder missing -- check the mount</span>
+                    : <span className="hint">ok</span>}
+              </td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+
+      {status.pending.length === 0 ? (
+        <p className="hint">No folder is waiting for an owner.</p>
+      ) : (
+        <>
+          <table className="table">
+            <thead>
+              <tr>
+                <th style={{ width: 28 }}>
+                  <input type="checkbox" aria-label="Select all" checked={allSelected}
+                    onChange={() => setSelected(allSelected ? new Set() : new Set(status.pending.map((p) => p.path)))} />
+                </th>
+                <th>Name</th><th>Folder</th><th>Found</th>
+              </tr>
+            </thead>
+            <tbody>
+              {status.pending.map((p) => (
+                <tr key={p.path}>
+                  <td><input type="checkbox" checked={selected.has(p.path)} onChange={() => toggle(p.path)} /></td>
+                  <td>{p.name}</td>
+                  <td style={{ fontFamily: "ui-monospace, monospace", fontSize: 12.5 }}>{p.path}</td>
+                  <td style={{ whiteSpace: "nowrap" }}>{formatDate(p.firstSeen)}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+          <div style={{ display: "flex", gap: 6, margin: "10px 0 14px", flexWrap: "wrap", alignItems: "center" }}>
+            <select className="input" style={{ maxWidth: 280 }} value={owner} onChange={(e) => setOwner(e.target.value)}>
+              <option value="">Choose an owner…</option>
+              {active.map((u) => <option key={u.id} value={u.id}>{u.displayName || u.email} ({u.email})</option>)}
+            </select>
+            <button className="btn primary" disabled={!owner || selected.size === 0 || busy} onClick={() => void assign()}>
+              {busy ? "Assigning…" : `Assign ${selected.size || ""} to owner`}
+            </button>
+          </div>
+        </>
+      )}
+
+      {status.missing.length > 0 && (
+        <>
+          <h3>Missing</h3>
+          <table className="table">
+            <thead><tr><th>Space</th><th>Folder</th><th>Missing since</th></tr></thead>
+            <tbody>
+              {status.missing.map((m) => (
+                <tr key={m.id}>
+                  <td>{m.name}</td>
+                  <td style={{ fontFamily: "ui-monospace, monospace", fontSize: 12.5 }}>{m.path}</td>
+                  <td>{m.missingSince ? formatDate(m.missingSince) : "kept: its entry looks unmounted"}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </>
+      )}
+    </>
+  );
+}
+
 function BlockedIPs() {
   const [ips, setIps] = useState<BlockedIP[]>([]);
   const [error, setError] = useState("");

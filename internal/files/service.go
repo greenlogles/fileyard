@@ -240,6 +240,11 @@ func (s *Service) ListPage(ctx context.Context, spaceID, dir, cursor string, lim
 		}
 		all = append(all, toEntry(fi))
 	}
+	if !s.spaces.Thumbnails(spaceID) {
+		for i := range all {
+			all[i].Thumb = false
+		}
+	}
 
 	start := 0
 	if cursor != "" {
@@ -302,6 +307,7 @@ func (s *Service) Stat(ctx context.Context, spaceID, filePath string) (*Entry, e
 		return nil, mapStorageErr(err)
 	}
 	e := toEntry(fi)
+	e.Thumb = e.Thumb && s.spaces.Thumbnails(spaceID)
 	return &e, nil
 }
 
@@ -719,6 +725,8 @@ func mapStorageErr(err error) error {
 		return fmt.Errorf("%w: %v", ErrExists, err)
 	case errors.Is(err, storage.ErrIsDir):
 		return fmt.Errorf("%w: %v", ErrIsDir, err)
+	case errors.Is(err, storage.ErrReadOnly):
+		return fmt.Errorf("%w: %w", space.ErrForbidden, space.ErrReadOnly)
 	default:
 		return err
 	}

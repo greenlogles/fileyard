@@ -389,8 +389,14 @@ func (s *Server) handleThumb(w http.ResponseWriter, r *http.Request) {
 		s.writeServiceErr(w, r, err)
 		return
 	}
-	if entry.IsDir || !files.CanThumbnail(entry.Ext) {
-		writeErr(w, http.StatusUnsupportedMediaType, "no thumbnail available for this format")
+	// entry.Thumb, not CanThumbnail: it is also off for a space whose attach
+	// entry turned thumbnails off.
+	if entry.IsDir || !entry.Thumb {
+		msg := "no thumbnail available for this format"
+		if !s.spaces.Thumbnails(spaceID) {
+			msg = "thumbnails are turned off for this space"
+		}
+		writeErr(w, http.StatusUnsupportedMediaType, msg)
 		return
 	}
 
@@ -404,7 +410,7 @@ func (s *Server) handleThumb(w http.ResponseWriter, r *http.Request) {
 		return src, err
 	}
 	var rc io.ReadCloser
-	if tree, ok := backend.(storage.RootedLocalTree); ok {
+	if tree, ok := backend.(storage.RootedLocalTree); ok && !storage.ExternalScratch(backend) {
 		root, rootErr := tree.OpenRoot()
 		if rootErr != nil {
 			s.writeServiceErr(w, r, rootErr)

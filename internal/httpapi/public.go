@@ -321,6 +321,13 @@ func (s *Server) handlePublicUpload(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// A drop link writes without going through space.Require, so the
+	// read-only check that covers every other write has to be made here.
+	if s.spaces.ReadOnly(link.SpaceID) != "" {
+		writeErr(w, http.StatusForbidden, "this space is read-only")
+		return
+	}
+
 	name := r.URL.Query().Get("name")
 	if name == "" {
 		writeErr(w, http.StatusBadRequest, "a file name is required")
