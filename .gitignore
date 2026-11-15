@@ -34,3 +34,7 @@ examples/*/garage-meta/
 *.swp
 
 # vite build output is copied into internal/webui/dist at build time
+
+# deploy/kubernetes: the real credentials file kustomize reads; only the
+# .example is committed
+deploy/kubernetes/secret.env

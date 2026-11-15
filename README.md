@@ -700,6 +700,21 @@ Available tags: `latest`, `main`, a released `X.Y.Z`, and `sha-<commit>` for any
 build. Prebuilt binaries for linux, macOS and Windows are attached to each CI
 run as artifacts, with a `SHA256SUMS` file.
 
+## Running on Kubernetes
+
+[`deploy/kubernetes/`](deploy/kubernetes/) has kustomize manifests for the same
+image: one replica, a PersistentVolumeClaim for `/data`, a Service, and an
+optional Ingress and NetworkPolicy.
+
+```bash
+cp deploy/kubernetes/secret.env.example deploy/kubernetes/secret.env  # then edit
+kubectl apply -k deploy/kubernetes
+```
+
+Read its README before exposing it: behind an ingress, the login throttle needs
+`FILEYARD_TRUST_PROXY` plus the NetworkPolicy, or
+`FILEYARD_LOGIN_ALLOW_PRIVATE=false`.
+
 ## Building
 
 Needs Go 1.26.10+ (the patch floor includes security fixes used by the rooted

@@ -1,0 +1,90 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: fileyard
+spec:
+  # Exactly one. FileYard is a single-process server: SQLite allows one writer,
+  # the file watcher, janitor and discovery state live in that process, and two
+  # pods on one tree would race each other's temp-file renames. Postgres does
+  # not change this -- the file tree is still local to the pod.
+  replicas: 1
+  # Recreate, not RollingUpdate: a rolling update starts the new pod while the
+  # old one still holds the ReadWriteOnce volume and the SQLite write lock.
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app.kubernetes.io/component: server
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/component: server
+    spec:
+      # The server waits up to 30s for in-flight downloads on SIGTERM.
+      terminationGracePeriodSeconds: 45
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1000
+        runAsGroup: 1000
+        fsGroup: 1000
+        # Without this the kubelet chowns the whole volume recursively on every
+        # start -- minutes on a large library, and it rewrites ownership that
+        # rsync/SMB users of the same tree may depend on.
+        fsGroupChangePolicy: OnRootMismatch
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: fileyard
+          image: git.lagoland.xyz/greenlogles/fileyard:latest
+          imagePullPolicy: IfNotPresent
+          ports:
+            - name: http
+              containerPort: 8080
+          envFrom:
+            - configMapRef:
+                name: fileyard-config
+            - secretRef:
+                name: fileyard-secret
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          volumeMounts:
+            - name: data
+              mountPath: /data
+          startupProbe:
+            httpGet:
+              path: /healthz
+              port: http
+            periodSeconds: 5
+            failureThreshold: 60
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: http
+            periodSeconds: 30
+            timeoutSeconds: 5
+            failureThreshold: 3
+          readinessProbe:
+            httpGet:
+              path: /healthz
+              port: http
+            periodSeconds: 10
+            timeoutSeconds: 3
+          resources:
+            requests:
+              cpu: 100m
+              memory: 256Mi
+            # Thumbnail decoding peaks at 48-78 MB per worker, and the worker
+            # count is min(CPUs, 4) -- Go reads the CPU limit from the cgroup,
+            # so the limit below also bounds the pool. Raise memory before
+            # raising CPU, or set FILEYARD_THUMB_WORKERS explicitly.
+            limits:
+              cpu: "2"
+              memory: 1Gi
+      volumes:
+        - name: data
+          persistentVolumeClaim:
+            claimName: fileyard-data
