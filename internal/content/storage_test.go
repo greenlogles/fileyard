@@ -196,4 +196,20 @@ func TestClearCrossesBatchBoundary(t *testing.T) {
 	if want := int64(clearBatch + 3 + 2); removed != want {
 		t.Errorf("Clear removed %d, want %d", removed, want)
 	}
+	if f.db.IsPostgres() {
+		return
+	}
+	// Deleting from FTS5 writes tombstones; without a merge the emptied index
+	// keeps occupying pages and the admin panel reports a size for no files.
+	var data, page int64
+	if err := f.db.QueryRowContext(ctx,
+		`SELECT coalesce(SUM(pgsize), 0) FROM dbstat WHERE name = 'file_content_fts_data' AND aggregate = 1`).Scan(&data); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.db.QueryRowContext(ctx, `PRAGMA page_size`).Scan(&page); err != nil {
+		t.Fatal(err)
+	}
+	if data > page {
+		t.Errorf("after Clear: FTS index occupies %d bytes, want at most one %d-byte page", data, page)
+	}
 }
