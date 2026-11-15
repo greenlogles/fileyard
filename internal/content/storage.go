@@ -123,6 +123,16 @@ func (s *Service) Clear(ctx context.Context) (int64, error) {
 	if _, err := s.db.ExecContext(ctx, `DELETE FROM file_archive_entries`); err != nil {
 		return removed, fmt.Errorf("clear archive entries: %w", err)
 	}
+	// An FTS5 delete does not remove index entries; it appends tombstones that
+	// cancel them at the next merge. Emptying the table therefore grows the
+	// index rather than shrinking it, and leaves it holding pages for no rows.
+	// Merging now, while it holds nothing live, is cheap and drops all of it.
+	if !s.db.IsPostgres() {
+		if _, err := s.db.ExecContext(ctx,
+			`INSERT INTO file_content_fts (file_content_fts) VALUES ('optimize')`); err != nil {
+			return removed, fmt.Errorf("compact content index: %w", err)
+		}
+	}
 	return removed, nil
 }
 
