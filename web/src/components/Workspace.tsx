@@ -1,6 +1,6 @@
 import { Mark } from "./Mark";
 import { useCallback, useEffect, useState } from "react";
-import { api, formatBytes, type Grant, type Space, type StorageConfig, type User } from "../api";
+import { api, formatBytes, readOnlyReason, type Grant, type Space, type StorageConfig, type User } from "../api";
 import { Browser } from "./Browser";
 import { StoragePicker } from "./StoragePicker";
 import { TrashView } from "./TrashView";
@@ -170,6 +170,11 @@ export function Workspace({ user, onSignOut }: { user: User; onSignOut: () => vo
               >
                 <span className="space-dot" aria-hidden="true" style={{ background: colorForSpace(sp.id) }} />
                 <span className="grow">{sp.name}</span>
+                {sp.readOnly && (
+                  <span title={readOnlyReason(sp)} aria-label="read-only" style={{ display: "inline-flex", opacity: 0.6 }}>
+                    <Icon name="lock" size={14} />
+                  </span>
+                )}
               </button>
               <button
                 className="nav-gear"

@@ -35,6 +35,9 @@ var (
 	// private sibling or alias the hidden .yf sidecar.
 	ErrSymlink  = errors.New("symbolic links are not exposed")
 	ErrTooLarge = errors.New("exceeds the configured size limit")
+	// ErrReadOnly is a write to a space the operator made read-only, or one
+	// whose folder is on a read-only mount.
+	ErrReadOnly = errors.New("this space is read-only")
 )
 
 // Caps is the set of optional behaviours a backend supports.

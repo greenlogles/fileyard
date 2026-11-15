@@ -71,7 +71,12 @@ func cleanSidecarRel(rel string) (string, error) {
 // LocalScratch is the local directory this backend may use for buffering and
 // caches. For the local backend that is its own sidecar, so thumbnails and
 // upload staging keep the exact paths they already had.
-func (l *Local) LocalScratch() string { return filepath.Join(l.root, vfs.SidecarDir) }
+func (l *Local) LocalScratch() string {
+	if l.scratch != "" {
+		return l.scratch
+	}
+	return filepath.Join(l.root, vfs.SidecarDir)
+}
 
 func (l *Local) sidecarPath(rel string) (string, error) {
 	clean, err := cleanSidecarRel(rel)
@@ -82,6 +87,9 @@ func (l *Local) sidecarPath(rel string) (string, error) {
 }
 
 func (l *Local) SidecarMoveIn(ctx context.Context, userPath, sidecarRel string) error {
+	if l.readOnly {
+		return ErrReadOnly
+	}
 	clean, src, err := cleanRootPath(userPath)
 	if err != nil {
 		return err
@@ -112,6 +120,9 @@ func (l *Local) SidecarMoveIn(ctx context.Context, userPath, sidecarRel string) 
 }
 
 func (l *Local) SidecarMoveOut(ctx context.Context, sidecarRel, userPath string) error {
+	if l.readOnly {
+		return ErrReadOnly
+	}
 	src, err := l.sidecarPath(sidecarRel)
 	if err != nil {
 		return err
@@ -147,6 +158,9 @@ func (l *Local) SidecarMoveOut(ctx context.Context, sidecarRel, userPath string)
 }
 
 func (l *Local) SidecarList(ctx context.Context, sidecarRel string) ([]FileInfo, error) {
+	if l.readOnly {
+		return nil, nil // nothing can ever have been put there
+	}
 	dir, err := l.sidecarPath(sidecarRel)
 	if err != nil {
 		return nil, err
@@ -185,6 +199,9 @@ func (l *Local) SidecarList(ctx context.Context, sidecarRel string) ([]FileInfo,
 }
 
 func (l *Local) SidecarRemoveAll(ctx context.Context, sidecarRel string) error {
+	if l.readOnly {
+		return ErrReadOnly
+	}
 	dir, err := l.sidecarPath(sidecarRel)
 	if err != nil {
 		return err

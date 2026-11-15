@@ -31,6 +31,51 @@ export interface Space {
   createdAt: string;
   scannedAt?: string;
   role?: Role;
+  // "created" lives under <data>/spaces; "discovered" is a host folder found
+  // from FILEYARD_ATTACH.
+  origin?: "created" | "discovered";
+  // Why writes are refused: "server" (the attach entry says readonly=1) or
+  // "mount" (the folder is on a read-only mount). Absent when writable.
+  readOnly?: "server" | "mount";
+  noThumbs?: boolean;
+}
+
+export function readOnlyReason(sp: Space): string {
+  if (sp.readOnly === "server") return "Read-only: set by the server's configuration";
+  if (sp.readOnly === "mount") return "Read-only: the folder is mounted read-only";
+  return "";
+}
+
+export interface AttachEntryStatus {
+  entry: string;
+  dir: string;
+  split: boolean;
+  readOnly: boolean;
+  noThumbs: boolean;
+  folders: number;
+  error?: string;
+  guarded?: boolean;
+}
+
+export interface PendingSpace {
+  path: string;
+  entry: string;
+  name: string;
+  firstSeen: string;
+}
+
+export interface MissingSpace {
+  id: string;
+  name: string;
+  path: string;
+  missingSince?: string;
+}
+
+export interface DiscoveryStatus {
+  enabled: boolean;
+  entries: AttachEntryStatus[];
+  pending: PendingSpace[];
+  missing: MissingSpace[];
 }
 
 export interface Entry {
@@ -437,12 +482,18 @@ export const api = {
         trashBytes: number; versionBytes: number; previewBytes: number;
         temporaryBytes: number; databaseBytes: number;
       } | null;
-      spaces: { id: string; name: string; slug: string; bytes: number; scannedAt?: string }[];
+      spaces: {
+        id: string; name: string; slug: string; bytes: number; scannedAt?: string;
+        origin: "created" | "discovered"; folder: string; readOnly?: "server" | "mount";
+      }[];
       watcher: { running: boolean; degraded: boolean; reason?: string; watchDirs: number };
       watchMode: string;
       rescanInterval: string;
     }>("GET", "/api/admin/stats"),
   adminScanAll: () => request<{ results: unknown[] }>("POST", "/api/admin/scan"),
+  adminDiscovery: () => request<DiscoveryStatus>("GET", "/api/admin/discovery"),
+  adminAssignDiscovered: (paths: string[], ownerId: string) =>
+    request<{ spaces: Space[] }>("POST", "/api/admin/discovery/assign", { paths, ownerId }),
   // --- file versions
   listVersions: (spaceId: string, path: string) =>
     request<{

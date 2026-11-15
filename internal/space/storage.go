@@ -67,16 +67,18 @@ type storageRow struct {
 	accessKey sql.NullString
 	secretKey sql.NullString
 	pathStyle int
+	origin    string
+	diskPath  sql.NullString
 }
 
 func (s *Service) storageFor(ctx context.Context, spaceID string) (storageRow, error) {
 	var r storageRow
 	err := s.db.QueryRowContext(ctx, `
 		SELECT slug, backend, s3_endpoint, s3_region, s3_bucket, s3_prefix,
-		       s3_access_key, s3_secret_key, s3_path_style
+		       s3_access_key, s3_secret_key, s3_path_style, origin, disk_path
 		FROM spaces WHERE id = ?`, spaceID).
 		Scan(&r.slug, &r.kind, &r.endpoint, &r.region, &r.bucket, &r.prefix,
-			&r.accessKey, &r.secretKey, &r.pathStyle)
+			&r.accessKey, &r.secretKey, &r.pathStyle, &r.origin, &r.diskPath)
 	if errors.Is(err, sql.ErrNoRows) {
 		return r, ErrNotFound
 	}
@@ -88,6 +90,9 @@ func (s *Service) storageFor(ctx context.Context, spaceID string) (storageRow, e
 
 // buildBackend constructs the storage for one space from its stored config.
 func (s *Service) buildBackend(ctx context.Context, spaceID string, r storageRow) (storage.Backend, error) {
+	if r.origin == OriginDiscovered {
+		return s.discoveredBackend(spaceID, r.diskPath.String)
+	}
 	if r.kind != BackendS3 {
 		b, err := storage.NewLocal(path.Join(s.rootDir, r.slug))
 		if err != nil {
@@ -129,6 +134,19 @@ func (s *Service) buildBackend(ctx context.Context, spaceID string, r storageRow
 		return nil, fmt.Errorf("open object storage for space: %w", err)
 	}
 	return b, nil
+}
+
+// Folder names where a space's files are, for the admin panel: the host path
+// of a discovered space, or "spaces/<slug>" under the data directory.
+func (s *Service) Folder(ctx context.Context, spaceID string) string {
+	r, err := s.storageFor(ctx, spaceID)
+	if err != nil {
+		return ""
+	}
+	if r.origin == OriginDiscovered {
+		return r.diskPath.String
+	}
+	return "spaces/" + r.slug
 }
 
 // StorageOf reports a space's backend configuration for display. The secret key

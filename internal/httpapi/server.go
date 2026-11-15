@@ -280,6 +280,8 @@ func (s *Server) Handler() http.Handler {
 	authed.HandleFunc("DELETE /api/admin/invites/{inviteId}", s.requireAdmin(s.handleAdminRevokeInvite))
 	authed.HandleFunc("GET /api/admin/stats", s.requireAdmin(s.handleAdminStats))
 	authed.HandleFunc("POST /api/admin/scan", s.requireAdmin(s.handleAdminScanAll))
+	authed.HandleFunc("GET /api/admin/discovery", s.requireAdmin(s.handleAdminDiscovery))
+	authed.HandleFunc("POST /api/admin/discovery/assign", s.requireAdmin(s.handleAdminAssignDiscovered))
 	authed.HandleFunc("POST /api/admin/selfcheck", s.requireAdmin(s.handleAdminSelfCheck))
 	authed.HandleFunc("GET /api/admin/settings", s.requireAdmin(s.handleAdminGetSettings))
 	authed.HandleFunc("PUT /api/admin/settings/{key}", s.requireAdmin(s.handleAdminUpdateSetting))
@@ -711,6 +713,11 @@ func writeErr(w http.ResponseWriter, status int, msg string) {
 // internal message to the client.
 func (s *Server) writeServiceErr(w http.ResponseWriter, r *http.Request, err error) {
 	switch {
+	// Before ErrForbidden, which it is joined with: "read-only" tells the user
+	// what to do differently, "no permission" sends them to ask for a role
+	// that would not help.
+	case errors.Is(err, space.ErrReadOnly), errors.Is(err, storage.ErrReadOnly):
+		writeErr(w, http.StatusForbidden, "this space is read-only")
 	case errors.Is(err, space.ErrForbidden):
 		writeErr(w, http.StatusForbidden, "you do not have permission to do that")
 	case errors.Is(err, files.ErrNotFound), errors.Is(err, space.ErrNotFound),

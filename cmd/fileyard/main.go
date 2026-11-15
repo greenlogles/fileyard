@@ -105,6 +105,19 @@ func run(args []string) error {
 		return err
 	}
 	spaceSvc := space.NewService(database, cfg.SpacesDir())
+	if cfg.Attach != "" {
+		entries, err := space.ParseAttach(cfg.Attach)
+		if err != nil {
+			return err
+		}
+		if err := space.CheckAttach(entries, cfg.Data); err != nil {
+			return err
+		}
+		spaceSvc.WithDiscovery(entries, cfg.CacheDir(), log)
+		for _, e := range entries {
+			log.Info("attach entry", "dir", e.Dir, "split", e.Split, "readonly", e.ReadOnly, "thumbs", !e.NoThumbs)
+		}
+	}
 	idx := index.NewScanner(database, spaceSvc, log)
 	versionSvc := fileversion.NewService(database, fileversion.Policy{
 		Keep:   cfg.VersionKeep,
@@ -198,6 +211,12 @@ func run(args []string) error {
 		return err
 	}
 
+	// Before the first scan and before serving: a discovered space is hidden
+	// until a pass has decided whether it may be written to.
+	if _, err := spaceSvc.Discover(ctx); err != nil {
+		return fmt.Errorf("discover spaces: %w", err)
+	}
+
 	if cfg.ScanOnStart {
 		// Run in the background: a large tree can take minutes, and the server
 		// must accept requests meanwhile. Listings read from disk, so they are
@@ -211,7 +230,7 @@ func run(args []string) error {
 	}
 
 	watcher := startWatcher(ctx, cfg, idx, spaceSvc, log)
-	go runRescan(ctx, cfg, idx, settingsStore, log)
+	go runRescan(ctx, cfg, idx, spaceSvc, settingsStore, log)
 	go runJanitor(ctx, cfg, authSvc, trashSvc, uploadSvc, linkSvc, notifier,
 		twoFA, auditLog, versionSvc, spaceSvc, idx, mcpAuthSvc, log)
 	// Its own goroutine rather than a janitor step: a sweep of a large library
@@ -532,7 +551,7 @@ func startWatcher(ctx context.Context, cfg config.Config, idx *index.Scanner, sp
 // dropped kernel queue, a filesystem that does not report remote changes, a
 // watch limit reached mid-tree -- and this is what notices afterwards.
 func runRescan(ctx context.Context, cfg config.Config, idx *index.Scanner,
-	store *settings.Store, log *slog.Logger) {
+	spaces *space.Service, store *settings.Store, log *slog.Logger) {
 
 	editable := cfg.Editable(settings.KeyRescanInterval)
 	current := store.RescanInterval(ctx, cfg.RescanInterval, editable)
@@ -551,6 +570,12 @@ func runRescan(ctx context.Context, cfg config.Config, idx *index.Scanner,
 				current = next
 			}
 			timer.Reset(current)
+
+			// Discovery first, so the scan never walks a folder that has just
+			// gone missing -- an empty walk would read as every file deleted.
+			if _, err := spaces.Discover(ctx); err != nil && !errors.Is(err, context.Canceled) {
+				log.Error("space discovery failed", "error", err)
+			}
 
 			results, err := idx.ScanAll(ctx)
 			if err != nil {

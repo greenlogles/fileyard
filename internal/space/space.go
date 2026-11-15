@@ -33,6 +33,9 @@ var (
 	ErrOwnerRemoval = errors.New("the owner cannot be removed from their own space")
 	// ErrOwnerRoleChange refuses demoting the owner below manager.
 	ErrOwnerRoleChange = errors.New("the owner's role in their own space cannot be changed")
+	// ErrReadOnly refuses a write to a read-only space. It is returned joined
+	// with ErrForbidden, so every caller that handles one handles the other.
+	ErrReadOnly = errors.New("this space is read-only")
 )
 
 // Role is a capability level. There are deliberately only three, with no
@@ -61,6 +64,14 @@ type Space struct {
 	IsPersonal bool       `json:"isPersonal"`
 	CreatedAt  time.Time  `json:"createdAt"`
 	ScannedAt  *time.Time `json:"scannedAt,omitempty"`
+	// Origin is "created" (a folder under <data>/spaces) or "discovered" (a
+	// folder found from FILEYARD_ATTACH).
+	Origin string `json:"origin"`
+	// ReadOnly says why writes are refused, or is empty: "server" for an
+	// attach entry with readonly=1, "mount" for a folder on a read-only mount.
+	ReadOnly string `json:"readOnly,omitempty"`
+	// NoThumbs is set for spaces whose attach entry turned thumbnails off.
+	NoThumbs bool `json:"noThumbs,omitempty"`
 	// Role is the requesting user's effective role, filled by ListForUser and
 	// Get. Empty when resolved without a user (admin listings, scans).
 	Role Role `json:"role,omitempty"`
@@ -106,6 +117,12 @@ type Service struct {
 	// an install that has never configured an S3 space.
 	secrets    *secret.Box
 	scratchDir string
+
+	// disc is nil unless FILEYARD_ATTACH is set. attached holds what the last
+	// discovery pass learnt about each discovered space; it is guarded by mu.
+	disc     *discovery
+	attached map[string]attachState
+	discMu   sync.Mutex
 }
 
 func NewService(database *db.DB, spacesDir string) *Service {
@@ -285,7 +302,14 @@ func (s *Service) Backend(ctx context.Context, spaceID string) (storage.Backend,
 }
 
 func (s *Service) Get(ctx context.Context, spaceID string) (*Space, error) {
-	return scanSpace(s.db.QueryRowContext(ctx, selectSpace+` WHERE id = ?`, spaceID))
+	sp, err := scanSpace(s.db.QueryRowContext(ctx, selectSpace+` WHERE id = ?`, spaceID))
+	if err != nil {
+		return nil, err
+	}
+	if !s.decorate(sp) {
+		return nil, ErrNotFound
+	}
+	return sp, nil
 }
 
 // Rename changes the display name only. The on-disk slug stays put: renaming the
@@ -321,6 +345,7 @@ func (s *Service) Delete(ctx context.Context, spaceID string) error {
 	}
 	s.mu.Lock()
 	delete(s.backends, spaceID)
+	delete(s.attached, spaceID)
 	s.mu.Unlock()
 	return nil
 }
@@ -337,7 +362,11 @@ func (s *Service) ListAll(ctx context.Context) ([]Space, error) {
 		return nil, fmt.Errorf("list spaces: %w", err)
 	}
 	defer rows.Close()
-	return scanSpaces(rows)
+	all, err := scanSpaces(rows)
+	if err != nil {
+		return nil, err
+	}
+	return s.visible(all), nil
 }
 
 // ---------------------------------------------------------------- access
@@ -346,7 +375,7 @@ func (s *Service) ListAll(ctx context.Context) ([]Space, error) {
 // effective role attached.
 func (s *Service) ListForUser(ctx context.Context, userID string) ([]Space, error) {
 	rows, err := s.db.QueryContext(ctx, `
-		SELECT sp.id, sp.slug, sp.name, sp.owner_id, sp.is_personal, sp.created_at, sp.scanned_at, m.role
+		SELECT sp.id, sp.slug, sp.name, sp.owner_id, sp.is_personal, sp.created_at, sp.scanned_at, sp.origin, m.role
 		FROM spaces sp
 		JOIN space_members m ON m.space_id = sp.id AND m.user_id = ?
 		ORDER BY sp.is_personal DESC, sp.name`, userID)
@@ -363,7 +392,10 @@ func (s *Service) ListForUser(ctx context.Context, userID string) ([]Space, erro
 		}
 		out = append(out, *sp)
 	}
-	return out, rows.Err()
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return s.visible(out), nil
 }
 
 // Resolve determines a user's effective role at a specific path.
@@ -489,6 +521,13 @@ func (s *Service) Require(ctx context.Context, userID, spaceID, filePath string,
 	}
 	if !role.Satisfies(need) {
 		return role, fmt.Errorf("%w: %s required, have %s", ErrForbidden, need, role)
+	}
+	// Editor is what every write asks for, so this one check covers HTTP,
+	// WebDAV, MCP and uploads. It is not a cap on the role: a manager of a
+	// read-only space still manages members and share links, which change
+	// nothing on disk.
+	if need == RoleEditor && s.ReadOnly(spaceID) != "" {
+		return role, fmt.Errorf("%w: %w", ErrForbidden, ErrReadOnly)
 	}
 	return role, nil
 }
@@ -713,7 +752,7 @@ func (s *Service) ListGrantsInSpace(ctx context.Context, spaceID string) ([]Gran
 
 // ---------------------------------------------------------------- scanning helpers
 
-const selectSpace = `SELECT id, slug, name, owner_id, is_personal, created_at, scanned_at FROM spaces`
+const selectSpace = `SELECT id, slug, name, owner_id, is_personal, created_at, scanned_at, origin FROM spaces`
 
 // selectGrant joins both identities so no grant query can forget one and leave
 // the UI with a bare ID to render.
@@ -737,7 +776,7 @@ func scanSpace(row rowScanner) (*Space, error) {
 		createdAt  int64
 		scannedAt  sql.NullInt64
 	)
-	err := row.Scan(&sp.ID, &sp.Slug, &sp.Name, &sp.OwnerID, &isPersonal, &createdAt, &scannedAt)
+	err := row.Scan(&sp.ID, &sp.Slug, &sp.Name, &sp.OwnerID, &isPersonal, &createdAt, &scannedAt, &sp.Origin)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, ErrNotFound
 	}
@@ -761,7 +800,7 @@ func scanSpaceWithRole(row rowScanner) (*Space, error) {
 		scannedAt  sql.NullInt64
 		role       string
 	)
-	err := row.Scan(&sp.ID, &sp.Slug, &sp.Name, &sp.OwnerID, &isPersonal, &createdAt, &scannedAt, &role)
+	err := row.Scan(&sp.ID, &sp.Slug, &sp.Name, &sp.OwnerID, &isPersonal, &createdAt, &scannedAt, &sp.Origin, &role)
 	if err != nil {
 		return nil, fmt.Errorf("scan space: %w", err)
 	}

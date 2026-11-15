@@ -240,6 +240,13 @@ type Config struct {
 	OIDCAdminGroups string
 	OIDCGroupsClaim string
 
+	// Attach lists folders on the host to serve as spaces, in addition to the
+	// ones under <data>/spaces (SCOPE.md 11). PATH-style list; "dir/*" makes
+	// every subfolder a space, and "?readonly=1" / "?thumbs=0" are options.
+	// Parsed by space.ParseAttach at startup, so a typo stops the server
+	// instead of leaving a backup target writable.
+	Attach string
+
 	// SMTP is optional. When unset, invites are copy-paste links.
 	SMTPHost string
 	SMTPPort int
@@ -337,6 +344,7 @@ func LoadWith(args []string, register func(*flag.FlagSet)) (Config, error) {
 	envInt("FILEYARD_VERSION_KEEP", &c.VersionKeep)
 	envDur("FILEYARD_VERSION_RETENTION", &c.VersionRetention)
 	envBool("FILEYARD_MCP", &c.MCP)
+	envStr("FILEYARD_ATTACH", &c.Attach)
 	envInt("FILEYARD_MCP_WORKERS", &c.MCPWorkers)
 	envInt64("FILEYARD_MCP_MAX_ANALYZE_BYTES", &c.MCPMaxAnalyzeBytes)
 	envInt64("FILEYARD_MCP_MAX_TEXT_BYTES", &c.MCPMaxTextBytes)
@@ -379,6 +387,7 @@ func LoadWith(args []string, register func(*flag.FlagSet)) (Config, error) {
 	fs.Int64Var(&c.MaxUploadBytes, "max-upload-bytes", c.MaxUploadBytes, "per-file upload cap, 0 for unlimited")
 	fs.Int64Var(&c.PublicUploadMaxBytes, "public-upload-max-bytes", c.PublicUploadMaxBytes, "per-file anonymous drop-link cap, 0 for no extra limit")
 	fs.BoolVar(&c.MCP, "mcp", c.MCP, "expose the OAuth-protected remote MCP endpoint")
+	fs.StringVar(&c.Attach, "attach", c.Attach, "host folders to serve as spaces, e.g. /mnt/backups/*?readonly=1:/srv/media")
 	fs.IntVar(&c.MCPWorkers, "mcp-workers", c.MCPWorkers, "concurrent MCP metadata and text extraction workers")
 	fs.Int64Var(&c.MCPMaxAnalyzeBytes, "mcp-max-analyze-bytes", c.MCPMaxAnalyzeBytes, "largest file analyzed for MCP search, 0 for unlimited")
 	fs.Int64Var(&c.MCPMaxTextBytes, "mcp-max-text-bytes", c.MCPMaxTextBytes, "maximum extracted or MCP-created text bytes per file")
@@ -578,6 +587,10 @@ func (c *Config) validate() error {
 	}
 	return nil
 }
+
+// CacheDir holds rebuildable caches that cannot live inside a space, such as
+// the thumbnails of a read-only discovered space.
+func (c Config) CacheDir() string { return filepath.Join(c.Data, "cache") }
 
 // SpacesDir is the root under which every space directory lives.
 func (c Config) SpacesDir() string { return filepath.Join(c.Data, "spaces") }

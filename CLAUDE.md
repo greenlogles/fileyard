@@ -572,6 +572,40 @@ is not refused -- it creates the space root and returns 201. A fake written from
 the same misreading would have agreed. `TestSpecDocumentsOnlyRealEndpoints`
 checks routes, not request shapes, so nothing else would have.
 
+## Discovered spaces fail closed
+
+`FILEYARD_ATTACH` serves existing host folders as spaces (`space.Discover`,
+SCOPE.md §11). A discovered space is an ordinary local space with a different
+lifecycle, and five rules there look like fussy detail and are not:
+
+- **Hidden until the first discovery pass.** Read-only state is computed from
+  the host at each pass and kept in memory, never stored. Before a pass has
+  run, `Get`/`ListAll`/`Backend` treat a discovered space as absent, so a
+  read-only backup target is never served writable for the first few seconds
+  after a restart. `main` runs `Discover` before the first scan and before
+  serving; keep it there.
+- **Discovery runs before every scan.** A folder that has gone missing is
+  hidden before `ScanAll` can walk it.
+- **An empty folder that used to have indexed files is treated as missing**
+  (`looksUnmounted`). An unmounted ZFS dataset leaves an empty mountpoint; a
+  scan of it would journal every file as deleted and sync clients would carry
+  that out.
+- **Only discovered spaces are ever removed automatically**, after a 24h grace
+  period and never when every folder under an entry vanished at once (the
+  entry's mount is the likelier explanation). Created spaces never go through
+  this: a wrongly mounted `/data` would otherwise delete every space's
+  members and shares.
+- **Read-only is a refusal in `space.Require` for `RoleEditor`, not a cap on
+  the role.** A manager of a read-only space still manages members and links.
+  Drop links write without `Require`, so `handlePublicUpload` checks
+  `ReadOnly` itself; the read-only `storage.Local` refuses writes as the last
+  layer. A read-only space writes nothing into its tree -- its thumbnails go
+  to `<data>/cache/<space-id>` via `storage.ExternalScratch`.
+
+Discovery never grants access. New folders wait in `pending_spaces` until an
+admin assigns an owner; only an install with exactly one active user assigns
+automatically.
+
 ## Known gaps
 
 These are real and currently unfinished. Do not describe them as working.
@@ -624,6 +658,11 @@ These are real and currently unfinished. Do not describe them as working.
   read-only apart from downloading, and each sign-in mints a token that is never
   cleaned up. See `clients/android/README.md` for the full list.
 - **iOS**: nothing. Background upload there is its own project.
+- **Discovered spaces** (SCOPE.md §11, phase 1) have run against ordinary
+  folders only. Read-only mount detection, ZFS datasets mounted after the
+  container starts (`rslave`), and `.zfs` snapshot folders are untested; the
+  phase-0 spikes in SCOPE.md cover them. ZFS snapshots as versions and restic
+  detection are not built.
 
 ## Out of scope
 

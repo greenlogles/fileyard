@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState, type DragEvent } from "react";
 import {
+  readOnlyReason,
   api,
   downloadZip,
   formatBytes,
@@ -100,7 +101,9 @@ export function Browser({
   const focusIdxRef = useRef(-1);
   const actionMenuRef = useRef<HTMLDivElement>(null);
 
-  const canWrite = !space || space.role !== "viewer";
+  // A read-only space refuses writes whatever the role; hiding the controls
+  // beats offering an upload that the server then answers with 403.
+  const canWrite = !space || (space.role !== "viewer" && !space.readOnly);
   const canManage = !space || space.role === "manager";
 
   useEffect(() => {
@@ -610,6 +613,11 @@ export function Browser({
           >
             {space?.name ?? "Files"}
           </button>
+          {space?.readOnly && (
+            <span className="badge" title={readOnlyReason(space)} style={{ marginLeft: 6 }}>
+              <Icon name="lock" size={13} /> read-only
+            </span>
+          )}
           {crumbs.map((c, i) => (
             <span key={i} style={{ display: "contents" }}>
               <span className="crumb-sep">/</span>

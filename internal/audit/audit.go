@@ -55,6 +55,7 @@ const (
 	ActionLinkRevoked    Action = "share.link_revoked"
 	ActionSpaceCreated   Action = "space.created"
 	ActionSpaceDeleted   Action = "space.deleted"
+	ActionSpaceAssigned  Action = "space.discovered_assigned"
 	ActionSettingChanged Action = "settings.changed"
 	ActionMCPConnected   Action = "mcp.connected"
 	ActionMCPRevoked     Action = "mcp.revoked"

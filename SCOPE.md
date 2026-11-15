@@ -844,3 +844,323 @@ that are already written cannot be used. Then 4 and 5, which complete the
 sharing loop the product is about. SMTP (6) after that, since it is optional by
 design. Then pagination (7) before WebDAV (9), because a client that mounts a
 50k-file directory will expose the pagination problem immediately.
+
+## 11. Discovered spaces (phase 1 built; phases 0, 2, 3 not)
+
+**Status (2026-11-14):** phase 1 is implemented and tested against ordinary
+folders: `internal/space/attach.go` and `discover.go`, migrations 022 (SQLite)
+and 021 (Postgres), the admin "Discovered folders" panel, and the read-only
+marker in the UI. The phase-0 spikes have not been run, so everything that
+depends on real ZFS -- `rslave`, read-only mounts, `.zfs` -- is still
+unverified. Where the build departed from the plan below, the text has been
+updated to describe what was built.
+
+**Goal:** serve folders that already exist on the host as spaces, without
+copying them under `<data>/spaces/`. A configured entry can turn every
+subfolder of a path into its own space. Typical uses: a folder of per-machine
+backup targets, the library folders of other self-hosted apps (a photo manager,
+a document archive), or a media share that already lives elsewhere on the
+server.
+
+The model in one sentence: **a space is a folder.** FileYard either created it
+(under `<data>/spaces/<slug>`, as today) or discovered it from configuration.
+Both kinds share one code path: the same local backend, `.yf` in the space's
+root folder, snapshot detection, and role resolution. What differs is the
+lifecycle -- how a space appears, who owns it, and when it goes away.
+
+An example layout, as a homelab with a ZFS pool might have it:
+
+```
+/tank/backups/                           <- one ZFS dataset
+  machines/<name>/                       <- each machine is its own dataset
+    <repo>/{config,keys/,data/,index/,snapshots/}   <- a restic repository
+    Documents/...                        <- an rsync/SFTP target: plain files
+/tank/apps/<app>/                        <- other apps' folders, plain dirs
+/srv/media/                              <- an existing media share
+```
+
+### Configuration
+
+One environment variable, colon-separated entries, pinned (shown read-only in
+the admin panel, per the settings rule in CLAUDE.md):
+
+```
+FILEYARD_ATTACH=/tank/backups/machines/*?readonly=1:/tank/apps/*?thumbs=0:/srv/media
+```
+
+- `dir/*` -- every immediate subfolder of `dir` is one space. Hidden folders
+  and `lost+found` are skipped.
+- `dir` -- `dir` itself is one space.
+- Options after `?`, parsed with `net/url.ParseQuery`. Two in v1:
+  `readonly=1` and `thumbs=0`. More are added one at a time, when a real
+  deployment needs them, not in advance.
+
+The variable is also the allowlist: discovery never looks outside the listed
+paths, and there is no admin form that takes a host path. Such a form would let
+anyone with admin access read any file the container can see.
+
+**Overlapping roots are refused at startup.** No space root may sit inside
+another space's root, including `<data>/spaces/`. Two spaces over the same
+files would mean two index rows, two journals and two thumbnails per file, with
+a share link pointing at only one of them. ZFS rules it out anyway when the
+subfolders are separate datasets: `rename(2)` across datasets fails with
+`EXDEV`, so a parent space over them could not do atomic writes. "Everything
+under the pool" is an admin view that groups spaces by entry, not a space.
+
+### Names and identity
+
+- A discovered space is identified by its path relative to its entry. Renaming
+  a folder on the host is a disappearance plus a new discovery (see
+  "Lifecycle"); device folders are rarely renamed, so v1 accepts that.
+- The **slug** is assigned once, from the folder name, made unique with a
+  numeric suffix, and never changes. It is what URLs, WebDAV mounts and clients
+  use. Today the slug is also the directory name under `<data>/spaces/`; for a
+  discovered space the folder path is stored separately.
+- The **display name** is the folder name. When two spaces share one, each gets
+  the shortest parent suffix that makes it unique: `laptop · devices` and
+  `laptop · backups`.
+
+### `.yf` lives in the space's root folder
+
+Same as created spaces, for the same reason: staging, trash and versions must be
+on the same filesystem as the files for `rename(2)` to be atomic and instant.
+A separate metadata location would turn every publish and every delete into a
+cross-filesystem copy.
+
+One exception: **a read-only space writes nothing into its tree**, whichever
+reason made it read-only. Its thumbnail cache goes to `<data>/cache/<space-id>/`
+instead. On a read-only mount `.yf` could not be created anyway, and on a
+backup target marked `readonly=1` it would be the next sync's job to delete it
+again. A read-only space needs no staging, trash or versions, so nothing else
+has to move.
+
+### Ownership: discovered spaces start pending
+
+Discovery does not grant access to anyone. Admins are not implicitly members of
+other people's spaces (`Resolve`), and discovery keeps that rule.
+
+- A newly found folder goes into a **pending list**, not into `spaces`: path,
+  entry, display name, first seen. (Size was dropped: a folder's size costs a
+  walk of the tree, and `statfs` gives the whole filesystem's usage for a
+  folder that is not its own dataset.) Admins see a persistent badge ("3 new folders need an
+  owner") and assign an owner per folder, or "assign all to…" for the first
+  start, which discovers a batch at once. Assignment creates the `spaces` row
+  with that owner. A popup would be missed when no admin is signed in.
+- **Exactly one user on the install:** assign automatically. Asking "who
+  should own this?" on a single-user server has one possible answer.
+- A pending folder shows name, path and size, and cannot be browsed.
+- Deleting the owner deletes the space row (`ON DELETE CASCADE`); the next scan
+  finds the folder again and it returns as pending. No special handling.
+
+Keeping pending folders out of `spaces` means `owner_id` stays `NOT NULL`, and
+no role-resolution path ever meets a space without an owner.
+
+### Read-only
+
+Two sources, both decided by the operator, both enforced the same way:
+
+- **`readonly=1` on the entry.** The intended setting for backup targets: an
+  edit made through FileYard leaves the next backup disagreeing with the device.
+- **A read-only mount, detected** with `statfs` at each rescan. Without the
+  check, the space would look writable and every write would fail with `EROFS`.
+
+Enforcement, as built:
+
+1. **`space.Require` refuses `RoleEditor` on a read-only space.** It is a
+   refusal, not a cap on the role: capping at viewer would also take member
+   and share-link management from the space's manager, and those change
+   nothing on disk. Every write path checked -- the JSON API, resumable
+   uploads, WebDAV, MCP, version restore -- asks `Require` for editor first.
+2. **Drop links** write without `Require` (the anonymous uploader has no
+   role), so `handlePublicUpload` checks `ReadOnly` itself.
+3. **The read-only `storage.Local`** refuses `Create`, `Mkdir`, `Rename`,
+   `Remove*` and the sidecar moves with `storage.ErrReadOnly`, and reports no
+   versioning capability.
+4. **The mount**, when it is `:ro`, is the hard limit under all of these.
+
+The UI marks a read-only space with an icon, and says why: "read-only (set by
+the server)" or "read-only (mounted read-only)".
+
+An owner-controlled read-only toggle stored in the database is deferred until
+someone asks for it.
+
+### Lifecycle: a missing folder is hidden, then removed
+
+Removing a space row cascades to members, shares, grants, the index and the
+change journal. When the folder comes back it is a new space: share links are
+dead, clients lose their mounts, and the owner prompt returns. A temporary
+disappearance -- the container starting before ZFS has mounted the datasets, a
+host reboot, a propagation gap after a remount -- must not cause that.
+
+- **Grace period.** A discovered space whose folder is missing is hidden from
+  every listing at once. Its row is deleted only after the folder has been
+  missing for 24 hours (`missing_since`). If it returns sooner, it reappears
+  unchanged.
+- **Mass-disappearance guard.** If every space under one entry is missing at
+  once, or the entry's directory itself cannot be read, treat it as a mount
+  problem: show it in the admin panel ("every folder missing -- check the
+  mount") and start no grace timers. Same reasoning as the desktop client's
+  `ErrRootMissing`. (Reporting it in selfcheck is not built.)
+- **An empty mountpoint is not the folder.** A known space whose folder is
+  completely empty -- not even `.yf` -- while the index still holds files for
+  it counts as missing, guard included. That is what an unmounted dataset
+  looks like, and scanning it would journal every file as deleted.
+- **Created spaces never go through this.** If `/data` is mounted wrong at
+  startup, every created space would look missing; deleting those rows would
+  wipe the install's sharing and memberships. They keep today's behaviour.
+
+### ZFS snapshots as versions
+
+`FILEYARD_SNAPSHOTS=off|zfs` (default `off`). Applies to created and discovered
+spaces alike.
+
+**Detection, without the `zfs` command.** At each rescan, walk up from the space
+root until `<dir>/.zfs/snapshot` exists, staying inside the entry (or `<data>`).
+Cache `{snapdir, prefix}` per space, where `prefix` is the space root's path
+inside the dataset: empty for a folder that is its own dataset, `<app>` for an
+app folder that is a plain directory inside `/tank/apps`. `.zfs` at a space root is hidden the way `.yf`
+is; with `snapdir=visible` a scan would otherwise index every file in every
+snapshot.
+
+**One version list, two sources.** A file's history merges built-in versions
+(`file_versions`, captured on overwrite) and snapshot versions (stat
+`<snapdir>/<snap>/<prefix>/<path>` for each snapshot), newest first, each marked
+with its source. They answer different questions, so both are worth having:
+
+| | built-in versions | ZFS snapshots |
+|---|---|---|
+| captures | every overwrite made through FileYard | the whole dataset, on the snapshot schedule |
+| edits between captures | all kept | only the last one before each snapshot |
+| writes by rsync, SMB, apps | not captured (known gap) | captured |
+| deleted files | trash | still in the snapshot |
+| storage | FileYard's, pruned by FileYard | the pool's, pruned by whoever takes the snapshots |
+
+Snapshot entries are **collapsed by size and mtime**: 200 hourly snapshots of an
+unchanged file are one version, not 200.
+
+**Which is on.** No new setting. The per-space `versioning` column is already
+NULL for "inherit the server default". When a space has at least one snapshot,
+the inherited value becomes *off*, so the two do not duplicate each other by
+default. An explicit per-space choice still wins: setting it on gives both,
+which suits a space edited all day over WebDAV under hourly snapshots. The
+decision is made on snapshots existing, not on `.zfs` existing -- `.zfs` is on
+every ZFS dataset, including one with no snapshots, and turning versioning off
+there would leave nothing in its place.
+
+**Restore** copies the snapshot's bytes into the live tree through the normal
+write path (temp file + rename). If built-in capture is on, the current file is
+captured first, so a restore is itself undoable. On a read-only space, snapshot
+versions are download-only. Snapshots are never deleted from FileYard; they
+belong to whoever made them.
+
+**Shown in the UI:** a snapshot badge on the space, and in its settings "42
+snapshots, newest 2 h ago". Each version row shows its source.
+
+**Risks that need a spike before any code:**
+
+- Snapshot folders mount automatically on first access, which has been
+  unreliable inside container mount namespaces; the kernel may mount them in
+  the host's namespace. If so, `rslave` (below) may carry them into the
+  container, so one propagation setting could fix both problems. Untested.
+- Listing a file's history touches every snapshot, and the first touch of each
+  is a mount. Cap the count per request and measure with the real number of
+  snapshots per dataset.
+- Snapshot time: the snapshot folder's mtime may not be its creation time.
+  Check on a real pool whether names carry a timestamp.
+- Fallback if automount cannot work in the container: the operator mounts the
+  snapshots (or clones of them) at a known path and FileYard reads that path.
+  It costs a manual or scripted step on the host, so it stays a fallback.
+
+### Restic repository detection
+
+While walking a tree, the scanner treats a folder containing a `config` file
+plus `keys/`, `data/`, `index/` and `snapshots/` as a **restic repository**. It
+records the folder and does not descend: a repository's `data/` holds thousands
+of encrypted pack files that are useless to browse and expensive to index.
+
+| shown | how, without the password |
+|---|---|
+| snapshot count | number of files in `snapshots/` |
+| last backup | newest mtime in `snapshots/` |
+| size | sum of file sizes under the repository |
+
+Summaries go in a `repositories` table (`space_id, path, kind, snapshots,
+last_backup, bytes, scanned_at`). A listing marks the folder `kind: "restic"`,
+and opening it shows the summary. Zip and download refuse the whole repository.
+Repository passwords never reach FileYard; opening a repository would make it a
+restic client, which is out of scope.
+
+### Deployment notes
+
+- **Datasets mounted after the container starts.** A dataset created later
+  (a new machine's backup target, say) is mounted on the host *under* the
+  already bind-mounted folder. Docker's default bind propagation is
+  `rprivate`, so the running container does not see it, and a host remount
+  leaves the container holding the old, empty mountpoint:
+
+  ```yaml
+  volumes:
+    - type: bind
+      source: /tank/backups
+      target: /attach/backups
+      bind:
+        propagation: rslave
+  ```
+
+  `rslave` only receives mounts if the host side is a shared mount
+  (`findmnt -o TARGET,PROPAGATION <path>`). Untested; it is the first spike.
+- **Backup targets:** mount them `:ro` and use `readonly=1`, e.g.
+  `/attach/backups/machines/*?readonly=1`.
+- **Apps that scan their folder recursively** (photo managers with an
+  "external library", document importers) will pick up `.yf/thumbs/*.jpg` as
+  new photos. Exclude `**/.yf/**` in the app, or use `thumbs=0` on that entry.
+  Neither side warns about it.
+- **rsync with `--delete`** into a writable space root deletes `.yf` on every
+  run. Either exclude `.yf` in the rsync job, or use `readonly=1`, which keeps
+  the thumbnail cache out of the tree.
+- **Encrypted ZFS datasets that are not unlocked** (for example a raw
+  `zfs receive` from another machine) look like an empty folder from inside the
+  container. FileYard cannot tell that apart from a folder that is genuinely
+  empty.
+
+### Data model
+
+Both dialects, append-only migrations.
+
+- `spaces`: add `origin` (`created`|`discovered`), `disk_path` (absolute,
+  discovered only, unique), `attach_entry` (the configuration entry it came
+  from), `missing_since` (BIGINT ms, nullable).
+- `pending_spaces`: `disk_path, attach_entry, name, first_seen`. Rebuilt by
+  discovery; losing it loses nothing.
+- A space belongs to whichever current entry yields its folder, matched by
+  path, so editing an entry's options does not orphan its spaces.
+- `repositories`: as above.
+- Read-only state and snapshot location are computed at each rescan and kept in
+  memory, not stored: both describe the host right now, and a stored copy would
+  only go stale.
+
+### Phases
+
+0. **Spikes, no product code.** (a) `rslave`: mount and unmount a dataset on
+   the host while the container runs; it must appear and disappear inside.
+   (b) `.zfs` automount from inside the container, with and without `rslave`,
+   on a `:ro` bind. (c) Detection against a real restic repository. (d) Time a per-file history across the real number of snapshots.
+1. **Discovered spaces. Built**, except selfcheck reporting (the admin panel
+   shows an unreadable entry instead). `FILEYARD_ATTACH` parsing, overlap
+   refusal, the pending list with single-user auto-assign, naming, `readonly=1`
+   and `:ro` detection, the `<data>/cache` exception, hide plus grace removal
+   with the mass-disappearance and empty-mountpoint guards. The admin Rescan
+   button runs discovery too.
+2. **Snapshots as versions.** Detection, merged history, collapse, the changed
+   default, restore by copy, the badge.
+3. **Restic detection** and the summary card.
+
+### Deferred until asked
+
+- Owner-controlled read-only toggle in space settings.
+- A per-folder manifest (`.fileyard-space.json`: stable id, label,
+  availability) for identity that survives renames, and for whatever creates
+  the folders to withdraw one by omitting it.
+- Browsing a whole snapshot as a folder, to recover files deleted out of band.
+- An app's import folder (a document archive's "consume" folder, say) as an
+  upload-only drop target.
