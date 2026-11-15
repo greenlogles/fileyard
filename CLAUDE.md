@@ -264,10 +264,15 @@ Dialect traps already hit once each, so they are worth knowing:
   the route, because CSRF exists to defend ambient authority and a browser
   never attaches an `Authorization` header by itself. Do not "unify" the two
   branches of `requireSession`.
-- Until token scopes exist, `denyTokenAuth` closes `/api/me` (except `GET`) to
-  tokens, so a leaked device credential cannot mint tokens, revoke the others,
-  or disable 2FA. Replace it with a scope check; do not extend the hand-written
-  list.
+- App tokens carry scopes (`files:read`, `files:write`, `shares:write`;
+  pre-scope tokens hold `legacy:full`). `tokenScopeFor` in
+  `internal/httpapi/server.go` is the single map from route to required scope,
+  and a route it does not list is refused to every token. `/api/me/*` (apart
+  from `GET /api/me` and `/api/me/quota`), `/api/admin/*`, members, grants,
+  versioning and scans are closed to tokens, so a leaked device credential
+  cannot mint tokens, revoke the others, disable 2FA, or widen access.
+  `legacy:full` grants any *listed* scope, never an unlisted route. Add new
+  routes to that map; do not add a second check beside it.
 - Public share tokens: 128-bit from `crypto/rand`, compared with
   `subtle.ConstantTimeCompare`. Never a sequential ID or a hash of the path.
 - Decode image dimensions with `image.DecodeConfig` and reject oversized images
@@ -552,10 +557,9 @@ job that installs them and uploads a debug APK as an artifact. See
 Three things there are load-bearing:
 
 - **The password is used once and thrown away.** Sign-in trades it for an app
-  token and drops the session, because `denyTokenAuth` means the token cannot
-  manage the account it belongs to. A test asserts the server still refuses it;
-  when token scopes land and that refusal moves, the test is the thing that
-  will notice.
+  token and drops the session, because `tokenScopeFor` refuses every token on
+  the account-management routes. A test asserts the server still refuses it;
+  if that refusal ever moves, the test is the thing that will notice.
 - **The upload offset is the server's `received`, never the client's count.**
   A wrong offset does not fail -- it writes bytes in the wrong place and
   publishes a corrupt file that lists correctly.
@@ -626,7 +630,6 @@ These are real and currently unfinished. Do not describe them as working.
   container formats and have never been tested against a real file.** DNG, NEF,
   CR2 and ARW have. Point `FILEYARD_TEST_SAMPLES` at real files to check.
 - **Video transcoding**: none. Direct play only.
-- **Quotas**: not built.
 - **The virtual drive**: implemented for Windows (`clients/vfs/cfapi`), wired
   into `cmd/fileyard-sync`'s `startRunner` behind a GOOS split
   (`virtual_windows.go` / `virtual_other.go`), but **not proven on real
