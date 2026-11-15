@@ -83,6 +83,13 @@ func (s *Server) handleAdminSetDisabled(w http.ResponseWriter, r *http.Request) 
 		s.writeServiceErr(w, r, err)
 		return
 	}
+	action := audit.ActionUserEnabled
+	if req.Disabled {
+		action = audit.ActionUserDisabled
+	}
+	s.audit.Record(r.Context(), audit.Entry{
+		UserID: userFrom(r.Context()).ID, Action: action, Detail: s.emailOf(r.Context(), target), IP: s.clientIP(r),
+	})
 	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
 }
 
@@ -103,6 +110,13 @@ func (s *Server) handleAdminSetAdmin(w http.ResponseWriter, r *http.Request) {
 		s.writeServiceErr(w, r, err)
 		return
 	}
+	action := audit.ActionAdminRevoked
+	if req.IsAdmin {
+		action = audit.ActionAdminGranted
+	}
+	s.audit.Record(r.Context(), audit.Entry{
+		UserID: userFrom(r.Context()).ID, Action: action, Detail: s.emailOf(r.Context(), target), IP: s.clientIP(r),
+	})
 	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
 }
 
@@ -112,10 +126,14 @@ func (s *Server) handleAdminDeleteUser(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusConflict, "you cannot delete your own account")
 		return
 	}
+	email := s.emailOf(r.Context(), target)
 	if err := s.auth.DeleteUser(r.Context(), target); err != nil {
 		s.writeServiceErr(w, r, err)
 		return
 	}
+	s.audit.Record(r.Context(), audit.Entry{
+		UserID: userFrom(r.Context()).ID, Action: audit.ActionUserDeleted, Detail: email, IP: s.clientIP(r),
+	})
 	// Their spaces cascade out of the database, but the files stay on disk, in
 	// keeping with never destroying data as a side effect of a row deletion.
 	w.WriteHeader(http.StatusNoContent)

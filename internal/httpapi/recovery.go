@@ -247,9 +247,17 @@ func (s *Server) applyPendingShares(ctx context.Context, inviteID string, u *aut
 			continue
 		}
 		kind := notify.KindShareSpace
+		action := audit.ActionMemberAdded
 		if p.Path != "" {
 			kind = notify.KindShareGrant
+			action = audit.ActionGrantAdded
 		}
+		// Recorded against the sharer, who made the decision when inviting;
+		// the signup only carried it out.
+		s.audit.Record(ctx, audit.Entry{
+			UserID: p.CreatedBy, Action: action, SpaceID: p.SpaceID, Path: p.Path,
+			Detail: u.Email + " as " + p.Role + " (on signup)",
+		})
 		s.notify.Notify(ctx, notify.Event{
 			UserID: u.ID, Kind: kind, ActorID: p.CreatedBy, ActorName: actor,
 			SpaceID: p.SpaceID, SpaceName: name, Path: p.Path, Detail: p.Role,

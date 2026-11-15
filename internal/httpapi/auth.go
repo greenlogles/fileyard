@@ -168,6 +168,9 @@ func (s *Server) trustDevice(w http.ResponseWriter, r *http.Request, userID stri
 
 func (s *Server) handleLogout(w http.ResponseWriter, r *http.Request) {
 	if c, err := r.Cookie(sessionCookie); err == nil && c.Value != "" {
+		if u, _, err := s.auth.ValidateSession(r.Context(), c.Value); err == nil {
+			s.audit.Record(r.Context(), audit.Entry{UserID: u.ID, Action: audit.ActionLogout, IP: s.clientIP(r)})
+		}
 		s.auth.DeleteSession(r.Context(), c.Value)
 	}
 	s.clearSessionCookie(w, r)
@@ -391,6 +394,9 @@ func (s *Server) handleAcceptInvite(w http.ResponseWriter, r *http.Request) {
 		s.writeServiceErr(w, r, err)
 		return
 	}
+	s.audit.Record(r.Context(), audit.Entry{
+		UserID: user.ID, Action: audit.ActionInviteAccepted, Detail: user.Email, IP: s.clientIP(r),
+	})
 
 	if verifyToken != "" {
 		emailed := s.sendVerification(r, user.Email, verifyToken)
@@ -596,6 +602,10 @@ func (s *Server) handleCreateAppToken(w http.ResponseWriter, r *http.Request) {
 		s.writeServiceErr(w, r, err)
 		return
 	}
+	s.audit.Record(r.Context(), audit.Entry{
+		UserID: u.ID, Action: audit.ActionTokenCreated,
+		Detail: t.Name + " (" + strings.Join(t.Scopes, " ") + ")", IP: s.clientIP(r),
+	})
 
 	// Returned once, in plaintext, here and nowhere else.
 	writeJSON(w, http.StatusCreated, map[string]any{
@@ -612,6 +622,9 @@ func (s *Server) handleRevokeAppToken(w http.ResponseWriter, r *http.Request) {
 		s.writeServiceErr(w, r, err)
 		return
 	}
+	s.audit.Record(r.Context(), audit.Entry{
+		UserID: u.ID, Action: audit.ActionTokenRevoked, Detail: r.PathValue("tokenId"), IP: s.clientIP(r),
+	})
 	w.WriteHeader(http.StatusNoContent)
 }
 

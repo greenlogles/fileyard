@@ -1,11 +1,15 @@
 package httpapi
 
 import (
+	"context"
 	"errors"
+	"fmt"
 	"net/http"
 	"strconv"
+	"strings"
 	"time"
 
+	"github.com/greenlogles/fileyard/internal/audit"
 	"github.com/greenlogles/fileyard/internal/auth"
 
 	"github.com/greenlogles/fileyard/internal/notify"
@@ -66,6 +70,9 @@ func (s *Server) handleCreateSpace(w http.ResponseWriter, r *http.Request) {
 	if s.watcher != nil {
 		s.watcher.AddSpace(r.Context(), sp.ID)
 	}
+	s.audit.Record(r.Context(), audit.Entry{
+		UserID: u.ID, Action: audit.ActionSpaceCreated, SpaceID: sp.ID, Detail: sp.Name, IP: s.clientIP(r),
+	})
 	writeJSON(w, http.StatusCreated, sp)
 }
 
@@ -120,6 +127,9 @@ func (s *Server) handleDeleteSpace(w http.ResponseWriter, r *http.Request) {
 		s.writeServiceErr(w, r, err)
 		return
 	}
+	s.audit.Record(r.Context(), audit.Entry{
+		UserID: u.ID, Action: audit.ActionSpaceDeleted, SpaceID: spaceID, Detail: sp.Name, IP: s.clientIP(r),
+	})
 	// The files stay on disk by design; tell the client so the UI can say so.
 	writeJSON(w, http.StatusOK, map[string]any{
 		"deleted": true,
@@ -186,6 +196,10 @@ func (s *Server) handleAddMember(w http.ResponseWriter, r *http.Request) {
 		s.writeServiceErr(w, r, err)
 		return
 	}
+	s.audit.Record(r.Context(), audit.Entry{
+		UserID: u.ID, Action: audit.ActionMemberAdded, SpaceID: spaceID,
+		Detail: target.Email + " as " + string(req.Role), IP: s.clientIP(r),
+	})
 
 	sp, _ := s.spaces.Get(r.Context(), spaceID)
 	spaceName := spaceID
@@ -209,10 +223,15 @@ func (s *Server) handleRemoveMember(w http.ResponseWriter, r *http.Request) {
 		s.writeServiceErr(w, r, err)
 		return
 	}
-	if err := s.spaces.RemoveMember(r.Context(), spaceID, r.PathValue("userId")); err != nil {
+	targetID := r.PathValue("userId")
+	target := s.emailOf(r.Context(), targetID)
+	if err := s.spaces.RemoveMember(r.Context(), spaceID, targetID); err != nil {
 		s.writeServiceErr(w, r, err)
 		return
 	}
+	s.audit.Record(r.Context(), audit.Entry{
+		UserID: u.ID, Action: audit.ActionMemberRemoved, SpaceID: spaceID, Detail: target, IP: s.clientIP(r),
+	})
 	w.WriteHeader(http.StatusNoContent)
 }
 
@@ -282,6 +301,10 @@ func (s *Server) handleAddGrant(w http.ResponseWriter, r *http.Request) {
 		s.writeServiceErr(w, r, err)
 		return
 	}
+	s.audit.Record(r.Context(), audit.Entry{
+		UserID: u.ID, Action: audit.ActionGrantAdded, SpaceID: g.SpaceID, Path: g.Path,
+		Detail: target.Email + " as " + string(g.Role), IP: s.clientIP(r),
+	})
 
 	// One notification for the share itself. Sharing a folder of 50 files must
 	// not produce 50 notifications, which is why this fires here and never on
@@ -322,6 +345,10 @@ func (s *Server) handleRemoveGrant(w http.ResponseWriter, r *http.Request) {
 		s.writeServiceErr(w, r, err)
 		return
 	}
+	s.audit.Record(r.Context(), audit.Entry{
+		UserID: u.ID, Action: audit.ActionGrantRemoved, SpaceID: g.SpaceID, Path: g.Path,
+		Detail: s.emailOf(r.Context(), g.UserID), IP: s.clientIP(r),
+	})
 	w.WriteHeader(http.StatusNoContent)
 }
 
@@ -398,6 +425,10 @@ func (s *Server) handleCreateLink(w http.ResponseWriter, r *http.Request) {
 		s.writeServiceErr(w, r, err)
 		return
 	}
+	s.audit.Record(r.Context(), audit.Entry{
+		UserID: u.ID, Action: audit.ActionLinkCreated, SpaceID: spaceID, Path: link.Path,
+		Detail: linkDetail(link), IP: s.clientIP(r),
+	})
 
 	// The token is returned exactly once, here. It is stored hashed and cannot
 	// be shown again.
@@ -428,6 +459,10 @@ func (s *Server) handleDeleteLink(w http.ResponseWriter, r *http.Request) {
 		s.writeServiceErr(w, r, err)
 		return
 	}
+	s.audit.Record(r.Context(), audit.Entry{
+		UserID: u.ID, Action: audit.ActionLinkRevoked, SpaceID: l.SpaceID, Path: l.Path,
+		Detail: string(l.Mode), IP: s.clientIP(r),
+	})
 	w.WriteHeader(http.StatusNoContent)
 }
 
@@ -494,6 +529,31 @@ func (s *Server) handleMarkRead(w http.ResponseWriter, r *http.Request) {
 
 // displayOf names a user for a notification, preferring their display name and
 // falling back to the email so a notification never says "Someone".
+// emailOf names a user in an audit entry. The ID stands in when the account
+// cannot be read, so the entry is still written.
+func (s *Server) emailOf(ctx context.Context, userID string) string {
+	if u, err := s.auth.GetUser(ctx, userID); err == nil {
+		return u.Email
+	}
+	return userID
+}
+
+// linkDetail records a link's limits, which are what make it safe or not to
+// have published; the token itself is never logged.
+func linkDetail(l *share.Link) string {
+	parts := []string{string(l.Mode)}
+	if l.HasPassword {
+		parts = append(parts, "password")
+	}
+	if l.ExpiresAt != nil {
+		parts = append(parts, "expires "+l.ExpiresAt.UTC().Format(time.RFC3339))
+	}
+	if l.MaxDownloads != nil {
+		parts = append(parts, fmt.Sprintf("max %d downloads", *l.MaxDownloads))
+	}
+	return strings.Join(parts, ", ")
+}
+
 func displayOf(u *auth.User) string {
 	if u.DisplayName != "" {
 		return u.DisplayName
