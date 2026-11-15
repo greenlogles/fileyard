@@ -191,6 +191,26 @@ func TestCallbackProcessInfoViewLayoutMatchesCfApiHPrefix(t *testing.T) {
 	}
 }
 
+func TestPlaceholderBasicInfoLayoutMatchesCfApiH(t *testing.T) {
+	var b placeholderBasicInfo
+	checks := []struct {
+		name string
+		got  uintptr
+		want uintptr
+	}{
+		{"PinState", unsafe.Offsetof(b.PinState), 0},
+		{"InSyncState", unsafe.Offsetof(b.InSyncState), 4},
+		{"FileID", unsafe.Offsetof(b.FileID), 8},
+		{"SyncRootFileID", unsafe.Offsetof(b.SyncRootFileID), 16},
+		{"FileIdentityLength", unsafe.Offsetof(b.FileIdentityLength), 24},
+	}
+	for _, c := range checks {
+		if c.got != c.want {
+			t.Errorf("offsetof(placeholderBasicInfo.%s) = %d, want %d", c.name, c.got, c.want)
+		}
+	}
+}
+
 func TestOperationInfoLayoutMatchesCfApiH(t *testing.T) {
 	var o operationInfo
 	if got, want := unsafe.Sizeof(o), uintptr(48); got != want {
