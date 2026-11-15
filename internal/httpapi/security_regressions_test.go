@@ -201,7 +201,7 @@ func TestOpenInviteRequiresEmailConfirmationWhenMailWorks(t *testing.T) {
 
 	const base = "https://files.example.com"
 	m := &bodyMailer{ch: make(chan string, 4)}
-	srv := New(Deps{Config: config.Config{BaseURL: base}, Log: log, Auth: as, Spaces: sps,
+	srv := New(Deps{Config: config.Config{BaseURL: base, PersonalSpaces: true}, Log: log, Auth: as, Spaces: sps,
 		Notify: notify.NewService(d, m, base, log), UI: http.NotFoundHandler()}).Handler()
 	post := func(path, body, contentType string) *httptest.ResponseRecorder {
 		r := httptest.NewRequest(http.MethodPost, path, strings.NewReader(body))

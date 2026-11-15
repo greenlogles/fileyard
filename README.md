@@ -188,6 +188,7 @@ Every flag has a `FILEYARD_`-prefixed environment variable.
 | `--max-upload-bytes` | `FILEYARD_MAX_UPLOAD_BYTES` | `0` | Per-file cap, 0 for unlimited |
 | `--public-upload-max-bytes` | `FILEYARD_PUBLIC_UPLOAD_MAX_BYTES` | `268435456` | Per-file cap for anonymous file-drop links; `0` disables this additional cap |
 | `--attach` | `FILEYARD_ATTACH` | — | Existing host folders to serve as spaces, `:`-separated. `dir/*` makes each subfolder a space, `dir` makes one. Options: `?readonly=1`, `?thumbs=0`. New folders wait in Administration for an owner (or go to the only user). Overlapping entries, or one overlapping the data directory, stop startup. See SCOPE.md §11 |
+| `--personal-spaces` | `FILEYARD_PERSONAL_SPACES` | `true` | Create a personal space for each new account. Turn off when every user gets a named space through `FILEYARD_ATTACH`. Existing personal spaces are kept |
 | `--watch` | `FILEYARD_WATCH` | `auto` | Filesystem watcher. `auto` disables it on NFS/SMB/FUSE, where inotify misses other machines' changes |
 | `--rescan-interval` | `FILEYARD_RESCAN_INTERVAL` | `1h` | Full reconcile with disk, regardless of the watcher. Minimum `1m`. **Editable in Administration when neither the flag nor the variable is set** — set either one and the field becomes read-only, naming what pinned it |
 | `--thumb-workers` | `FILEYARD_THUMB_WORKERS` | `min(NumCPU,4)` | Bounded: a PNG decode peaks at 48–78 MB |

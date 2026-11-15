@@ -410,8 +410,7 @@ func (s *Server) handleAcceptInvite(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Every user gets a personal space, so there is never an account with
-	// nowhere to put files.
+	// A personal space, unless the operator turned them off.
 	if err := s.createPersonalSpace(r.Context(), user); err != nil {
 		s.writeServiceErr(w, r, err)
 		return
@@ -542,7 +541,13 @@ func displayNameFor(u *auth.User) string {
 // "<Name>'s Files", but the directory is just the name: "alexander", not
 // "alexander-s-files". It is a preference, not a demand, so a second Alexander
 // gets a suffix instead of a failed signup.
+//
+// With --personal-spaces=false it creates nothing: the account starts with
+// whatever spaces it is given, which the UI handles as "create a space".
 func (s *Server) createPersonalSpace(ctx context.Context, u *auth.User) error {
+	if !s.cfg.PersonalSpaces {
+		return nil
+	}
 	_, err := s.spaces.CreateWith(ctx, displayNameFor(u), u.ID, true, space.CreateOptions{Slug: u.DisplayName})
 	return err
 }

@@ -252,3 +252,20 @@ func TestMailRequiresBaseURL(t *testing.T) {
 		t.Fatalf("Load with SMTP and base URL: %v", err)
 	}
 }
+
+func TestPersonalSpacesDefaultOn(t *testing.T) {
+	c, err := Load(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !c.PersonalSpaces {
+		t.Error("personal spaces must be on by default")
+	}
+	t.Setenv("FILEYARD_PERSONAL_SPACES", "false")
+	if c, err = Load(nil); err != nil {
+		t.Fatal(err)
+	}
+	if c.PersonalSpaces {
+		t.Error("FILEYARD_PERSONAL_SPACES=false did not turn personal spaces off")
+	}
+}

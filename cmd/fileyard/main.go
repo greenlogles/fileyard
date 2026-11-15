@@ -318,8 +318,10 @@ func bootstrapAdmin(ctx context.Context, cfg config.Config, authSvc *auth.Servic
 	if err != nil {
 		return fmt.Errorf("create bootstrap admin: %w", err)
 	}
-	if _, err := spaceSvc.Create(ctx, "My Files", user.ID, true); err != nil {
-		return fmt.Errorf("create bootstrap admin space: %w", err)
+	if cfg.PersonalSpaces {
+		if _, err := spaceSvc.Create(ctx, "My Files", user.ID, true); err != nil {
+			return fmt.Errorf("create bootstrap admin space: %w", err)
+		}
 	}
 	log.Info("created initial admin account", "email", cfg.AdminEmail)
 	return nil
