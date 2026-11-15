@@ -499,6 +499,12 @@ func (s *Server) requireAdmin(next http.HandlerFunc) http.HandlerFunc {
 	}
 }
 
+func contentSecurityPolicy(frameAncestors string) string {
+	return "default-src 'self'; img-src 'self' data: blob:; media-src 'self' blob:; " +
+		"style-src 'self' 'unsafe-inline'; script-src 'self'; " +
+		"frame-ancestors " + frameAncestors + "; object-src 'none'; base-uri 'none'"
+}
+
 func (s *Server) securityHeaders(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		h := w.Header()
@@ -508,10 +514,7 @@ func (s *Server) securityHeaders(next http.Handler) http.Handler {
 		// User-uploaded HTML and SVG are served from this origin. Without a
 		// restrictive CSP, an uploaded page could script against the session of
 		// anyone who opens it.
-		h.Set("Content-Security-Policy",
-			"default-src 'self'; img-src 'self' data: blob:; media-src 'self' blob:; "+
-				"style-src 'self' 'unsafe-inline'; script-src 'self'; "+
-				"frame-ancestors 'none'; object-src 'none'; base-uri 'none'")
+		h.Set("Content-Security-Policy", contentSecurityPolicy("'none'"))
 
 		// API and WebDAV responses can contain private bytes or metadata. Make
 		// shared reverse proxies opt out by default; file and thumbnail handlers

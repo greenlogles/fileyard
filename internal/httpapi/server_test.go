@@ -11,6 +11,7 @@ import (
 	"testing"
 
 	"github.com/greenlogles/fileyard/internal/config"
+	"github.com/greenlogles/fileyard/internal/files"
 	"github.com/greenlogles/fileyard/internal/mcpauth"
 )
 
@@ -58,6 +59,38 @@ func TestPrivateResponsesTellSharedProxiesNotToCache(t *testing.T) {
 			vary := strings.Join(recorder.Header().Values("Vary"), ",")
 			if !strings.Contains(vary, "Cookie") || !strings.Contains(vary, "Authorization") {
 				t.Fatalf("Vary = %q, want Cookie and Authorization", vary)
+			}
+		})
+	}
+}
+
+func TestOnlyInlinePDFMayBeFramedBySameOrigin(t *testing.T) {
+	s := &Server{}
+	for _, tc := range []struct {
+		name, ext    string
+		inline       bool
+		wantAncestor string
+		wantXFO      string
+	}{
+		{"inline pdf", "pdf", true, "frame-ancestors 'self'", "SAMEORIGIN"},
+		{"downloaded pdf", "pdf", false, "frame-ancestors 'none'", "DENY"},
+		{"inline text", "txt", true, "frame-ancestors 'none'", "DENY"},
+		{"inline svg", "svg", true, "frame-ancestors 'none'", "DENY"},
+		{"inline html", "html", true, "frame-ancestors 'none'", "DENY"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			entry := &files.Entry{Name: "f." + tc.ext, Ext: tc.ext, ETag: "e", Size: 1}
+			h := s.securityHeaders(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				s.serveContent(w, r, entry, strings.NewReader("x"), tc.inline)
+			}))
+			rec := httptest.NewRecorder()
+			h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/spaces/id/file", nil))
+			csp := rec.Header().Get("Content-Security-Policy")
+			if !strings.Contains(csp, tc.wantAncestor) || !strings.Contains(csp, "script-src 'self'") {
+				t.Errorf("CSP = %q, want %s and the rest of the policy intact", csp, tc.wantAncestor)
+			}
+			if got := rec.Header().Get("X-Frame-Options"); got != tc.wantXFO {
+				t.Errorf("X-Frame-Options = %q, want %q", got, tc.wantXFO)
 			}
 		})
 	}

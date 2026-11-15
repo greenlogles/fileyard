@@ -100,6 +100,13 @@ func (s *Server) serveContent(w http.ResponseWriter, r *http.Request, entry *fil
 	}
 	h.Set("Content-Type", contentType)
 	h.Set("Content-Disposition", contentDisposition(entry.Name, inline))
+	// The viewer shows a PDF in an iframe of the browser's own reader. A PDF
+	// runs no script in this origin, so letting this origin -- and only this
+	// origin -- frame it gives an attacker nothing the deny was guarding.
+	if inline && entry.Ext == "pdf" {
+		h.Set("Content-Security-Policy", contentSecurityPolicy("'self'"))
+		h.Set("X-Frame-Options", "SAMEORIGIN")
+	}
 
 	// Private: a shared cache must not serve one user's file to another.
 	h.Set("Cache-Control", "private, max-age=0, must-revalidate")
