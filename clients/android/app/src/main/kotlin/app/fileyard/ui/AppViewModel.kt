@@ -173,7 +173,8 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         }
         if (prefs.backupSpaceId.isEmpty()) {
             // Default to the personal space, which is the one a phone's camera
-            // roll belongs in and the only one guaranteed to exist.
+            // roll belongs in. It may not exist (disabled by the server, or
+            // deleted); then the user picks one.
             spaces.firstOrNull { it.isPersonal }?.let {
                 prefs.backupSpaceId = it.id
                 prefs.backupSpaceName = it.name

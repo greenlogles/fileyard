@@ -215,7 +215,7 @@ export function SpaceSettings({
           </>
         )}
 
-        {isOwner && !space.isPersonal && (
+        {isOwner && (
           <>
             <h3 style={{ fontSize: 13.5, margin: "22px 0 8px" }}>Delete space</h3>
             {!confirmDelete ? (
@@ -225,7 +225,9 @@ export function SpaceSettings({
             ) : (
               <div className="banner warn" style={{ margin: 0 }}>
                 <p style={{ margin: "0 0 10px" }}>
-                  Remove &ldquo;{space.name}&rdquo; and everyone&rsquo;s access to it?
+                  {space.isPersonal
+                    ? <>Remove your personal space &ldquo;{space.name}&rdquo;? It is not recreated.</>
+                    : <>Remove &ldquo;{space.name}&rdquo; and everyone&rsquo;s access to it?</>}
                   <strong> The files are not deleted</strong> — they stay on disk at{" "}
                   <code>spaces/{space.slug}</code>.
                 </p>

@@ -5,6 +5,7 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
+	"net/http/httptest"
 	"path/filepath"
 	"testing"
 
@@ -52,5 +53,21 @@ func TestCreatePersonalSpaceHonoursConfig(t *testing.T) {
 				t.Fatalf("spaces = %d, want %d", len(list), tc.want)
 			}
 		})
+	}
+}
+
+func TestOwnerCanDeleteTheirPersonalSpace(t *testing.T) {
+	f := newAPIFixture(t)
+
+	r := httptest.NewRequest(http.MethodDelete, "/api/spaces/"+f.spaceID, nil)
+	r.AddCookie(&http.Cookie{Name: sessionCookie, Value: f.session})
+	r.Header.Set(csrfHeader, f.csrf)
+	w := httptest.NewRecorder()
+	f.h.ServeHTTP(w, r)
+	if w.Code != http.StatusOK {
+		t.Fatalf("owner deleting their personal space = %d, body %s", w.Code, w.Body.String())
+	}
+	if w := f.do(t, http.MethodGet, "/api/spaces/"+f.spaceID+"/changes", f.token, nil); w.Code == http.StatusOK {
+		t.Fatal("the deleted personal space still answers")
 	}
 }
