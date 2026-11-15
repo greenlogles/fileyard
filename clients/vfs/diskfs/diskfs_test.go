@@ -577,3 +577,58 @@ func TestOpenLocalReadsTheFile(t *testing.T) {
 		t.Errorf("a missing file gave %v, want ErrNotFound", err)
 	}
 }
+
+func TestPathStatusAgreesWithTheScan(t *testing.T) {
+	ctx := context.Background()
+	v, _, root := newVolume(t, map[string]string{"synced.txt": "abc", "edited.txt": "abc"})
+	for _, p := range []string{"synced.txt", "edited.txt"} {
+		if err := v.CreatePlaceholder(ctx, item(p, "e1", 3)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := v.CreatePlaceholder(ctx, vfs.Item{Path: "dir", IsDir: true}); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "edited.txt"), []byte("abcdef"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "new.txt"), []byte("x"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "movie.mkv.part"), []byte("x"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("/etc", filepath.Join(root, "link")); err != nil {
+		t.Fatal(err)
+	}
+
+	tests := []struct {
+		path string
+		want vfs.PathStatus
+	}{
+		{"", vfs.StatusSynced},
+		{"synced.txt", vfs.StatusSynced},
+		{"dir", vfs.StatusSynced},
+		{"edited.txt", vfs.StatusPending},
+		{"new.txt", vfs.StatusPending},
+		{"movie.mkv.part", vfs.StatusExcluded},
+		{"link", vfs.StatusExcluded},
+	}
+	for _, tt := range tests {
+		got, err := v.PathStatus(ctx, tt.path)
+		if err != nil {
+			t.Errorf("PathStatus(%q): %v", tt.path, err)
+			continue
+		}
+		if got != tt.want {
+			t.Errorf("PathStatus(%q) = %q, want %q", tt.path, got, tt.want)
+		}
+	}
+
+	if _, err := v.PathStatus(ctx, "missing.txt"); !errors.Is(err, vfs.ErrNotFound) {
+		t.Errorf("PathStatus(missing) error = %v, want ErrNotFound", err)
+	}
+	if _, err := v.PathStatus(ctx, "../outside"); err == nil {
+		t.Error("PathStatus accepted a path escaping the mount")
+	}
+}

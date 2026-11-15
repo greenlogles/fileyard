@@ -561,6 +561,49 @@ func (v *Volume) settledLocked(rel string, fi os.FileInfo) bool {
 	return p.StableScans >= settledScans
 }
 
+// PathStatus compares one path against what this volume last recorded, by the
+// same size+mtime test ScanLocal uses, so the answer agrees with what the next
+// scan will do.
+//
+// A directory is synced once it is tracked, regardless of what is inside it.
+// Rolling up its children would mean a walk per directory a file manager
+// draws, which is the cost StatusReporter forbids.
+func (v *Volume) PathStatus(ctx context.Context, p string) (vfs.PathStatus, error) {
+	rel, err := v.clean(p)
+	if err != nil {
+		return "", err
+	}
+	if rel == "" {
+		return vfs.StatusSynced, nil
+	}
+	if isExcludedName(rel) {
+		return vfs.StatusExcluded, nil
+	}
+	fi, err := os.Lstat(v.native(rel))
+	if err != nil {
+		if os.IsNotExist(err) {
+			return "", vfs.ErrNotFound
+		}
+		return "", err
+	}
+	if fi.Mode()&os.ModeSymlink != 0 || (!fi.Mode().IsRegular() && !fi.IsDir()) {
+		return vfs.StatusExcluded, nil
+	}
+
+	v.mu.Lock()
+	rec, tracked := v.known[rel]
+	v.mu.Unlock()
+	switch {
+	case !tracked:
+		return vfs.StatusPending, nil
+	case fi.IsDir() || rec.IsDir:
+		return vfs.StatusSynced, nil
+	case fi.Size() != rec.Size || !fi.ModTime().Equal(rec.ModTime):
+		return vfs.StatusPending, nil
+	}
+	return vfs.StatusSynced, nil
+}
+
 func (v *Volume) OpenLocal(ctx context.Context, p string) (io.ReadCloser, error) {
 	rel, err := v.clean(p)
 	if err != nil {

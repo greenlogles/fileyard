@@ -19,9 +19,11 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"runtime"
 	"syscall"
 	"time"
 
+	"github.com/greenlogles/fileyard/clients/shellsock"
 	"github.com/greenlogles/fileyard/clients/tray"
 	"github.com/greenlogles/fileyard/clients/ui"
 )
@@ -130,6 +132,17 @@ func run(args []string) error {
 	// treating the whole tree as new local files.
 	d.Start(ctx)
 	defer d.Stop()
+
+	// Not on Windows: Explorer draws cfapi status and pin menus itself, and
+	// nothing there would connect.
+	if runtime.GOOS != "windows" {
+		shell := shellsock.New(d, shellsock.SocketPath(dir), log)
+		if err := shell.Start(ctx); err != nil {
+			log.Warn("file manager integration is unavailable", "error", err)
+		} else {
+			defer shell.Stop()
+		}
+	}
 
 	// The address is logged with the token, because without it the page is
 	// unusable: every call is refused and there is nothing to click. The
