@@ -1,0 +1,21 @@
+{{- if not .Values.persistence.existingClaim }}
+# ReadWriteOnce on purpose: one pod is the only supported topology.
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: {{ include "fileyard.claimName" . }}
+  labels:
+    {{- include "fileyard.labels" . | nindent 4 }}
+  annotations:
+    # The file tree lives here. `helm uninstall` must not take it with it.
+    helm.sh/resource-policy: keep
+spec:
+  accessModes:
+    - ReadWriteOnce
+  {{- with .Values.persistence.storageClass }}
+  storageClassName: {{ . | quote }}
+  {{- end }}
+  resources:
+    requests:
+      storage: {{ .Values.persistence.size }}
+{{- end }}

@@ -1,0 +1,11 @@
+apiVersion: v2
+name: fileyard
+description: Self-hosted file server -- one process, one volume, one replica.
+type: application
+# The chart's own version. Bump it on any change under this directory.
+version: 0.1.0
+# The image tag installed when image.tag is empty. CI tags images without the
+# leading "v" (git tag v0.5.2 -> image :0.5.2).
+appVersion: "0.5.2"
+home: https://fileyard.app
+keywords: [files, webdav, sync, self-hosted]

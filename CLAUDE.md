@@ -124,6 +124,7 @@ internal/maint/      backup snapshots, export/import for a backend migration
 internal/dbtest/     opens SQLite or Postgres for the shared test suite
 internal/webui/      embed shim for the built UI
 deploy/kubernetes/   kustomize manifests for the published image (one replica, by design)
+deploy/helm/fileyard/ the same deployment as a Helm chart; keep the two in step
 web/                 React + TypeScript + Vite
 ```
 

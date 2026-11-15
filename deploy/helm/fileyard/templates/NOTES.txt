@@ -1,0 +1,34 @@
+FileYard is starting in namespace {{ .Release.Namespace }}.
+
+{{- if .Values.ingress.enabled }}
+
+Open: http{{ if .Values.ingress.tlsSecretName }}s{{ end }}://{{ .Values.ingress.host }}
+{{- if not .Values.config.FILEYARD_BASE_URL }}
+
+WARNING: config.FILEYARD_BASE_URL is empty, so invite and share links will
+point at the pod. Set it to the Ingress origin.
+{{- end }}
+{{- else }}
+
+  kubectl -n {{ .Release.Namespace }} port-forward svc/{{ include "fileyard.fullname" . }} 8080:{{ .Values.service.port }}
+
+then open http://localhost:8080
+{{- end }}
+
+{{- if and .Values.ingress.enabled (ne (toString .Values.config.FILEYARD_TRUST_PROXY) "true") (ne (toString .Values.config.FILEYARD_LOGIN_ALLOW_PRIVATE) "false") }}
+
+WARNING: behind an ingress every visitor arrives from a private address, which
+is exempt from sign-in lockout. Set config.FILEYARD_TRUST_PROXY=true with
+networkPolicy.enabled=true, or config.FILEYARD_LOGIN_ALLOW_PRIVATE=false.
+{{- end }}
+{{- if and (eq (toString .Values.config.FILEYARD_TRUST_PROXY) "true") (not .Values.networkPolicy.enabled) }}
+
+WARNING: FILEYARD_TRUST_PROXY is true without networkPolicy.enabled. Any pod in
+the cluster can forge X-Forwarded-For and pick its own throttle address.
+{{- end }}
+
+{{- if not .Values.persistence.existingClaim }}
+
+The data volume is kept on `helm uninstall`. Delete it yourself:
+  kubectl -n {{ .Release.Namespace }} delete pvc {{ include "fileyard.claimName" . }}
+{{- end }}
