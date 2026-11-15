@@ -184,6 +184,37 @@ Two things to keep right:
 
 `read` is nil on Postgres, whose pool already serves concurrent readers.
 
+## No write holds the SQLite writer for long
+
+Separating reads was not enough: a 180k-file first scan committed in one
+transaction, and every authenticated request still stalled for minutes,
+because session validation touches `last_seen_at` and queued behind it. Two
+rules now, each with a test:
+
+- **Bulk writes commit in bounded batches.** `ScanSpace` applies renames in
+  one transaction, then inserts, updates and deletes `scanBatchSize` (1000)
+  rows at a time, each row with its journal entry. A batch boundary is
+  indistinguishable from a scan interrupted by a crash, which the next scan
+  already converges. Clearing the content index batches the same way.
+- **Request-path bookkeeping never waits for the writer.** The session touch
+  and expired-session delete run under a 250 ms deadline and are skipped when
+  it passes; the next request a minute later tries again. Do not make them
+  plain `ExecContext` calls again.
+
+## Content indexing is a separate opt-in
+
+`internal/content` extracts text for MCP. With `FILEYARD_MCP_INDEX_CONTENT`
+off (the default, even with MCP on) nothing reads the whole tree: MCP analyzes
+one file when a tool asks for it, and every search -- MCP and the web UI --
+matches names and paths only. Rows cached on demand must not make a file
+findable by content while indexing is off, or search finds exactly the files
+someone happened to open. With it on, the background sweep reads every file
+once, and `/api/search` appends content matches (`contentMatch`) after name
+matches. Measured on a real install: ~290 MB of database for the first 4% of
+305k files, which is why it is off by default. The admin panel shows the
+cache's size and clears it; the cache is rebuildable, and SQLite keeps the
+freed pages for reuse rather than shrinking the file.
+
 ## The OpenAPI spec is hand-written and checked against the router
 
 `internal/apidocs/openapi.json` is the single copy -- deliberately not also in

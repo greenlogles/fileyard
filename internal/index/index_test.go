@@ -406,3 +406,60 @@ func TestETagChangesWithContent(t *testing.T) {
 		t.Error("etag is empty; HTTP cache validation would be broken")
 	}
 }
+
+// The reconcile commits in batches so a large first scan does not hold
+// SQLite's only writer for minutes. Every row must still land, with exactly
+// one journal entry each, whichever side of a batch boundary it falls on.
+func TestScanAppliesAcrossBatchBoundaries(t *testing.T) {
+	ctx := context.Background()
+	f := newFixture(t)
+	old := scanBatchSize
+	scanBatchSize = 2
+	t.Cleanup(func() { scanBatchSize = old })
+
+	names := []string{"a.txt", "b.txt", "c.txt", "d.txt", "e.txt"}
+	for _, n := range names {
+		f.write(t, n, "one")
+	}
+	countChanges := func(kind string) int {
+		t.Helper()
+		var n int
+		if err := f.scanner.db.QueryRowContext(ctx,
+			`SELECT COUNT(*) FROM changes WHERE space_id = ? AND kind = ?`, f.spaceID, kind).Scan(&n); err != nil {
+			t.Fatal(err)
+		}
+		return n
+	}
+
+	res, err := f.scanner.ScanSpace(ctx, f.spaceID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Added != 5 || len(f.paths(t)) != 5 || countChanges(ChangeCreate) != 5 {
+		t.Fatalf("first scan: added=%d indexed=%d creates=%d, want 5 each",
+			res.Added, len(f.paths(t)), countChanges(ChangeCreate))
+	}
+
+	for _, n := range names[:3] {
+		f.write(t, n, "a longer body")
+	}
+	if res, err = f.scanner.ScanSpace(ctx, f.spaceID); err != nil {
+		t.Fatal(err)
+	}
+	if res.Updated != 3 || countChanges(ChangeUpdate) != 3 {
+		t.Fatalf("second scan: updated=%d journalled=%d, want 3", res.Updated, countChanges(ChangeUpdate))
+	}
+
+	for _, n := range names {
+		if err := os.Remove(filepath.Join(f.backend.Root(), n)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if res, err = f.scanner.ScanSpace(ctx, f.spaceID); err != nil {
+		t.Fatal(err)
+	}
+	if res.Removed != 5 || len(f.paths(t)) != 0 || countChanges(ChangeDelete) != 5 {
+		t.Fatalf("third scan: removed=%d left=%d journalled=%d, want 5, 0, 5",
+			res.Removed, len(f.paths(t)), countChanges(ChangeDelete))
+	}
+}

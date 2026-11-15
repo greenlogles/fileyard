@@ -22,6 +22,10 @@ var ErrNotFound = errors.New("file not found in index")
 type SearchHit struct {
 	Entry
 	SpaceName string `json:"spaceName"`
+	// ContentMatch marks a hit found in the file's extracted text rather than
+	// its name or path, so the UI can say why an unrelated-looking name is
+	// in the results.
+	ContentMatch bool `json:"contentMatch,omitempty"`
 }
 
 // Get returns one indexed entry.

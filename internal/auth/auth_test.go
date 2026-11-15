@@ -947,3 +947,44 @@ func TestPendingSharesFollowOnlyAnAddressedInvite(t *testing.T) {
 		})
 	}
 }
+
+// A long write elsewhere -- a scan committing a batch, a backup -- holds
+// SQLite's only writer. Validating a session must not queue behind it for
+// the sake of a last-seen timestamp: it once stalled every request for
+// minutes during a large first scan.
+func TestValidateSessionDoesNotWaitForBusyWriter(t *testing.T) {
+	ctx := context.Background()
+	s := newTestService(t)
+	u, _ := s.CreateUser(ctx, "busy@example.com", "password123", "", false)
+	token, _, err := s.CreateSession(ctx, u.ID, "agent", "10.0.0.1")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	holding := make(chan struct{})
+	release := make(chan struct{})
+	done := make(chan error, 1)
+	go func() {
+		done <- s.db.Tx(ctx, func(tx *db.Tx) error {
+			close(holding)
+			<-release
+			return nil
+		})
+	}()
+	<-holding
+	defer func() {
+		close(release)
+		if err := <-done; err != nil {
+			t.Errorf("holding transaction: %v", err)
+		}
+	}()
+
+	start := time.Now()
+	// A changed address forces the bookkeeping write.
+	if _, _, err := s.ValidateSessionFrom(ctx, token, "203.0.113.7"); err != nil {
+		t.Fatalf("validate with the writer busy: %v", err)
+	}
+	if took := time.Since(start); took > 5*sessionWriteTimeout {
+		t.Errorf("validation took %s with the writer busy; it waited for the write", took)
+	}
+}

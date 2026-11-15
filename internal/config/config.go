@@ -179,6 +179,13 @@ type Config struct {
 	MCPMaxAnalyzeBytes int64
 	// MCPMaxTextBytes caps extracted or AI-created text per file.
 	MCPMaxTextBytes int64
+	// MCPIndexContent runs the background sweep that reads every file and
+	// stores its extracted text, so MCP and the web UI can search inside
+	// files. Off by default even with MCP on: on a large space it reads every
+	// byte once and stores hundreds of megabytes of text in the database.
+	// Without it, search covers names and paths, and MCP still extracts a
+	// single file's text on demand.
+	MCPIndexContent bool
 
 	// Bootstrap admin, applied only when the user table is empty.
 	AdminEmail    string
@@ -275,6 +282,7 @@ func Default() Config {
 		MCPWorkers:           min(runtime.GOMAXPROCS(0), 2),
 		MCPMaxAnalyzeBytes:   64 << 20,
 		MCPMaxTextBytes:      1 << 20,
+		MCPIndexContent:      false,
 		HashBackfill:         true,
 		HashBackfillPause:    5 * time.Second,
 		HashBackfillMaxSize:  0,
@@ -348,6 +356,7 @@ func LoadWith(args []string, register func(*flag.FlagSet)) (Config, error) {
 	envInt("FILEYARD_MCP_WORKERS", &c.MCPWorkers)
 	envInt64("FILEYARD_MCP_MAX_ANALYZE_BYTES", &c.MCPMaxAnalyzeBytes)
 	envInt64("FILEYARD_MCP_MAX_TEXT_BYTES", &c.MCPMaxTextBytes)
+	envBool("FILEYARD_MCP_INDEX_CONTENT", &c.MCPIndexContent)
 
 	fs := flag.NewFlagSet(strings.ToLower(AppName), flag.ContinueOnError)
 	fs.StringVar(&c.Addr, "addr", c.Addr, "listen address")
@@ -391,6 +400,7 @@ func LoadWith(args []string, register func(*flag.FlagSet)) (Config, error) {
 	fs.IntVar(&c.MCPWorkers, "mcp-workers", c.MCPWorkers, "concurrent MCP metadata and text extraction workers")
 	fs.Int64Var(&c.MCPMaxAnalyzeBytes, "mcp-max-analyze-bytes", c.MCPMaxAnalyzeBytes, "largest file analyzed for MCP search, 0 for unlimited")
 	fs.Int64Var(&c.MCPMaxTextBytes, "mcp-max-text-bytes", c.MCPMaxTextBytes, "maximum extracted or MCP-created text bytes per file")
+	fs.BoolVar(&c.MCPIndexContent, "mcp-index-content", c.MCPIndexContent, "extract and index the text of every file so search matches file contents (requires --mcp)")
 
 	if register != nil {
 		register(fs)
@@ -539,6 +549,9 @@ func (c *Config) validate() error {
 
 	if _, ok := apidocs.ParseMode(c.APIDocs); !ok {
 		return fmt.Errorf("unknown api-docs %q: want auth, admin, or off", c.APIDocs)
+	}
+	if c.MCPIndexContent && !c.MCP {
+		return fmt.Errorf("mcp-index-content requires mcp to be enabled")
 	}
 	if c.MCP {
 		base, err := url.Parse(c.BaseURL)

@@ -1241,8 +1241,8 @@
         "tags": [
           "files"
         ],
-        "summary": "Search filenames and paths",
-        "description": "Filenames and paths only, not document contents. Scoped to spaces you can see.",
+        "summary": "Search filenames, paths, and optionally file contents",
+        "description": "Filenames and paths, plus the text inside documents when the server runs with content indexing on (FILEYARD_MCP_INDEX_CONTENT). Name matches come first; content matches follow, marked contentMatch, without repeating a file already matched by name. Scoped to spaces you can see.",
         "parameters": [
           {
             "name": "q",
@@ -1266,9 +1266,24 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "type": "array",
-                  "items": {
-                    "$ref": "#/components/schemas/SearchHit"
+                  "type": "object",
+                  "properties": {
+                    "query": {
+                      "type": "string"
+                    },
+                    "hits": {
+                      "type": [
+                        "array",
+                        "null"
+                      ],
+                      "items": {
+                        "$ref": "#/components/schemas/SearchHit"
+                      }
+                    },
+                    "contentSearched": {
+                      "type": "boolean",
+                      "description": "Whether file contents were searched. False means a miss says nothing about what the files contain."
+                    }
                   }
                 }
               }
@@ -3002,6 +3017,10 @@
           "size": {
             "type": "integer",
             "format": "int64"
+          },
+          "contentMatch": {
+            "type": "boolean",
+            "description": "Found in the file's extracted text, not its name or path. Absent for name matches."
           }
         }
       }

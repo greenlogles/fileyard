@@ -574,6 +574,21 @@ func (s *Service) CreateSession(ctx context.Context, userID, userAgent, ip strin
 // ValidateSession resolves a cookie value to its user, rejecting expired
 // sessions and disabled accounts. The disabled check happens here, on every
 // request, so an admin disabling an account takes effect immediately.
+// sessionWriteTimeout bounds the bookkeeping writes made while validating a
+// session. SQLite has one writer, and a scan committing a large batch or a
+// backup holds it for seconds; without a bound every authenticated request
+// queues behind that for a timestamp nobody is waiting on. Skipping it costs
+// nothing: the next request a minute later tries again.
+const sessionWriteTimeout = 250 * time.Millisecond
+
+func (s *Service) bestEffortWrite(ctx context.Context, q string, args ...any) {
+	ctx, cancel := context.WithTimeout(ctx, sessionWriteTimeout)
+	defer cancel()
+	if _, err := s.db.ExecContext(ctx, q, args...); err != nil && s.log != nil {
+		s.log.Debug("skipped session bookkeeping write", "error", err)
+	}
+}
+
 func (s *Service) ValidateSession(ctx context.Context, token string) (*User, *Session, error) {
 	return s.ValidateSessionFrom(ctx, token, "")
 }
@@ -609,7 +624,7 @@ func (s *Service) ValidateSessionFrom(ctx context.Context, token, ip string) (*U
 		return nil, nil, fmt.Errorf("look up session: %w", err)
 	}
 	if expiresAt < db.Now() {
-		s.db.ExecContext(ctx, `DELETE FROM sessions WHERE id = ?`, id)
+		s.bestEffortWrite(ctx, `DELETE FROM sessions WHERE id = ?`, id)
 		return nil, nil, ErrSessionInvalid
 	}
 	if disabled == 1 {
@@ -626,7 +641,7 @@ func (s *Service) ValidateSessionFrom(ctx context.Context, token, ip string) (*U
 		if ip == "" {
 			ip = lastIP
 		}
-		s.db.ExecContext(ctx, `UPDATE sessions SET last_seen_at = ?, last_ip = ? WHERE id = ?`, now, ip, id)
+		s.bestEffortWrite(ctx, `UPDATE sessions SET last_seen_at = ?, last_ip = ? WHERE id = ?`, now, ip, id)
 	}
 
 	return &User{

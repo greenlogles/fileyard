@@ -11,12 +11,15 @@ export function SearchView({
   const [hits, setHits] = useState<SearchHit[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
+  const [contentSearched, setContentSearched] = useState(false);
 
   useEffect(() => {
     let cancelled = false;
     setLoading(true);
     api.search(query)
-      .then((res) => { if (!cancelled) { setHits(res.hits ?? []); setError(""); } })
+      .then((res) => {
+        if (!cancelled) { setHits(res.hits ?? []); setContentSearched(!!res.contentSearched); setError(""); }
+      })
       .catch((err) => { if (!cancelled) setError(err.message || "Search failed"); })
       .finally(() => { if (!cancelled) setLoading(false); });
     return () => { cancelled = true; };
@@ -34,7 +37,11 @@ export function SearchView({
           <div className="empty">
             <div className="big"><Icon name="search" size={44} /></div>
             <p>Nothing matched.</p>
-            <p className="hint">Search covers file and folder names, not the contents of documents.</p>
+            <p className="hint">
+              {contentSearched
+                ? "Search covers file and folder names and the text inside indexed documents."
+                : "Search covers file and folder names, not the contents of documents."}
+            </p>
           </div>
         ) : (
           <table className="table">
@@ -45,7 +52,9 @@ export function SearchView({
               {hits.map((h) => (
                 <tr key={`${h.spaceId}:${h.path}`} style={{ cursor: "pointer" }}
                   onClick={() => onOpen(h.spaceId, h.isDir ? h.path : parentPath(h.path))}>
-                  <td><span className="name-cell"><Icon name={h.isDir ? "folder" : "file"} size={19} /><span>{h.name}</span></span></td>
+                  <td><span className="name-cell"><Icon name={h.isDir ? "folder" : "file"} size={19} /><span>{h.name}</span>
+                    {h.contentMatch && <span className="hint" style={{ marginLeft: 8 }}>matched in contents</span>}
+                  </span></td>
                   <td style={{ color: "var(--text-muted)" }}>{h.spaceName} / {parentPath(h.path) || "."}</td>
                   <td>{h.isDir ? "—" : formatBytes(h.size)}</td>
                   <td>{formatDate(h.modTime)}</td>
