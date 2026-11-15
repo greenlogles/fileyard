@@ -12,6 +12,30 @@ The tray's **Settings** action opens the same window. Its Recent activity panel
 is the first place to look for virtual-drive hydration or stale-registration
 errors. The `--desktop-ui` switch is internal; use the ordinary executable.
 
+## File manager integration (Linux)
+
+On Linux and macOS, `fileyard-sync` listens on a Unix socket for file-manager
+extensions: `$XDG_RUNTIME_DIR/fileyard-sync/socket`, or `socket` in the config
+directory when the session has no runtime directory. The protocol is one JSON
+object per line, documented in `shellsock/shellsock.go`. The socket is mode
+0600 in a 0700 directory and carries no credentials.
+
+For GNOME Files, install your distribution's nautilus-python package
+(`python3-nautilus` on Debian/Ubuntu), then:
+
+```sh
+mkdir -p ~/.local/share/nautilus-python/extensions
+cp shell/nautilus/fileyard_sync.py ~/.local/share/nautilus-python/extensions/
+nautilus -q
+```
+
+Files in a synced folder get an emblem (synced, pending upload, or excluded
+from sync), and a **FileYard** context menu offers **Sync now**. **Always keep
+on this device** and **Free up space** appear only for a mount whose backend can
+pin, so they do not appear for an ordinary synced folder, where every file is
+already local. A folder's emblem reflects the folder alone, not what is inside
+it.
+
 ## Console sync
 
 `fileyard-cli` runs bidirectional sync without a tray or browser UI. An app token

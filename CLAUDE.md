@@ -638,14 +638,22 @@ These are real and currently unfinished. Do not describe them as working.
   round trip -- see `clients/vfs/cfapi/doc.go` for exactly what has and has
   not run. Local-edit detection (`LocalChanges`, three
   `NOTIFY_*_COMPLETION` callbacks), the periodic reconcile fallback
-  (`Volume.Reconcile`), stale-content dehydration on etag change, and
-  per-mount `FreeUpSpace` are all written but unverified. Per-folder pinning
+  (`Volume.Reconcile`), stale-content dehydration on etag change (which
+  lifts and restores a pin, since Windows refuses to dehydrate a pinned
+  file), and per-mount `FreeUpSpace` are all written but unverified. Nothing
+  hydrates a pinned file proactively: "always keep on this device" is
+  recorded, but the bytes arrive on first open. Per-folder pinning
   has no UI -- `SetPin` works per-path but nothing walks a mount's tree to
   expose it; real Explorer shell integration (the way OneDrive/Nextcloud do
   it) is unbuilt. `fileprovider` (macOS) and `fusefs` (Linux) are still
   design notes, not implementations, so "online only" reports itself
   unavailable there. `ModeSync` -- a real folder of real files -- works on
   all three platforms.
+- **The Nautilus extension** (`clients/shell/nautilus`) has never run inside
+  Nautilus. Its socket client is tested against the real `shellsock` server;
+  the GObject provider class, emblem display and menus are not. Folder
+  emblems do not roll up their children. No Dolphin, Caja or Finder
+  extension exists.
 - **Local renames are a delete and a create**: the client's scanner will not
   guess at a move, so renaming a large folder locally re-uploads it. The
   server's own scanner has the same restraint for the same reason.

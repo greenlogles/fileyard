@@ -484,8 +484,19 @@ func (v *Volume) refreshPlaceholder(rel string, item vfs.Item) error {
 // without suppression handleCloseCompletion could race v.items being updated
 // by the caller and read this update as a local edit.
 //
-// Unverified: CfUpdatePlaceholder has never run on real Windows through this
-// package. See doc.go.
+// The pin state is read first and written back afterwards, for two reasons.
+// CF_PIN_STATE_PINNED is documented to make the platform "fail any
+// dehydration request", so a file the user chose to keep on the device would
+// otherwise refuse the update, and upsert would fall back to a metadata-only
+// refresh that serves the old bytes under the new size. And OpenCloud's
+// client (cfapiwrapper.cpp, updatePlaceholderState) restores the pin after
+// every CfUpdatePlaceholder because it observed the update dropping it.
+//
+// Restoring PINNED leaves a dehydrated, pinned file: correct content on next
+// open, but nothing in this client hydrates pinned files proactively yet.
+//
+// Unverified: CfUpdatePlaceholder, CfGetPlaceholderInfo and CfSetPinState
+// have never run on real Windows through this package. See doc.go.
 func (v *Volume) updateAndDehydrate(rel string, item vfs.Item) error {
 	v.selfOps.mark(rel)
 	h, err := openPlaceholderHandle(v.native(rel), windows.GENERIC_READ|windows.GENERIC_WRITE, true)
@@ -494,8 +505,25 @@ func (v *Volume) updateAndDehydrate(rel string, item vfs.Item) error {
 	}
 	defer windows.CloseHandle(h)
 
+	pin, pinErr := PlaceholderPinState(h)
+	if pinErr != nil {
+		v.log.Warn("could not read pin state before update; it may not survive", "path", rel, "error", pinErr)
+	}
+	if pinErr == nil && pin == pinStatePinned {
+		if err := SetPinState(h, pinStateUnspecified, setPinFlagNone); err != nil {
+			return fmt.Errorf("lift pin before dehydrating: %w", err)
+		}
+	}
+
 	meta := &PlaceholderMetadata{Size: item.Size, ModTime: item.ModTime}
-	return UpdatePlaceholder(h, meta, fileIdentity(item.ID, rel), updateFlagDehydrate|updateFlagMarkInSync)
+	updateErr := UpdatePlaceholder(h, meta, fileIdentity(item.ID, rel), updateFlagDehydrate|updateFlagMarkInSync)
+
+	if pinErr == nil {
+		if err := SetPinState(h, pin, setPinFlagNone); err != nil {
+			v.log.Warn("could not restore pin state after update", "path", rel, "pin", pin, "error", err)
+		}
+	}
+	return updateErr
 }
 
 // ensureParents creates, as directory placeholders, whatever ancestors of

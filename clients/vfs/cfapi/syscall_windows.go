@@ -28,6 +28,7 @@ var (
 	procCfGetPlatformInfo    = modCldApi.NewProc("CfGetPlatformInfo")
 	procCfUpdatePlaceholder  = modCldApi.NewProc("CfUpdatePlaceholder")
 	procCfSetPinState        = modCldApi.NewProc("CfSetPinState")
+	procCfGetPlaceholderInfo = modCldApi.NewProc("CfGetPlaceholderInfo")
 )
 
 const (
@@ -553,6 +554,29 @@ func SetPinState(h windows.Handle, state, flags uint32) error {
 		return hresultError(hr)
 	}
 	return nil
+}
+
+// PlaceholderPinState reads a placeholder's CF_PIN_STATE via
+// CfGetPlaceholderInfo(CF_PLACEHOLDER_INFO_BASIC).
+//
+// The buffer holds the fixed header only, never the trailing FileIdentity.
+// The API fills what fits and fails with HRESULT_FROM_WIN32(ERROR_MORE_DATA)
+// when the identity does not, so that error with the header fully returned is
+// a success here.
+func PlaceholderPinState(h windows.Handle) (uint32, error) {
+	var info placeholderBasicInfo
+	var returned uint32
+	hr, _, _ := procCfGetPlaceholderInfo.Call(
+		uintptr(h),
+		uintptr(placeholderInfoBasic),
+		uintptr(unsafe.Pointer(&info)),
+		unsafe.Sizeof(info),
+		uintptr(unsafe.Pointer(&returned)),
+	)
+	if hr != 0 && !(uint32(hr) == 0x80070000|uint32(windows.ERROR_MORE_DATA) && uintptr(returned) >= unsafe.Offsetof(info.FileIdentityLength)) {
+		return 0, hresultError(hr)
+	}
+	return info.PinState, nil
 }
 
 // openPlaceholderHandle opens native for UpdatePlaceholder or SetPinState.

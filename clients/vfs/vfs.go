@@ -328,6 +328,33 @@ func (f FetcherFunc) Fetch(ctx context.Context, path string, offset, length int6
 	return f(ctx, path, offset, length, w)
 }
 
+// PathStatus is what a file manager shows beside an item: whether the copy on
+// this machine is the one the server has.
+type PathStatus string
+
+const (
+	// StatusSynced means the local item matches what this client last wrote
+	// or uploaded.
+	StatusSynced PathStatus = "synced"
+	// StatusPending means the item is new or changed locally and has not been
+	// uploaded yet, including a new file still inside its settling period.
+	StatusPending PathStatus = "pending"
+	// StatusExcluded means the item is deliberately never synced (a partial
+	// download, an editor lock file, a symlink).
+	StatusExcluded PathStatus = "excluded"
+)
+
+// StatusReporter is implemented by a backend that can answer, from its own
+// tracking state and one stat, whether a single path is in sync. Used by
+// file-manager integrations, which ask once per visible item, so it must never
+// walk a tree or touch the network.
+//
+// Optional because a placeholder backend whose OS already draws its own
+// status (Windows cfapi) has no need to answer it.
+type StatusReporter interface {
+	PathStatus(ctx context.Context, path string) (PathStatus, error)
+}
+
 // Capabilities describes what a platform backend can actually do, so the engine
 // and the UI can stop offering what will not work.
 //

@@ -185,6 +185,23 @@ type callbackProcessInfoView struct {
 	ApplicationID *uint16
 }
 
+// placeholderBasicInfo mirrors CF_PLACEHOLDER_BASIC_INFO through
+// FileIdentityLength. FileIdentity is a trailing variable-length array, so
+// this is a header only; CfGetPlaceholderInfo writes as much of the struct as
+// fits and reports ERROR_MORE_DATA for the rest (PlaceholderPinState relies
+// on that).
+type placeholderBasicInfo struct {
+	PinState           uint32
+	InSyncState        uint32
+	FileID             int64
+	SyncRootFileID     int64
+	FileIdentityLength uint32
+}
+
+// placeholderInfoBasic is CF_PLACEHOLDER_INFO_BASIC (0), the
+// CF_PLACEHOLDER_INFO_CLASS value selecting placeholderBasicInfo.
+const placeholderInfoBasic uint32 = 0
+
 // operationInfo mirrors CF_OPERATION_INFO (48 bytes on amd64, no padding).
 type operationInfo struct {
 	StructSize        uint32
@@ -446,6 +463,10 @@ const (
 	// pinStatePinned is CF_PIN_STATE_PINNED (1): matches vfs.PinOffline
 	// ("downloads the item and does not evict it").
 	pinStatePinned uint32 = 1
+	// pinStateUnspecified is CF_PIN_STATE_UNSPECIFIED (0). Never a target for
+	// vfs.PinState (see pinStateInherit); used only by updateAndDehydrate to
+	// lift a pin for the moment it takes to dehydrate stale content.
+	pinStateUnspecified uint32 = 0
 )
 
 // setPinFlagNone is CF_SET_PIN_FLAG_NONE (0). SetPin always uses this: the
