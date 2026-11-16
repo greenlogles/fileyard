@@ -118,23 +118,17 @@ func (c *LocalClient) SignIn(ctx context.Context, serverURL, token string) error
 	return c.call(ctx, http.MethodPost, "/api/signin", map[string]string{"serverUrl": serverURL, "token": token}, nil)
 }
 
-// SignInWithPassword exchanges a password for an app token. A non-nil prompt
-// means the caller must collect and submit a second-factor code.
-func (c *LocalClient) SignInWithPassword(ctx context.Context, serverURL, email, password string) (*TwoFactorPrompt, error) {
+// SignInWithBrowser starts a browser sign-in and returns the page it opened.
+func (c *LocalClient) SignInWithBrowser(ctx context.Context, serverURL string) (string, error) {
 	var out struct {
-		TwoFactorRequired bool   `json:"twoFactorRequired"`
-		Method            string `json:"method"`
-		SentTo            string `json:"sentTo"`
+		AuthURL string `json:"authUrl"`
 	}
-	err := c.call(ctx, http.MethodPost, "/api/signin/password", map[string]string{"serverUrl": serverURL, "email": email, "password": password}, &out)
-	if err != nil || !out.TwoFactorRequired {
-		return nil, err
-	}
-	return &TwoFactorPrompt{Method: out.Method, SentTo: out.SentTo}, nil
+	err := c.call(ctx, http.MethodPost, "/api/signin/browser", map[string]string{"serverUrl": serverURL}, &out)
+	return out.AuthURL, err
 }
 
-func (c *LocalClient) VerifyTwoFactor(ctx context.Context, code string) error {
-	return c.call(ctx, http.MethodPost, "/api/signin/2fa", map[string]string{"code": code}, nil)
+func (c *LocalClient) CancelSignIn(ctx context.Context) error {
+	return c.call(ctx, http.MethodPost, "/api/signin/cancel", nil, nil)
 }
 
 func (c *LocalClient) SignOut(ctx context.Context) error {

@@ -127,18 +127,39 @@ func TestAddingAFolderStartsSyncingIt(t *testing.T) {
 	waitForState(t, d, st.Mounts[0].ID, "idle")
 }
 
-// Online-only has no backend yet. Saying so is the whole of the fix available;
-// quietly doing nothing is what a user reports as "it does not sync".
-func TestAVirtualMountSaysItIsUnavailable(t *testing.T) {
-	d, _ := signedInDaemon(t)
-
-	if err := d.AddMount(context.Background(), ui.MountRequest{
-		SpaceID: "sp1", LocalPath: filepath.Join(t.TempDir(), "Library"), Mode: "virtual",
-	}); err != nil {
-		t.Fatal(err)
+// Online-only is Windows-only so far. A new one is refused when added, with
+// the reason, rather than accepted and left looking configured.
+func TestAVirtualMountIsRefusedWhereUnsupported(t *testing.T) {
+	if virtualSupported() {
+		t.Skip("online-only is supported on this platform")
 	}
-	st, _ := d.Status(context.Background())
-	view := waitForState(t, d, st.Mounts[0].ID, "unavailable")
+	d, _ := signedInDaemon(t)
+	err := d.AddMount(context.Background(), ui.MountRequest{
+		SpaceID: "sp1", LocalPath: filepath.Join(t.TempDir(), "Library"), Mode: "virtual",
+	})
+	if err == nil || !strings.Contains(err.Error(), "Windows") {
+		t.Fatalf("err = %v, want a refusal that says why", err)
+	}
+	if st, _ := d.Status(context.Background()); len(st.Mounts) != 0 {
+		t.Fatalf("a refused folder was stored: %+v", st.Mounts)
+	}
+}
+
+// One already in the configuration -- carried over from a Windows machine --
+// still says it is unavailable. Quietly doing nothing is what a user
+// reports as "it does not sync".
+func TestAVirtualMountSaysItIsUnavailable(t *testing.T) {
+	if virtualSupported() {
+		t.Skip("online-only is supported on this platform")
+	}
+	d, _ := signedInDaemon(t)
+	m := core.Mount{ID: "m-virtual", SpaceID: "sp1", LocalPath: filepath.Join(t.TempDir(), "Library"), Mode: core.ModeVirtual}
+	d.mu.Lock()
+	d.cfg.Mounts = append(d.cfg.Mounts, m)
+	d.mu.Unlock()
+	d.reconcile(d.lifetime())
+
+	view := waitForState(t, d, m.ID, "unavailable")
 	if view.Detail == "" {
 		t.Error("nothing told the user why the folder is not syncing")
 	}

@@ -1,5 +1,5 @@
 import { useState, type FormEvent } from "react";
-import { api, type User } from "../api";
+import { api, isOAuthReturn, type User } from "../api";
 
 type Challenge = { challenge: string; method: "totp" | "email"; sentTo?: string };
 
@@ -23,7 +23,7 @@ export function Login({
   // because the user is mid-navigation and there is no JSON response to read.
   const [ssoError] = useState(() => new URLSearchParams(location.search).get("ssoError") || "");
   const oauthReturn = new URLSearchParams(location.search).get("oauth_return");
-  const ssoHref = oauthReturn?.startsWith("/oauth/authorize?")
+  const ssoHref = isOAuthReturn(oauthReturn)
     ? `/api/auth/oidc/start?return=${encodeURIComponent(oauthReturn)}`
     : "/api/auth/oidc/start";
 

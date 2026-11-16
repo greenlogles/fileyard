@@ -40,17 +40,15 @@ func (f *fakeState) SignIn(_ context.Context, url, token string) error {
 	f.signedIn = true
 	return nil
 }
-func (f *fakeState) SignInWithPassword(_ context.Context, url, email, password string) (*TwoFactorPrompt, error) {
-	f.lastCall = "signin-password:" + url
+func (f *fakeState) SignInWithBrowser(_ context.Context, url string) (string, error) {
+	f.lastCall = "signin-browser:" + url
 	if !f.signInOK {
-		return nil, errUnverified
+		return "", errUnverified
 	}
-	f.signedIn = true
-	return nil, nil
+	return url + "/oauth/desktop/authorize?x=1", nil
 }
-func (f *fakeState) VerifyTwoFactor(_ context.Context, code string) error {
-	f.lastCall = "verify-2fa:" + code
-	f.signedIn = true
+func (f *fakeState) CancelSignIn(context.Context) error {
+	f.lastCall = "signin-cancel"
 	return nil
 }
 func (f *fakeState) ListFolders(_ context.Context, spaceID, path string) ([]FolderView, error) {
@@ -138,6 +136,8 @@ func TestTheAPIRequiresTheLocalToken(t *testing.T) {
 		{"GET", "/api/mounts"},
 		{"POST", "/api/mounts"},
 		{"POST", "/api/signin"},
+		{"POST", "/api/signin/browser"},
+		{"POST", "/api/signin/cancel"},
 		{"POST", "/api/signout"},
 		{"DELETE", "/api/mounts/m1"},
 		{"GET", "/api/logs"},
@@ -284,6 +284,29 @@ func TestSignInRequiresBothFields(t *testing.T) {
 		if w.Code != http.StatusBadRequest {
 			t.Errorf("%s = %d, want 400", body, w.Code)
 		}
+	}
+}
+
+func TestBrowserSignInReturnsThePageItOpened(t *testing.T) {
+	s, st, h := newTestServer(t)
+	st.signInOK = true
+
+	w := req(t, h, "POST", "/api/signin/browser", s.Token(), "127.0.0.1:1234",
+		`{"serverUrl":" https://files.example.com "}`)
+	if w.Code != http.StatusOK {
+		t.Fatalf("= %d, body %s", w.Code, w.Body.String())
+	}
+	var body map[string]string
+	json.Unmarshal(w.Body.Bytes(), &body)
+	if body["authUrl"] != "https://files.example.com/oauth/desktop/authorize?x=1" {
+		t.Errorf("authUrl %q", body["authUrl"])
+	}
+	if st.lastCall != "signin-browser:https://files.example.com" {
+		t.Errorf("state called with %q", st.lastCall)
+	}
+
+	if w := req(t, h, "POST", "/api/signin/browser", s.Token(), "127.0.0.1:1234", `{"serverUrl":""}`); w.Code != http.StatusBadRequest {
+		t.Errorf("an empty server address = %d, want 400", w.Code)
 	}
 }
 

@@ -576,6 +576,29 @@ never by picking a winner. Identical content on both sides is settled with no
 transfer at all, using the hash the 412 already carries -- without that check,
 re-attaching a folder to the space it came from forks every file in it.
 
+## Desktop sign-in goes through the browser
+
+`fileyard-sync` never asks for a password. It listens on `127.0.0.1` on a
+random port, opens `/oauth/desktop/authorize` in the system browser, and the
+server's own web login handles the password, second factor or single sign-on
+before a consent page. The browser is redirected to the loopback listener with
+a one-time code, which the client trades at `/oauth/desktop/token` with its
+PKCE verifier for an ordinary scoped `fyd_` token (RFC 8252). Three rules:
+
+- **Only a loopback IP is a valid redirect** (`auth.ValidLoopbackRedirect`):
+  not `localhost`, not any other host. That is what delivers the code only to
+  the machine that asked for it, and what keeps the page from being an open
+  redirect.
+- **A code is burned by the first attempt, right or wrong.** Codes are in
+  memory (one replica by design) and live five minutes.
+- **The listener ignores a callback without the matching `state`** rather than
+  ending the sign-in, so another page on the machine cannot cancel it.
+
+These are separate from MCP's OAuth (`internal/mcpauth`): they mint app
+tokens, not MCP connections, and work with MCP disabled. The web login's
+`oauth_return` accepts exactly the two authorize paths (`isOAuthReturn` in Go
+and in `web/src/api.ts`).
+
 ## The Android app is a separate client, not a port of the desktop one
 
 `clients/android/` is a Kotlin app against the documented HTTP API, sharing no
@@ -673,6 +696,10 @@ These are real and currently unfinished. Do not describe them as working.
   in `watch_windows.go`, because those callbacks describe placeholders only
   and never report a file the user creates; both feed a settler that waits
   for a file to stop changing and for no writer to hold it open), the
+  Explorer registration through `StorageProviderSyncRootManager` (run via
+  Windows PowerShell in `shellreg_windows.go`, so Explorer shows cloud states
+  instead of a red X), conversion of locally created files and folders into
+  in-sync placeholders (`adoptLocal`), the
   periodic reconcile fallback
   (`Volume.Reconcile`), stale-content dehydration on etag change (which
   lifts and restores a pin, since Windows refuses to dehydrate a pinned

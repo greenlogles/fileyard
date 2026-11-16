@@ -60,7 +60,7 @@ func (s *Server) handleOIDCStart(w http.ResponseWriter, r *http.Request) {
 	// this exact internal endpoint is accepted, so the cookie cannot become an
 	// open redirect even if someone crafts the login-page query string.
 	returnTo := r.URL.Query().Get("return")
-	if strings.HasPrefix(returnTo, "/oauth/authorize?") {
+	if isOAuthReturn(returnTo) {
 		s.setFlowCookie(w, r, oidcReturnCookie, returnTo)
 	} else {
 		s.takeFlowCookie(w, r, oidcReturnCookie)
@@ -164,7 +164,7 @@ func (s *Server) handleOIDCCallback(w http.ResponseWriter, r *http.Request) {
 		UserID: user.ID, Action: audit.ActionLoginSuccess, IP: s.clientIP(r),
 		Detail: "single sign-on",
 	})
-	if !strings.HasPrefix(returnTo, "/oauth/authorize?") {
+	if !isOAuthReturn(returnTo) {
 		returnTo = "/"
 	}
 	http.Redirect(w, r, returnTo, http.StatusFound)
@@ -211,4 +211,11 @@ func OIDCRedirectURL(baseURL, configured string) string {
 		return ""
 	}
 	return strings.TrimRight(baseURL, "/") + "/api/auth/oidc/callback"
+}
+
+// isOAuthReturn reports whether a post-login return path is one of the two
+// authorize pages. Anything else is dropped: an arbitrary return path would
+// make the login an open redirect.
+func isOAuthReturn(p string) bool {
+	return strings.HasPrefix(p, "/oauth/authorize?") || strings.HasPrefix(p, "/oauth/desktop/authorize?")
 }

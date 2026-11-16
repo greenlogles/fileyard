@@ -69,6 +69,7 @@ type Server struct {
 	content   *content.Service
 	dav       http.Handler
 	ui        http.Handler
+	desktop   *auth.DesktopAuth
 	// setupMu makes the empty-table check and first-user creation one operation
 	// within the single server process, so two valid setup requests cannot both
 	// mint an administrator.
@@ -114,6 +115,7 @@ func New(d Deps) *Server {
 		quota:   d.Quota,
 		mcpAuth: d.MCPAuth, mcp: d.MCP, content: d.Content,
 		dav: d.DAV, ui: d.UI,
+		desktop: auth.NewDesktopAuth(d.Auth),
 	}
 	if _, err := rand.Read(s.shareGrantKey[:]); err != nil {
 		panic("generate public-share grant key: " + err.Error())
@@ -143,6 +145,11 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /api/auth/verify-email/{token}", s.handleVerifyEmail)
 	mux.HandleFunc("GET /api/auth/setup", s.handleSetupStatus)
 	mux.HandleFunc("POST /api/auth/setup", s.handleSetup)
+	// Desktop client sign-in through the system browser. Independent of MCP:
+	// it issues ordinary app tokens, not MCP connections.
+	mux.HandleFunc("GET /oauth/desktop/authorize", s.handleDesktopAuthorize)
+	mux.HandleFunc("POST /oauth/desktop/authorize", s.handleDesktopAuthorize)
+	mux.HandleFunc("POST /oauth/desktop/token", s.handleDesktopToken)
 	if s.mcpAuth != nil && s.mcp != nil {
 		mux.HandleFunc("GET /.well-known/oauth-protected-resource", s.handleMCPProtectedResourceMetadata)
 		mux.HandleFunc("GET /.well-known/oauth-protected-resource/mcp", s.handleMCPProtectedResourceMetadata)

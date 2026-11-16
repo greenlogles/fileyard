@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from "react";
-import { api, setCSRF, type User } from "./api";
+import { api, isOAuthReturn, setCSRF, type User } from "./api";
 import { Login } from "./components/Login";
 import { Setup } from "./components/Setup";
 import { AcceptInvite } from "./components/AcceptInvite";
@@ -92,7 +92,7 @@ export function App() {
       setCSRF(me.csrfToken);
       setUser(me.user);
       const oauthReturn = new URLSearchParams(window.location.search).get("oauth_return");
-      if (oauthReturn?.startsWith("/oauth/authorize?")) {
+      if (isOAuthReturn(oauthReturn)) {
         window.location.replace(oauthReturn);
         return;
       }
@@ -121,7 +121,7 @@ export function App() {
     setUser(u);
     setNeedsSetup(false);
     const oauthReturn = new URLSearchParams(window.location.search).get("oauth_return");
-    if (oauthReturn?.startsWith("/oauth/authorize?")) {
+    if (isOAuthReturn(oauthReturn)) {
       window.location.replace(oauthReturn);
       return;
     }

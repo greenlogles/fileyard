@@ -1,153 +1,220 @@
 package core
 
 import (
-	"bytes"
 	"context"
+	"crypto/rand"
+	"crypto/sha256"
+	"crypto/subtle"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"html"
 	"io"
+	"net"
 	"net/http"
-	"net/http/cookiejar"
 	"net/url"
 	"strings"
+	"sync"
+	"time"
 )
 
-// LoginSession trades an email and password for an app token, then is meant to
-// be discarded.
+// BrowserLogin signs the desktop client in through the system browser, the
+// way native OAuth clients do (RFC 8252): the server's own web login does the
+// authenticating -- password, second factor, single sign-on, whatever that
+// install has -- so this client never sees a password and needs no change
+// when the server gains a login method.
 //
-// This exists only for the local settings page's sign-in flow, so a user does
-// not have to open the web UI and copy a token by hand. It deliberately does
-// not become a long-lived credential: [Client] never accepts a password (see
-// New), because a sync client should hold a credential that can be revoked on
-// its own without disturbing the user's other devices. The password is used
-// once here, immediately exchanged for a token, and the session is dropped --
-// the same trade the Android app makes for the same reason.
-type LoginSession struct {
-	baseURL string
-	http    *http.Client
-	csrf    string
+// The client listens on 127.0.0.1 on a random port, opens AuthURL in the
+// browser, and receives a one-time code on /callback. PKCE binds the code to
+// this process: another program on the machine that sees the redirect cannot
+// redeem it without the verifier, which never leaves memory.
+type BrowserLogin struct {
+	// AuthURL is the page to open in the browser.
+	AuthURL string
+
+	baseURL  string
+	redirect string
+	state    string
+	verifier string
+
+	ln     net.Listener
+	srv    *http.Server
+	result chan loginResult
+	closed chan struct{}
+	once   sync.Once
 }
 
-// Challenge is a two-factor prompt returned in place of a completed sign-in.
-type Challenge struct {
-	Token  string
-	Method string
-	SentTo string
+// LoginResult is what a completed browser sign-in yields.
+type LoginResult struct {
+	Token   string
+	Account string
 }
 
-// NewLoginSession starts a fresh, unauthenticated session against baseURL.
-func NewLoginSession(baseURL string) (*LoginSession, error) {
-	baseURL = strings.TrimRight(strings.TrimSpace(baseURL), "/")
-	if baseURL == "" {
-		return nil, errors.New("no server URL")
+type loginResult struct {
+	res LoginResult
+	err error
+}
+
+// StartBrowserLogin opens the loopback listener and builds the authorize URL.
+// device is the name the server shows on its consent page and gives the
+// token. Call Wait for the outcome and Close when done with it.
+func StartBrowserLogin(serverURL, device string) (*BrowserLogin, error) {
+	base := strings.TrimRight(strings.TrimSpace(serverURL), "/")
+	u, err := url.Parse(base)
+	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
+		return nil, errors.New("enter the server address, starting with https://")
 	}
-	if _, err := url.Parse(baseURL); err != nil {
-		return nil, fmt.Errorf("server URL: %w", err)
-	}
-	jar, err := cookiejar.New(nil)
+
+	verifier, err := randomURLString(48)
 	if err != nil {
 		return nil, err
 	}
-	return &LoginSession{baseURL: baseURL, http: &http.Client{Jar: jar}}, nil
-}
-
-// SignIn authenticates with a password. It returns a non-nil Challenge when a
-// second factor is enrolled, in which case the caller must call
-// VerifyTwoFactor before CreateToken; otherwise it returns the signed-in user.
-func (l *LoginSession) SignIn(ctx context.Context, email, password string) (*Challenge, *User, error) {
-	return l.session(ctx, "/api/auth/login", map[string]string{"email": email, "password": password})
-}
-
-// VerifyTwoFactor completes a sign-in that SignIn reported needed a code.
-func (l *LoginSession) VerifyTwoFactor(ctx context.Context, challenge, code string) (*User, error) {
-	ch, user, err := l.session(ctx, "/api/auth/login/2fa", map[string]string{"challenge": challenge, "code": code})
+	state, err := randomURLString(24)
 	if err != nil {
 		return nil, err
 	}
-	if ch != nil {
-		return nil, errors.New("that code was not accepted")
-	}
-	return user, nil
-}
+	sum := sha256.Sum256([]byte(verifier))
 
-func (l *LoginSession) session(ctx context.Context, path string, body map[string]string) (*Challenge, *User, error) {
-	var resp struct {
-		TwoFactorRequired bool   `json:"twoFactorRequired"`
-		Challenge         string `json:"challenge"`
-		Method            string `json:"method"`
-		SentTo            string `json:"sentTo"`
-		User              *User  `json:"user"`
-		CSRFToken         string `json:"csrfToken"`
-	}
-	if err := l.postJSON(ctx, path, body, &resp); err != nil {
-		return nil, nil, err
-	}
-	if resp.TwoFactorRequired {
-		return &Challenge{Token: resp.Challenge, Method: resp.Method, SentTo: resp.SentTo}, nil, nil
-	}
-	l.csrf = resp.CSRFToken
-	return nil, resp.User, nil
-}
-
-// CreateToken mints an app token using the session from SignIn or
-// VerifyTwoFactor. The caller should discard this LoginSession afterward --
-// there is no SignOut here, because nothing about it is meant to outlive the
-// call.
-func (l *LoginSession) CreateToken(ctx context.Context, name string) (string, error) {
-	var resp struct {
-		Token struct {
-			Token string `json:"token"`
-		} `json:"token"`
-	}
-	if err := l.postJSON(ctx, "/api/me/tokens", map[string]any{
-		"name": name, "scopes": []string{"files:read", "files:write", "shares:write"},
-	}, &resp); err != nil {
-		return "", err
-	}
-	if resp.Token.Token == "" {
-		return "", errors.New("the server returned no token")
-	}
-	return resp.Token.Token, nil
-}
-
-func (l *LoginSession) postJSON(ctx context.Context, path string, in, out any) error {
-	payload, err := json.Marshal(in)
+	// Literal 127.0.0.1 rather than "localhost": the server accepts only a
+	// loopback IP, because a name can resolve somewhere else.
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
-		return err
+		return nil, fmt.Errorf("listen for the browser sign-in: %w", err)
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, l.baseURL+path, bytes.NewReader(payload))
+	b := &BrowserLogin{
+		baseURL:  base,
+		redirect: fmt.Sprintf("http://%s/callback", ln.Addr().String()),
+		state:    state,
+		verifier: verifier,
+		ln:       ln,
+		result:   make(chan loginResult, 1),
+		closed:   make(chan struct{}),
+	}
+	q := url.Values{
+		"redirect_uri":          {b.redirect},
+		"state":                 {state},
+		"code_challenge":        {base64.RawURLEncoding.EncodeToString(sum[:])},
+		"code_challenge_method": {"S256"},
+		"device":                {device},
+	}
+	b.AuthURL = base + "/oauth/desktop/authorize?" + q.Encode()
+
+	mux := http.NewServeMux()
+	mux.HandleFunc("/callback", b.handleCallback)
+	b.srv = &http.Server{Handler: mux, ReadHeaderTimeout: 10 * time.Second}
+	go b.srv.Serve(ln)
+	return b, nil
+}
+
+// Wait blocks until the browser comes back, ctx ends, or Close is called.
+func (b *BrowserLogin) Wait(ctx context.Context) (LoginResult, error) {
+	select {
+	case r := <-b.result:
+		return r.res, r.err
+	case <-ctx.Done():
+		return LoginResult{}, ctx.Err()
+	case <-b.closed:
+		return LoginResult{}, context.Canceled
+	}
+}
+
+// Close stops the listener. Safe to call more than once.
+func (b *BrowserLogin) Close() {
+	b.once.Do(func() {
+		close(b.closed)
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		defer cancel()
+		_ = b.srv.Shutdown(ctx)
+	})
+}
+
+func (b *BrowserLogin) handleCallback(w http.ResponseWriter, r *http.Request) {
+	q := r.URL.Query()
+	// A request without the matching state is not the server's redirect --
+	// another page on this machine can reach the port too. Refuse it without
+	// ending the sign-in, so it cannot be used to cancel the real one.
+	if subtle.ConstantTimeCompare([]byte(q.Get("state")), []byte(b.state)) != 1 {
+		http.Error(w, "unexpected sign-in response", http.StatusBadRequest)
+		return
+	}
+
+	var res loginResult
+	switch {
+	case q.Get("error") == "access_denied":
+		res.err = errors.New("the sign-in was cancelled in the browser")
+	case q.Get("error") != "":
+		res.err = fmt.Errorf("the server refused the sign-in: %s", q.Get("error"))
+	case q.Get("code") == "":
+		res.err = errors.New("the server sent no sign-in code")
+	default:
+		ctx, cancel := context.WithTimeout(r.Context(), 30*time.Second)
+		res.res, res.err = b.exchange(ctx, q.Get("code"))
+		cancel()
+	}
+
+	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	w.Header().Set("Cache-Control", "no-store")
+	title, body := "Signed in", "You can close this tab and return to FileYard."
+	if res.err != nil {
+		title, body = "Sign-in failed", res.err.Error()
+	}
+	fmt.Fprintf(w, `<!doctype html><meta charset="utf-8"><title>%s</title>`+
+		`<body style="font:16px system-ui,sans-serif;max-width:480px;margin:64px auto;padding:0 20px">`+
+		`<h1>%s</h1><p>%s</p></body>`, html.EscapeString(title), html.EscapeString(title), html.EscapeString(body))
+
+	select {
+	case b.result <- res:
+	default: // already answered; a reload of this page changes nothing
+	}
+}
+
+func (b *BrowserLogin) exchange(ctx context.Context, code string) (LoginResult, error) {
+	form := url.Values{
+		"grant_type":    {"authorization_code"},
+		"code":          {code},
+		"code_verifier": {b.verifier},
+		"redirect_uri":  {b.redirect},
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, b.baseURL+"/oauth/desktop/token",
+		strings.NewReader(form.Encode()))
 	if err != nil {
-		return err
+		return LoginResult{}, err
 	}
-	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	req.Header.Set("User-Agent", UserAgent)
-	// A cookie alone must not authorize a state change; the CSRF token from
-	// the login response is required on every call after it, same as the web
-	// UI. There is none yet on the very first call.
-	if l.csrf != "" {
-		req.Header.Set("X-CSRF-Token", l.csrf)
-	}
-
-	resp, err := l.http.Do(req)
+	resp, err := http.DefaultClient.Do(req)
 	if err != nil {
-		return fmt.Errorf("%s: %w", path, err)
+		return LoginResult{}, fmt.Errorf("could not reach the server: %w", err)
 	}
 	defer resp.Body.Close()
 
-	if resp.StatusCode >= 300 {
-		payload, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<16))
-		var msg struct {
-			Error string `json:"error"`
-		}
-		if json.Unmarshal(payload, &msg) == nil && msg.Error != "" {
-			return fmt.Errorf("%s: %s", path, msg.Error)
-		}
-		return fmt.Errorf("%s: %s", path, resp.Status)
+	var out struct {
+		AccessToken string `json:"access_token"`
+		Account     string `json:"account"`
+		Error       string `json:"error"`
+		Description string `json:"error_description"`
 	}
-	if out == nil {
-		io.Copy(io.Discard, resp.Body)
-		return nil
+	if err := json.NewDecoder(io.LimitReader(resp.Body, 1<<16)).Decode(&out); err != nil {
+		if resp.StatusCode == http.StatusNotFound {
+			return LoginResult{}, errors.New("this server does not support browser sign-in; update it, or connect with an app token")
+		}
+		return LoginResult{}, fmt.Errorf("unexpected reply from the server (%d)", resp.StatusCode)
 	}
-	return json.NewDecoder(resp.Body).Decode(out)
+	if resp.StatusCode != http.StatusOK || out.AccessToken == "" {
+		msg := out.Description
+		if msg == "" {
+			msg = out.Error
+		}
+		return LoginResult{}, fmt.Errorf("the server refused the sign-in: %s", msg)
+	}
+	return LoginResult{Token: out.AccessToken, Account: out.Account}, nil
+}
+
+func randomURLString(n int) (string, error) {
+	buf := make([]byte, n)
+	if _, err := rand.Read(buf); err != nil {
+		return "", err
+	}
+	return base64.RawURLEncoding.EncodeToString(buf), nil
 }

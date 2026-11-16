@@ -3,6 +3,7 @@
 package main
 
 import (
+	"context"
 	"log/slog"
 
 	"github.com/greenlogles/fileyard/clients/core"
@@ -26,5 +27,12 @@ func newVirtualVolume(m core.Mount, statePath string, fetch vfs.Fetcher, log *sl
 // client version before the user signed out). CfUnregisterSyncRoot is
 // idempotent in this package, so an already-cleaned folder is harmless.
 func releaseDetachedVirtualMount(path string) error {
+	// Best effort: a leftover Explorer entry is cosmetic, while a leftover
+	// Cloud Filter registration is what keeps placeholders unopenable.
+	_ = cfapi.UnregisterFromShell(context.Background(), path)
 	return cfapi.UnregisterSyncRoot(path)
 }
+
+// virtualSupported says whether "online only" can be offered when choosing
+// how to sync a space.
+func virtualSupported() bool { return true }

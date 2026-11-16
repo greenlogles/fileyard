@@ -664,8 +664,8 @@ added afterwards has to honour them:
 **Token scopes are built.** `files:read`, `files:write`, and `shares:write` are
 enforced in one bearer-authorization map before handlers run, and WebDAV applies
 the same read/write distinction. Account, membership, and administration routes
-have no issuable app-token scope. Android and desktop password exchange request
-only their client scopes; Settings exposes the choices and lists each token's
+have no issuable app-token scope. Android password exchange and desktop browser
+sign-in (`/oauth/desktop/*`) request only their client scopes; Settings exposes the choices and lists each token's
 authority. Tokens predating the migration receive `legacy:full`, preserving
 their previous non-account behavior without silently granting new authority.
 

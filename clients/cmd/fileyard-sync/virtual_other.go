@@ -22,3 +22,7 @@ func newVirtualVolume(m core.Mount, statePath string, fetch vfs.Fetcher, log *sl
 
 // No other platform can have a Cloud Filter registration to release.
 func releaseDetachedVirtualMount(path string) error { return nil }
+
+// virtualSupported says whether "online only" can be offered when choosing
+// how to sync a space.
+func virtualSupported() bool { return false }

@@ -1,0 +1,130 @@
+package httpapi
+
+import (
+	"crypto/sha256"
+	"encoding/base64"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"strings"
+	"testing"
+)
+
+func desktopAuthorizeQuery(challenge string) url.Values {
+	return url.Values{
+		"redirect_uri":          {"http://127.0.0.1:53682/callback"},
+		"state":                 {"st-123"},
+		"code_challenge":        {challenge},
+		"code_challenge_method": {"S256"},
+		"device":                {"Office PC"},
+	}
+}
+
+func (f *apiFixture) browser(t *testing.T, method, target string, form url.Values) *httptest.ResponseRecorder {
+	t.Helper()
+	var r *http.Request
+	if form != nil {
+		r = httptest.NewRequest(method, target, strings.NewReader(form.Encode()))
+		r.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	} else {
+		r = httptest.NewRequest(method, target, nil)
+	}
+	if f.session != "" {
+		r.AddCookie(&http.Cookie{Name: sessionCookie, Value: f.session})
+	}
+	w := httptest.NewRecorder()
+	f.h.ServeHTTP(w, r)
+	return w
+}
+
+// The whole round trip a desktop client makes: the browser approves, the
+// loopback listener receives a code, and the code and verifier become a
+// working file token.
+func TestDesktopBrowserSignIn(t *testing.T) {
+	f := newAPIFixture(t)
+	verifier := strings.Repeat("a", 64)
+	sum := sha256.Sum256([]byte(verifier))
+	q := desktopAuthorizeQuery(base64.RawURLEncoding.EncodeToString(sum[:]))
+
+	w := f.browser(t, http.MethodGet, "/oauth/desktop/authorize?"+q.Encode(), nil)
+	if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), "Office PC") {
+		t.Fatalf("consent page = %d, body %s", w.Code, w.Body.String())
+	}
+
+	approve := url.Values{}
+	for k, v := range q {
+		approve[k] = v
+	}
+	approve.Set("csrf", f.csrf)
+	approve.Set("decision", "approve")
+	w = f.browser(t, http.MethodPost, "/oauth/desktop/authorize", approve)
+	if w.Code != http.StatusFound {
+		t.Fatalf("approve = %d, body %s", w.Code, w.Body.String())
+	}
+	loc, err := url.Parse(w.Header().Get("Location"))
+	if err != nil || loc.Host != "127.0.0.1:53682" || loc.Query().Get("state") != "st-123" {
+		t.Fatalf("redirect to %q", w.Header().Get("Location"))
+	}
+	code := loc.Query().Get("code")
+
+	exchange := url.Values{"grant_type": {"authorization_code"}, "code": {code},
+		"code_verifier": {verifier}, "redirect_uri": {q.Get("redirect_uri")}}
+	f.session = ""
+	w = f.browser(t, http.MethodPost, "/oauth/desktop/token", exchange)
+	if w.Code != http.StatusOK {
+		t.Fatalf("token = %d, body %s", w.Code, w.Body.String())
+	}
+	var resp struct {
+		AccessToken string `json:"access_token"`
+		Account     string `json:"account"`
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &resp); err != nil {
+		t.Fatal(err)
+	}
+	if resp.Account != "sync@example.com" {
+		t.Errorf("account %q", resp.Account)
+	}
+	if w := f.do(t, http.MethodGet, "/api/spaces", resp.AccessToken, nil); w.Code != http.StatusOK {
+		t.Fatalf("the issued token was refused: %d", w.Code)
+	}
+	// A device token never reaches account management.
+	if w := f.do(t, http.MethodGet, "/api/me/tokens", resp.AccessToken, nil); w.Code == http.StatusOK {
+		t.Fatal("the desktop token could list app tokens")
+	}
+}
+
+func TestDesktopAuthorizeSendsAnonymousVisitorsToTheLogin(t *testing.T) {
+	f := newAPIFixture(t)
+	f.session = ""
+	sum := sha256.Sum256([]byte(strings.Repeat("a", 64)))
+	target := "/oauth/desktop/authorize?" + desktopAuthorizeQuery(base64.RawURLEncoding.EncodeToString(sum[:])).Encode()
+	w := f.browser(t, http.MethodGet, target, nil)
+	if w.Code != http.StatusFound || w.Header().Get("Location") != "/?oauth_return="+url.QueryEscape(target) {
+		t.Fatalf("= %d to %q", w.Code, w.Header().Get("Location"))
+	}
+}
+
+func TestDesktopAuthorizeNeverRedirectsOffTheMachine(t *testing.T) {
+	f := newAPIFixture(t)
+	sum := sha256.Sum256([]byte(strings.Repeat("a", 64)))
+	q := desktopAuthorizeQuery(base64.RawURLEncoding.EncodeToString(sum[:]))
+	q.Set("redirect_uri", "https://attacker.example/cb")
+	q.Set("csrf", f.csrf)
+	q.Set("decision", "approve")
+	w := f.browser(t, http.MethodPost, "/oauth/desktop/authorize", q)
+	if w.Code != http.StatusBadRequest {
+		t.Fatalf("= %d to %q, want 400", w.Code, w.Header().Get("Location"))
+	}
+}
+
+func TestDesktopApprovalNeedsTheSessionCSRFToken(t *testing.T) {
+	f := newAPIFixture(t)
+	sum := sha256.Sum256([]byte(strings.Repeat("a", 64)))
+	q := desktopAuthorizeQuery(base64.RawURLEncoding.EncodeToString(sum[:]))
+	q.Set("decision", "approve")
+	q.Set("csrf", "wrong")
+	if w := f.browser(t, http.MethodPost, "/oauth/desktop/authorize", q); w.Code != http.StatusForbidden {
+		t.Fatalf("= %d, want 403", w.Code)
+	}
+}

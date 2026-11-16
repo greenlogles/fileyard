@@ -18,15 +18,17 @@ import (
 // a proxy's history. It also does not survive a copied link in a useful way,
 // which is the right outcome.
 func openBrowser(ctx context.Context, url, token string) error {
-	target := url + "/#" + token
+	return openURL(ctx, url+"/#"+token)
+}
 
+// openURL hands a URL to the default browser.
+func openURL(ctx context.Context, target string) error {
 	var cmd *exec.Cmd
 	switch runtime.GOOS {
 	case "windows":
-		// Through cmd's start, which is what resolves the default handler.
-		// The empty first argument is the window title, and omitting it makes
-		// start treat a quoted URL as one.
-		cmd = exec.CommandContext(ctx, "cmd", "/c", "start", "", target)
+		// rundll32 rather than cmd's start: cmd parses the command line, and
+		// an & in a query string would end the URL there and run the rest.
+		cmd = exec.CommandContext(ctx, "rundll32", "url.dll,FileProtocolHandler", target)
 	case "darwin":
 		cmd = exec.CommandContext(ctx, "open", target)
 	default:

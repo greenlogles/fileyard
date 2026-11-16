@@ -747,3 +747,10 @@ export function parentPath(p: string): string {
 export function joinPath(dir: string, name: string): string {
   return dir ? `${dir}/${name}` : name;
 }
+
+// A post-login return path the app may follow: one of the two server-rendered
+// authorize pages (MCP and the desktop client). Anything else is ignored, or
+// the login page would be an open redirect.
+export function isOAuthReturn(p: string | null | undefined): p is string {
+  return !!p && (p.startsWith("/oauth/authorize?") || p.startsWith("/oauth/desktop/authorize?"));
+}

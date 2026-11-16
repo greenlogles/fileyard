@@ -92,35 +92,28 @@
 
   <!-- Sign in -->
   <section id="signin" hidden>
-    <div class="panel" id="signin-password">
+    <div class="panel" id="signin-browser">
       <div class="field">
         <label for="server">Server address</label>
         <input id="server" placeholder="https://files.example.com" autocomplete="off" spellcheck="false">
-      </div>
-      <div class="field">
-        <label for="email">Email</label>
-        <input id="email" type="email" autocomplete="username" spellcheck="false">
-      </div>
-      <div class="field">
-        <label for="password">Password</label>
-        <input id="password" type="password" autocomplete="current-password">
         <p class="hint">
-          Used once, to mint a device token, then forgotten &mdash; the same trade
-          the Android app makes. Revoke the token from Settings &rarr; Connect a
-          device any time without changing your password.
+          Your server&rsquo;s own sign-in page opens in your browser, with two-factor
+          and single sign-on if your account uses them. This app never sees your
+          password; it receives a device token you can revoke under Settings &rarr;
+          Connect a device.
         </p>
       </div>
-      <button class="primary" id="signin-password-btn">Sign in</button>
+      <button class="primary" id="signin-browser-btn">Sign in with your browser</button>
       <p class="hint"><a href="#" id="use-token-link">Use an app token instead</a></p>
     </div>
 
-    <div class="panel" id="signin-2fa" hidden>
-      <div class="field">
-        <label for="code">Six-digit code</label>
-        <input id="code" inputmode="numeric" autocomplete="one-time-code">
-        <p class="hint" id="code-hint"></p>
-      </div>
-      <button class="primary" id="verify-2fa-btn">Verify</button>
+    <div class="panel" id="signin-waiting" hidden>
+      <p><strong>Waiting for your browser&hellip;</strong></p>
+      <p class="hint">
+        Finish signing in in the browser window that opened, then come back here.
+        No window? <a href="#" id="signin-open-again" target="_blank" rel="noopener">Open the sign-in page</a>.
+      </p>
+      <button id="signin-cancel-btn">Cancel</button>
     </div>
 
     <div class="panel" id="signin-token" hidden>
@@ -138,7 +131,7 @@
         </p>
       </div>
       <button class="primary" id="signin-btn">Connect</button>
-      <p class="hint"><a href="#" id="use-password-link">Sign in with email and password instead</a></p>
+      <p class="hint"><a href="#" id="use-browser-link">Sign in with your browser instead</a></p>
     </div>
   </section>
 
@@ -150,6 +143,32 @@
         <div class="path" id="server-url"></div>
       </div>
       <button id="signout-btn">Sign out</button>
+    </div>
+
+    <div id="setup" hidden>
+      <h2>Choose what to sync</h2>
+      <div class="panel">
+        <p class="hint" style="margin-top:0">
+          Pick the spaces to keep on this computer. You can add, change or remove
+          folders later.
+        </p>
+        <div id="setup-spaces"></div>
+        <div class="field" style="margin-top:12px">
+          <label>How to keep them</label>
+          <label style="display:flex;gap:8px;align-items:flex-start;font-weight:400">
+            <input type="radio" name="setup-mode" value="sync" checked style="width:auto;margin-top:3px">
+            <span>Download everything<br><span class="hint">Real files on this disk, available offline, kept in step both ways.</span></span>
+          </label>
+          <label style="display:flex;gap:8px;align-items:flex-start;font-weight:400" id="setup-virtual-label">
+            <input type="radio" name="setup-mode" value="virtual" style="width:auto;margin-top:3px">
+            <span>Online only<br><span class="hint" id="setup-virtual-hint">Every file is listed, but downloaded only when you open it.</span></span>
+          </label>
+        </div>
+        <div class="row">
+          <button class="primary" id="setup-start-btn">Start syncing</button>
+          <button id="setup-skip-btn">Not now</button>
+        </div>
+      </div>
     </div>
 
     <h2>Folders</h2>
@@ -338,18 +357,31 @@ async function refresh() {
   const st = await api("GET", "/api/status");
   $("signin").hidden = st.signedIn;
   $("main").hidden = !st.signedIn;
+  lastStatus = st;
 
   if (!st.signedIn) {
     $("subtitle").textContent = "Connect this computer to your FileYard server.";
+    if (st.signingIn) {
+      $("signin-open-again").href = st.signInUrl || "#";
+      showSigninPanel("waiting");
+    } else if (!$("signin-waiting").hidden) {
+      showSigninPanel("browser");
+    }
+    if (st.signInError && st.signInError !== shownSignInError) {
+      shownSignInError = st.signInError;
+      show("err", st.signInError);
+    }
     return;
   }
   $("subtitle").textContent = "Syncing with your server.";
   $("account").textContent = st.account || "Signed in";
   $("server-url").textContent = st.serverUrl || "";
   $("debug-logging").checked = !!st.debugLogging;
+  $("mode").querySelector('option[value="virtual"]').disabled = !st.virtualSupported;
   renderMounts(st.mounts || []);
   if (st.lastError) show("err", st.lastError);
   await loadSpaces();
+  await maybeShowSetup(st);
   await loadLogs(false);
 }
 
@@ -421,62 +453,37 @@ async function loadSpaces() {
   updatePrefixBrowseAvailability();
 }
 
-// Three panels share the sign-in section: password (the default), the 2FA
-// follow-up, and the token fallback. Exactly one is visible at a time.
+// Three panels share the sign-in section: the browser sign-in (the default),
+// the wait while the browser is open, and the app-token fallback.
+let lastStatus = null;
+let shownSignInError = "";
 function showSigninPanel(name) {
-  $("signin-password").hidden = name !== "password";
-  $("signin-2fa").hidden = name !== "2fa";
+  $("signin-browser").hidden = name !== "browser";
+  $("signin-waiting").hidden = name !== "waiting";
   $("signin-token").hidden = name !== "token";
 }
 
 $("use-token-link").onclick = (e) => { e.preventDefault(); showSigninPanel("token"); };
-$("use-password-link").onclick = (e) => { e.preventDefault(); showSigninPanel("password"); };
+$("use-browser-link").onclick = (e) => { e.preventDefault(); showSigninPanel("browser"); };
 
-$("signin-password-btn").onclick = async () => {
-  const btn = $("signin-password-btn");
+$("signin-browser-btn").onclick = async () => {
+  const btn = $("signin-browser-btn");
   btn.disabled = true;
-  btn.textContent = "Signing in\u2026";
   try {
-    const res = await api("POST", "/api/signin/password", {
-      serverUrl: $("server").value,
-      email: $("email").value,
-      password: $("password").value,
-    });
-    $("password").value = "";
-    if (res && res.twoFactorRequired) {
-      $("code-hint").textContent = res.sentTo
-        ? `Enter the code sent to ${res.sentTo}.`
-        : "Enter the code from your authenticator app.";
-      showSigninPanel("2fa");
-      $("code").focus();
-      return;
-    }
-    show("ok", "Connected.");
-    await refresh();
+    const res = await api("POST", "/api/signin/browser", { serverUrl: $("server").value });
+    $("signin-open-again").href = res.authUrl;
+    showSigninPanel("waiting");
+    shownSignInError = "";
   } catch (e) {
     show("err", e.message);
   } finally {
     btn.disabled = false;
-    btn.textContent = "Sign in";
   }
 };
 
-$("verify-2fa-btn").onclick = async () => {
-  const btn = $("verify-2fa-btn");
-  btn.disabled = true;
-  btn.textContent = "Verifying\u2026";
-  try {
-    await api("POST", "/api/signin/2fa", { code: $("code").value });
-    $("code").value = "";
-    showSigninPanel("password");
-    show("ok", "Connected.");
-    await refresh();
-  } catch (e) {
-    show("err", e.message);
-  } finally {
-    btn.disabled = false;
-    btn.textContent = "Verify";
-  }
+$("signin-cancel-btn").onclick = async () => {
+  try { await api("POST", "/api/signin/cancel"); } catch (e) { show("err", e.message); }
+  showSigninPanel("browser");
 };
 
 $("signin-btn").onclick = async () => {
@@ -496,11 +503,80 @@ $("signin-btn").onclick = async () => {
   }
 };
 
+// First run after signing in: offer every space at once, rather than leaving
+// the user to discover the one-folder-at-a-time form below. Shown while
+// nothing is configured, until it is used or dismissed.
+let setupDismissed = false;
+let setupKey = "";
+async function maybeShowSetup(st) {
+  const visible = !setupDismissed && !(st.mounts || []).length;
+  $("setup").hidden = !visible;
+  if (!visible) return;
+  let spaces;
+  try { spaces = await api("GET", "/api/spaces"); } catch { return; }
+  const key = spaces.map((s) => s.id).join(",");
+  if (key === setupKey) return; // keep what the user has typed
+  setupKey = key;
+
+  const sep = (st.defaultFolder || "").includes("\\") ? "\\" : "/";
+  const base = st.defaultFolder || "";
+  $("setup-spaces").innerHTML = spaces.length ? spaces.map((sp) => `
+    <div class="field" style="display:grid;grid-template-columns:auto 1fr;gap:6px 10px;align-items:center">
+      <input type="checkbox" checked data-setup-space="${escapeHTML(sp.id)}" style="width:auto">
+      <strong>${escapeHTML(sp.name)}</strong>
+      <span></span>
+      <input data-setup-path="${escapeHTML(sp.id)}" spellcheck="false"
+        value="${escapeHTML(base + sep + safeFolderName(sp.name))}">
+    </div>`).join("") : `<p class="hint">This account has no spaces yet.</p>`;
+
+  const virtual = document.querySelector('input[name="setup-mode"][value="virtual"]');
+  virtual.disabled = !st.virtualSupported;
+  if (!st.virtualSupported) {
+    $("setup-virtual-hint").textContent = "Not available on this operating system yet.";
+    document.querySelector('input[name="setup-mode"][value="sync"]').checked = true;
+  }
+}
+
+// Characters Windows refuses in a file name; harmless to avoid elsewhere too.
+function safeFolderName(name) {
+  return String(name).replace(/[<>:"/\\|?*\x00-\x1f]/g, "_").trim() || "Space";
+}
+
+$("setup-skip-btn").onclick = () => { setupDismissed = true; $("setup").hidden = true; };
+
+$("setup-start-btn").onclick = async () => {
+  const mode = document.querySelector('input[name="setup-mode"]:checked').value;
+  const chosen = [...document.querySelectorAll("[data-setup-space]")].filter((c) => c.checked);
+  if (!chosen.length) { show("err", "Choose at least one space, or click Not now."); return; }
+  const btn = $("setup-start-btn");
+  btn.disabled = true;
+  const failed = [];
+  for (const c of chosen) {
+    const id = c.dataset.setupSpace;
+    const path = document.querySelector(`[data-setup-path="${CSS.escape(id)}"]`).value.trim();
+    try {
+      await api("POST", "/api/mounts", { spaceId: id, prefix: "", localPath: path, mode });
+    } catch (e) {
+      failed.push(e.message);
+    }
+  }
+  btn.disabled = false;
+  if (failed.length) {
+    show("err", failed.join("\n"));
+  } else {
+    setupDismissed = true;
+    show("ok", chosen.length === 1 ? "Folder added." : `${chosen.length} folders added.`);
+  }
+  await refresh();
+};
+
 $("signout-btn").onclick = async () => {
   if (!confirm("Sign out?\n\nSyncing stops. Downloaded files stay on this computer; online-only placeholders are removed until you reconnect.")) return;
   try {
     await api("POST", "/api/signout");
-    showSigninPanel("password");
+    setupDismissed = false;
+    setupKey = "";
+    showSigninPanel("browser");
     await refresh();
   } catch (e) { show("err", e.message); }
 };
@@ -694,6 +770,11 @@ if (!token) {
   noToken();
 } else {
   refresh().catch((e) => show("err", e.message));
+  // Faster while a browser sign-in is pending, so the page moves on as soon
+  // as the browser comes back.
+  setInterval(() => {
+    if (lastStatus && lastStatus.signingIn) refresh().catch(() => {});
+  }, 1000);
   setInterval(() => refresh().catch(() => {}), 5000);
 }
 </script>

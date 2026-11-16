@@ -29,6 +29,7 @@ var (
 	procCfUpdatePlaceholder  = modCldApi.NewProc("CfUpdatePlaceholder")
 	procCfSetPinState        = modCldApi.NewProc("CfSetPinState")
 	procCfGetPlaceholderInfo = modCldApi.NewProc("CfGetPlaceholderInfo")
+	procCfConvertPlaceholder = modCldApi.NewProc("CfConvertToPlaceholder")
 )
 
 const (
@@ -545,6 +546,55 @@ func UpdatePlaceholder(h windows.Handle, meta *PlaceholderMetadata, identity []b
 		return hresultError(hr)
 	}
 	return nil
+}
+
+// convertFlagMarkInSync is CF_CONVERT_FLAG_MARK_IN_SYNC (0x1). Without it a
+// converted item shows as not in sync in Explorer's status column.
+const convertFlagMarkInSync uint32 = 0x1
+
+// ConvertToPlaceholder turns an ordinary file or directory already inside the
+// sync root -- one the user created -- into a placeholder, keeping its
+// content. Without this, a file or folder made locally stays an ordinary
+// NTFS item that Explorer marks as not belonging to the provider. A
+// directory converted without CF_CONVERT_FLAG_ENABLE_ON_DEMAND_POPULATION is
+// treated as fully populated, matching every directory placeholder this
+// package creates.
+//
+// Unverified: never run on real Windows. See doc.go.
+func ConvertToPlaceholder(native string, identity []byte) error {
+	h, err := openPlaceholderHandle(native, windows.GENERIC_READ|windows.GENERIC_WRITE, false)
+	if err != nil {
+		return fmt.Errorf("open: %w", err)
+	}
+	defer windows.CloseHandle(h)
+	var identityPtr uintptr
+	if len(identity) > 0 {
+		identityPtr = uintptr(unsafe.Pointer(&identity[0]))
+	}
+	var usn int64
+	hr, _, _ := procCfConvertPlaceholder.Call(
+		uintptr(h),
+		identityPtr,
+		uintptr(len(identity)),
+		uintptr(convertFlagMarkInSync),
+		uintptr(unsafe.Pointer(&usn)),
+		0, // Overlapped -- synchronous
+	)
+	if hr != 0 {
+		return hresultError(hr)
+	}
+	return nil
+}
+
+// isPlaceholder reports whether native is a Cloud Files placeholder. Every
+// placeholder is a reparse point; an ordinary file the user created is not.
+func isPlaceholder(native string) bool {
+	p, err := windows.UTF16PtrFromString(native)
+	if err != nil {
+		return false
+	}
+	attrs, err := windows.GetFileAttributes(p)
+	return err == nil && attrs&windows.FILE_ATTRIBUTE_REPARSE_POINT != 0
 }
 
 // SetPinState calls CfSetPinState against an already-open handle.

@@ -12,6 +12,7 @@ import (
 	"runtime"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/greenlogles/fileyard/clients/core"
 	"github.com/greenlogles/fileyard/clients/ui"
@@ -50,13 +51,12 @@ type daemon struct {
 	// moment the settings page finished loading.
 	runCtx context.Context
 
-	// pending is a password sign-in awaiting a two-factor code. Held here
-	// rather than round-tripped through the browser, because the challenge
-	// token is a server-side secret with no reason to pass through a page that
-	// only needs to relay the six digits the user typed.
-	pendingLogin     *core.LoginSession
-	pendingChallenge string
-	pendingServerURL string
+	// login is a browser sign-in waiting for the browser to come back, and
+	// loginURL the page it opened, offered again in case no browser appeared.
+	// loginErr is how the last one ended, shown until the next attempt.
+	login    *core.BrowserLogin
+	loginURL string
+	loginErr string
 }
 
 // config is what persists across restarts.
@@ -163,6 +163,12 @@ func (d *daemon) Status(ctx context.Context) (ui.StatusReport, error) {
 		Account:      d.cfg.Account,
 		Mounts:       d.mountViewsLocked(),
 		DebugLogging: d.cfg.DebugLogging,
+
+		SigningIn:        d.login != nil,
+		SignInURL:        d.loginURL,
+		SignInError:      d.loginErr,
+		VirtualSupported: virtualSupported(),
+		DefaultFolder:    exampleDir(),
 	}
 	if d.last != nil {
 		st.LastError = d.last.Error()
@@ -284,74 +290,63 @@ func (d *daemon) SignIn(ctx context.Context, serverURL, token string) error {
 	return nil
 }
 
-// SignInWithPassword exchanges a password for an app token, the same trade the
-// Android app makes: the password is used once, immediately swapped for a
-// token, and nothing about the session outlives this sign-in.
-func (d *daemon) SignInWithPassword(ctx context.Context, serverURL, email, password string) (*ui.TwoFactorPrompt, error) {
-	l, err := core.NewLoginSession(serverURL)
+// SignInWithBrowser starts a sign-in through the system browser (see
+// core.BrowserLogin) and returns at once with the page it opened. The outcome
+// arrives through Status: the user may take minutes in the browser, longer
+// than any request to this daemon should be held open.
+func (d *daemon) SignInWithBrowser(ctx context.Context, serverURL string) (string, error) {
+	serverURL = strings.TrimRight(strings.TrimSpace(serverURL), "/")
+	b, err := core.StartBrowserLogin(serverURL, hostname())
 	if err != nil {
-		return nil, err
+		return "", err
 	}
-	ch, user, err := l.SignIn(ctx, email, password)
-	if err != nil {
-		return nil, err
+
+	d.mu.Lock()
+	if d.login != nil {
+		d.login.Close() // a second click replaces the first attempt
 	}
-	if ch != nil {
+	d.login, d.loginURL, d.loginErr = b, b.AuthURL, ""
+	d.mu.Unlock()
+
+	if err := openURL(d.lifetime(), b.AuthURL); err != nil {
+		d.log.Warn("could not open a browser for sign-in; the settings page offers the link", "error", err)
+	}
+	d.log.Info("browser sign-in started", "server", serverURL)
+
+	go func() {
+		wctx, cancel := context.WithTimeout(d.lifetime(), 15*time.Minute)
+		defer cancel()
+		res, err := b.Wait(wctx)
+		b.Close()
+		if err == nil {
+			err = d.SignIn(wctx, serverURL, res.Token)
+		}
+		if errors.Is(err, context.DeadlineExceeded) {
+			err = errors.New("the browser sign-in was not completed in time; try again")
+		}
+
 		d.mu.Lock()
-		d.pendingLogin = l
-		d.pendingChallenge = ch.Token
-		d.pendingServerURL = serverURL
-		d.mu.Unlock()
-		return &ui.TwoFactorPrompt{Method: ch.Method, SentTo: ch.SentTo}, nil
-	}
-	return nil, d.finishPasswordSignIn(ctx, l, serverURL, user)
+		defer d.mu.Unlock()
+		if d.login != b {
+			return // replaced by a newer attempt, which owns the status now
+		}
+		d.login, d.loginURL = nil, ""
+		if err != nil && !errors.Is(err, context.Canceled) {
+			d.loginErr = err.Error()
+			d.log.Warn("browser sign-in failed", "error", err)
+		}
+	}()
+	return b.AuthURL, nil
 }
 
-// VerifyTwoFactor completes a sign-in that SignInWithPassword reported needed
-// a code.
-func (d *daemon) VerifyTwoFactor(ctx context.Context, code string) error {
+// CancelSignIn abandons a browser sign-in in progress.
+func (d *daemon) CancelSignIn(ctx context.Context) error {
 	d.mu.Lock()
-	l := d.pendingLogin
-	challenge := d.pendingChallenge
-	serverURL := d.pendingServerURL
-	d.mu.Unlock()
-	if l == nil {
-		return errors.New("no sign-in in progress")
+	defer d.mu.Unlock()
+	if d.login != nil {
+		d.login.Close()
+		d.login, d.loginURL = nil, ""
 	}
-
-	user, err := l.VerifyTwoFactor(ctx, challenge, code)
-	if err != nil {
-		return err
-	}
-
-	d.mu.Lock()
-	d.pendingLogin, d.pendingChallenge, d.pendingServerURL = nil, "", ""
-	d.mu.Unlock()
-	return d.finishPasswordSignIn(ctx, l, serverURL, user)
-}
-
-// finishPasswordSignIn mints the app token that replaces the session and
-// stores it exactly like SignIn does, so both paths end at the same place.
-func (d *daemon) finishPasswordSignIn(ctx context.Context, l *core.LoginSession, serverURL string, user *core.User) error {
-	token, err := l.CreateToken(ctx, hostname())
-	if err != nil {
-		return err
-	}
-
-	d.mu.Lock()
-	d.cfg.ServerURL = serverURL
-	d.cfg.Token = token
-	d.cfg.Account = user.Email
-	d.last = nil
-	d.log.Info("signed in", "server", serverURL, "account", user.Email)
-	err = d.save()
-	d.mu.Unlock()
-	if err != nil {
-		return err
-	}
-
-	// Same as SignIn: start syncing whatever was already configured.
-	d.reconcile(d.lifetime())
 	return nil
 }
 
@@ -478,6 +473,9 @@ func (d *daemon) AddMount(ctx context.Context, req ui.MountRequest) error {
 	}
 	if req.SpaceID == "" {
 		return errors.New("choose a space")
+	}
+	if mode == core.ModeVirtual && !virtualSupported() {
+		return errors.New("online-only folders are available only on Windows so far; choose Download everything")
 	}
 	abs, err := resolveLocalPath(req.LocalPath)
 	if err != nil {

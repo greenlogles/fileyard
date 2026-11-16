@@ -164,6 +164,16 @@ func (v *Volume) Start(ctx context.Context) error {
 	v.log.Debug("resolved CFAPI sync root", "root", v.root, "normalizedRoot", v.rootNormalized,
 		"volumeRelativeRoot", v.rootVol)
 
+	// The shell registration first, as OpenCloud and Nextcloud do; see
+	// shellreg_windows.go. Not fatal: without it files still sync, Explorer
+	// just shows them without cloud states.
+	if out, err := RegisterWithShell(v.mountCtx, v.root, v.version); err != nil {
+		v.log.Warn("could not register the folder with Explorer; files sync but show no cloud status",
+			"root", v.root, "error", err)
+	} else {
+		v.log.Info("registered the folder with Explorer", "root", v.root, "result", out)
+	}
+
 	if err := RegisterSyncRoot(v.root, providerName, v.version); err != nil {
 		// Sync root registration is state the OS remembers across process
 		// restarts (CfRegisterSyncRoot's documentation: "the platform is
@@ -325,6 +335,9 @@ var _ vfs.Uninstaller = (*Volume)(nil)
 // runner supervisor already guarantees this ordering (see
 // (*daemon).RemoveMount in cmd/fileyard-sync).
 func (v *Volume) Uninstall(ctx context.Context) error {
+	if err := UnregisterFromShell(ctx, v.root); err != nil {
+		v.log.Warn("could not remove the folder's Explorer registration", "root", v.root, "error", err)
+	}
 	return UnregisterSyncRoot(v.root)
 }
 
@@ -373,6 +386,9 @@ func (v *Volume) upsert(item vfs.Item) error {
 	// on disk as "untracked" even when it is real, already-synced content
 	// from an earlier run -- exactly the case this must also cover.
 	if item.IsDir && alreadyExists {
+		if v.adoptLocal(rel, item) {
+			return nil
+		}
 		v.mu.Lock()
 		v.items[rel] = item
 		saveErr := v.saveStateLocked()
@@ -814,6 +830,9 @@ func (v *Volume) MarkSynced(ctx context.Context, item vfs.Item) error {
 	if rel == "" {
 		return nil
 	}
+	if v.adoptLocal(rel, item) {
+		return nil
+	}
 	// A folder the user made locally is already on disk, and superseding an
 	// existing directory fails with ERROR_ALREADY_EXISTS (0x800700B7, seen on
 	// real Windows), the same case upsert adopts without the call. Without
@@ -832,6 +851,44 @@ func (v *Volume) MarkSynced(ctx context.Context, item vfs.Item) error {
 		}
 	}
 	return v.refreshPlaceholder(rel, item)
+}
+
+// adoptLocal converts an item the user created in the folder -- an ordinary
+// file or directory, not a placeholder -- into a placeholder marked in sync,
+// keeping its bytes, the way OpenCloud's and Nextcloud's clients do. Left as
+// an ordinary item, Explorer shows it as not in sync for as long as it
+// exists. Reports false, having changed nothing, when rel is already a
+// placeholder or conversion fails; the caller then does what it did before.
+//
+// A file is recorded with its local size and time rather than the server's:
+// the bytes are the same, and recording the server's upload time would read
+// as a local edit at the next Reconcile.
+//
+// Unverified: never run on real Windows. See doc.go.
+func (v *Volume) adoptLocal(rel string, item vfs.Item) bool {
+	native := v.native(rel)
+	fi, err := os.Stat(native)
+	if err != nil || fi.IsDir() != item.IsDir || isPlaceholder(native) {
+		return false
+	}
+	if err := ConvertToPlaceholder(native, fileIdentity(item.ID, rel)); err != nil {
+		v.log.Warn("could not turn a local item into a placeholder; Explorer may show it as not in sync",
+			"path", rel, "error", err)
+		return false
+	}
+	recorded := item
+	if !item.IsDir {
+		recorded.Size, recorded.ModTime = fi.Size(), fi.ModTime()
+	}
+	v.mu.Lock()
+	v.items[rel] = recorded
+	saveErr := v.saveStateLocked()
+	v.mu.Unlock()
+	if saveErr != nil {
+		v.log.Warn("could not save the sync state", "path", v.state, "error", saveErr)
+	}
+	v.log.Debug("converted a local item into a placeholder", "path", rel, "directory", item.IsDir)
+	return true
 }
 
 // Forget drops a path from what this backend is tracking, without touching

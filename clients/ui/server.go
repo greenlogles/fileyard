@@ -76,14 +76,13 @@ type State interface {
 	// verify before storing: a credential saved without being checked produces
 	// a client that looks configured and silently never syncs.
 	SignIn(ctx context.Context, serverURL, token string) error
-	// SignInWithPassword exchanges an email and password for an app token and
-	// stores it, the same as SignIn -- the password itself is never kept. If the
-	// account has a second factor enrolled it returns a TwoFactorPrompt instead
-	// of storing anything, and the caller must follow up with VerifyTwoFactor.
-	SignInWithPassword(ctx context.Context, serverURL, email, password string) (*TwoFactorPrompt, error)
-	// VerifyTwoFactor completes a sign-in that SignInWithPassword reported
-	// needed a code.
-	VerifyTwoFactor(ctx context.Context, code string) error
+	// SignInWithBrowser opens the server's own login page in the system
+	// browser and returns its URL straight away. The server handles the
+	// password, second factor or single sign-on; the result is reported
+	// through Status (SigningIn, then SignedIn or SignInError).
+	SignInWithBrowser(ctx context.Context, serverURL string) (string, error)
+	// CancelSignIn abandons a browser sign-in in progress.
+	CancelSignIn(ctx context.Context) error
 	// SignOut discards the stored credential.
 	SignOut(ctx context.Context) error
 	// Spaces lists what the signed-in account can see on the server, so the
@@ -134,6 +133,18 @@ type StatusReport struct {
 	// a client that is quietly doing nothing.
 	LastError    string `json:"lastError,omitempty"`
 	DebugLogging bool   `json:"debugLogging"`
+
+	// SigningIn is true while a browser sign-in waits for the browser;
+	// SignInURL is the page it opened, to offer again if no browser appeared.
+	// SignInError is how the last attempt failed.
+	SigningIn   bool   `json:"signingIn"`
+	SignInURL   string `json:"signInUrl,omitempty"`
+	SignInError string `json:"signInError,omitempty"`
+	// VirtualSupported says whether "online only" can be offered on this
+	// platform. DefaultFolder is where new folders go unless the user
+	// chooses otherwise.
+	VirtualSupported bool   `json:"virtualSupported"`
+	DefaultFolder    string `json:"defaultFolder"`
 }
 
 // MountView is one mount as the UI shows it.
@@ -202,15 +213,6 @@ type MountRequest struct {
 	Prefix    string `json:"prefix"`
 	LocalPath string `json:"localPath"`
 	Mode      string `json:"mode"`
-}
-
-// TwoFactorPrompt says a password sign-in needs a code next. The challenge
-// itself stays server-side rather than round-tripping through the browser: the
-// State implementation holds the pending login and VerifyTwoFactor needs only
-// the code the user typed.
-type TwoFactorPrompt struct {
-	Method string `json:"method"`
-	SentTo string `json:"sentTo"`
 }
 
 // New builds the control server. The token is generated here and is the only
@@ -289,8 +291,8 @@ func (s *Server) handler() http.Handler {
 
 	mux.HandleFunc("GET /api/status", s.guard(s.handleStatus))
 	mux.HandleFunc("POST /api/signin", s.guard(s.handleSignIn))
-	mux.HandleFunc("POST /api/signin/password", s.guard(s.handleSignInPassword))
-	mux.HandleFunc("POST /api/signin/2fa", s.guard(s.handleVerifyTwoFactor))
+	mux.HandleFunc("POST /api/signin/browser", s.guard(s.handleSignInBrowser))
+	mux.HandleFunc("POST /api/signin/cancel", s.guard(s.handleCancelSignIn))
 	mux.HandleFunc("POST /api/signout", s.guard(s.handleSignOut))
 	mux.HandleFunc("GET /api/spaces", s.guard(s.handleSpaces))
 	mux.HandleFunc("GET /api/spaces/{id}/folders", s.guard(s.handleListFolders))
@@ -412,50 +414,30 @@ func (s *Server) handleSignIn(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
 }
 
-func (s *Server) handleSignInPassword(w http.ResponseWriter, r *http.Request) {
+func (s *Server) handleSignInBrowser(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		ServerURL string `json:"serverUrl"`
-		Email     string `json:"email"`
-		Password  string `json:"password"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		writeErr(w, http.StatusBadRequest, "invalid request")
 		return
 	}
 	req.ServerURL = strings.TrimSpace(req.ServerURL)
-	req.Email = strings.TrimSpace(req.Email)
-	if req.ServerURL == "" || req.Email == "" || req.Password == "" {
-		writeErr(w, http.StatusBadRequest, "a server address, email and password are all required")
+	if req.ServerURL == "" {
+		writeErr(w, http.StatusBadRequest, "a server address is required")
 		return
 	}
-
-	prompt, err := s.state.SignInWithPassword(r.Context(), req.ServerURL, req.Email, req.Password)
+	authURL, err := s.state.SignInWithBrowser(r.Context(), req.ServerURL)
 	if err != nil {
 		writeErr(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	if prompt != nil {
-		writeJSON(w, http.StatusOK, map[string]any{"twoFactorRequired": true, "method": prompt.Method, "sentTo": prompt.SentTo})
-		return
-	}
-	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
+	writeJSON(w, http.StatusOK, map[string]string{"authUrl": authURL})
 }
 
-func (s *Server) handleVerifyTwoFactor(w http.ResponseWriter, r *http.Request) {
-	var req struct {
-		Code string `json:"code"`
-	}
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		writeErr(w, http.StatusBadRequest, "invalid request")
-		return
-	}
-	req.Code = strings.TrimSpace(req.Code)
-	if req.Code == "" {
-		writeErr(w, http.StatusBadRequest, "a code is required")
-		return
-	}
-	if err := s.state.VerifyTwoFactor(r.Context(), req.Code); err != nil {
-		writeErr(w, http.StatusBadRequest, err.Error())
+func (s *Server) handleCancelSignIn(w http.ResponseWriter, r *http.Request) {
+	if err := s.state.CancelSignIn(r.Context()); err != nil {
+		writeErr(w, http.StatusInternalServerError, err.Error())
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})

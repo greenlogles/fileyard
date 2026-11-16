@@ -42,8 +42,10 @@ it.
 created in the server's account settings is the only long-lived credential it
 accepts.
 
-Password sign-in creates a client token scoped to file reads, file writes, and
-public-link management. It has no account, membership, or administration
+The desktop client signs in through the system browser: the server's own login
+page handles the password, second factor or single sign-on, and the client
+receives a token over a loopback redirect protected by PKCE. That token is
+scoped to file reads, file writes, and public-link management. It has no account, membership, or administration
 authority. A manually created read-only token can browse but cannot run a
 bidirectional mount.
 

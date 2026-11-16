@@ -49,9 +49,9 @@ type nativeSettings struct {
 	mw                                                                 *walk.MainWindow
 	status, account, server, logPath                                   *walk.Label
 	signIn, signedIn                                                   *walk.Composite
-	serverInput, emailInput, passwordInput, tokenInput, twoFactorInput *walk.LineEdit
-	twoFactorButton                                                    *walk.PushButton
-	twoFactorHint                                                      *walk.Label
+	serverInput, tokenInput                                            *walk.LineEdit
+	signInButton                                                       *walk.PushButton
+	waiting                                                            *walk.Composite
 	mounts                                                             *walk.ListBox
 	spaces, mode                                                       *walk.ComboBox
 	localPath, prefix                                                  *walk.LineEdit
@@ -63,6 +63,12 @@ type nativeSettings struct {
 	spaceViews                                                         []ui.SpaceView
 	mountViews                                                         []ui.MountView
 	settingDebug, pollingStatus                                        bool
+	// last is the status the window was last drawn from, so the poll can
+	// tell when signing in finished and the whole window needs redrawing.
+	last         ui.StatusReport
+	signInURL    string
+	shownErr     string
+	setupOffered bool
 }
 
 func newNativeSettings(c *ui.LocalClient) *nativeSettings { return &nativeSettings{client: c} }
@@ -107,15 +113,21 @@ func (n *nativeSettings) accountPage() []Widget {
 			Label{Text: "Connect this computer to your FileYard server."},
 			Composite{Layout: Grid{Columns: 2}, Children: []Widget{
 				Label{Text: "Server address:"}, LineEdit{AssignTo: &n.serverInput},
-				Label{Text: "Email:"}, LineEdit{AssignTo: &n.emailInput},
-				Label{Text: "Password:"}, LineEdit{AssignTo: &n.passwordInput, PasswordMode: true},
 			}},
-			PushButton{Text: "Sign in", OnClicked: n.signInWithPassword},
-			Label{Text: "Your password is exchanged immediately for a device token and is never stored."},
+			PushButton{AssignTo: &n.signInButton, Text: "Sign in with your browser", OnClicked: n.signInWithBrowser},
+			Label{Text: "Your server's sign-in page opens in your browser, with two-factor and single sign-on if your account uses them.\r\nThis app never sees your password; it receives a device token you can revoke in the web interface."},
+			Composite{AssignTo: &n.waiting, Layout: VBox{}, Visible: false, Children: []Widget{
+				Label{Text: "Waiting for your browser… Finish signing in there, then come back."},
+				Composite{Layout: HBox{}, Children: []Widget{
+					PushButton{Text: "Open the sign-in page again", OnClicked: n.reopenSignIn},
+					PushButton{Text: "Cancel", OnClicked: n.cancelSignIn},
+					HSpacer{},
+				}},
+			}},
+			VSpacer{Size: 12},
+			Label{Text: "Or connect with an app token from Settings, Connect a device:"},
 			Composite{Layout: Grid{Columns: 2}, Children: []Widget{Label{Text: "App token:"}, LineEdit{AssignTo: &n.tokenInput, PasswordMode: true}}},
 			PushButton{Text: "Connect with app token", OnClicked: n.signInWithToken},
-			Label{AssignTo: &n.twoFactorHint, Visible: false},
-			Composite{Layout: HBox{}, Children: []Widget{LineEdit{AssignTo: &n.twoFactorInput, Visible: false}, PushButton{AssignTo: &n.twoFactorButton, Text: "Verify code", Visible: false, OnClicked: n.verifyTwoFactor}}},
 		}},
 		Composite{AssignTo: &n.signedIn, Layout: VBox{}, Visible: false, Children: []Widget{
 			Label{AssignTo: &n.account}, Label{AssignTo: &n.server},
@@ -197,18 +209,34 @@ func (n *nativeSettings) pollStatus() {
 		}
 		n.mw.Synchronize(func() {
 			n.pollingStatus = false
-			if err == nil {
-				n.applyMounts(st.Mounts)
+			if err != nil {
+				return
 			}
+			if st.SignedIn != n.last.SignedIn || st.SigningIn != n.last.SigningIn {
+				n.refresh()
+				return
+			}
+			n.applyMounts(st.Mounts)
 		})
 	}()
 }
 
 func (n *nativeSettings) applyStatus(st ui.StatusReport, spaces []ui.SpaceView) {
+	n.last = st
 	n.signIn.SetVisible(!st.SignedIn)
 	n.signedIn.SetVisible(st.SignedIn)
 	if !st.SignedIn {
 		n.status.SetText("Connect this computer to your FileYard server.")
+		n.setupOffered = false
+		n.waiting.SetVisible(st.SigningIn)
+		n.signInButton.SetEnabled(!st.SigningIn)
+		if st.SignInURL != "" {
+			n.signInURL = st.SignInURL
+		}
+		if st.SignInError != "" && st.SignInError != n.shownErr {
+			n.shownErr = st.SignInError
+			n.showError(fmt.Errorf("%s", st.SignInError))
+		}
 		return
 	}
 	n.status.SetText("Syncing with your server.")
@@ -232,6 +260,10 @@ func (n *nativeSettings) applyStatus(st ui.StatusReport, spaces []ui.SpaceView) 
 	}
 	if st.LastError != "" {
 		n.showError(fmt.Errorf("%s", st.LastError))
+	}
+	if !n.setupOffered && len(st.Mounts) == 0 && len(spaces) > 0 {
+		n.setupOffered = true
+		n.setupDialog(st, spaces)
 	}
 }
 
@@ -322,31 +354,34 @@ func (n *nativeSettings) refreshLogs() {
 	}, n.showError)
 }
 
-func (n *nativeSettings) signInWithPassword() {
-	server, email, password := n.serverInput.Text(), n.emailInput.Text(), n.passwordInput.Text()
+func (n *nativeSettings) signInWithBrowser() {
+	server := n.serverInput.Text()
+	n.shownErr = ""
 	n.withClient(func(ctx context.Context) error {
-		prompt, err := n.client.SignInWithPassword(ctx, server, email, password)
-		n.mw.Synchronize(func() { n.passwordInput.SetText("") })
-		if err != nil || prompt == nil {
-			return err
+		u, err := n.client.SignInWithBrowser(ctx, server)
+		if err == nil {
+			n.mw.Synchronize(func() { n.signInURL = u })
 		}
-		n.mw.Synchronize(func() {
-			hint := "Enter the code from your authenticator app."
-			if prompt.SentTo != "" {
-				hint = "Enter the code sent to " + prompt.SentTo + "."
-			}
-			n.twoFactorHint.SetText(hint)
-			n.twoFactorHint.SetVisible(true)
-			n.twoFactorInput.SetVisible(true)
-			n.twoFactorButton.SetVisible(true)
-		})
-		return nil
+		return err
 	}, func(err error) {
 		if err != nil {
 			n.showError(err)
-		} else {
-			n.refresh()
 		}
+		n.refresh()
+	})
+}
+func (n *nativeSettings) reopenSignIn() {
+	if n.signInURL == "" {
+		return
+	}
+	if err := openURL(context.Background(), n.signInURL); err != nil {
+		n.showError(err)
+	}
+}
+func (n *nativeSettings) cancelSignIn() {
+	n.withClient(func(ctx context.Context) error { return n.client.CancelSignIn(ctx) }, func(err error) {
+		n.showError(err)
+		n.refresh()
 	})
 }
 func (n *nativeSettings) signInWithToken() {
@@ -358,20 +393,6 @@ func (n *nativeSettings) signInWithToken() {
 		} else {
 			n.refresh()
 		}
-	})
-}
-func (n *nativeSettings) verifyTwoFactor() {
-	code := n.twoFactorInput.Text()
-	n.withClient(func(ctx context.Context) error { return n.client.VerifyTwoFactor(ctx, code) }, func(err error) {
-		if err != nil {
-			n.showError(err)
-			return
-		}
-		n.twoFactorInput.SetText("")
-		n.twoFactorInput.SetVisible(false)
-		n.twoFactorButton.SetVisible(false)
-		n.twoFactorHint.SetVisible(false)
-		n.refresh()
 	})
 }
 func (n *nativeSettings) signOut() {
