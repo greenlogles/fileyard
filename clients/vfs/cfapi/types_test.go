@@ -267,7 +267,7 @@ func TestOperationParametersTransferDataLayoutMatchesCfApiH(t *testing.T) {
 
 func TestCallbackParametersFetchDataLayoutMatchesCfApiH(t *testing.T) {
 	var p callbackParametersFetchData
-	if got, want := unsafe.Sizeof(p), uintptr(56); got != want {
+	if got, want := unsafe.Sizeof(p), uintptr(64); got != want {
 		t.Fatalf("sizeof(callbackParametersFetchData) = %d, want %d", got, want)
 	}
 	checks := []struct {
@@ -275,13 +275,13 @@ func TestCallbackParametersFetchDataLayoutMatchesCfApiH(t *testing.T) {
 		got  uintptr
 		want uintptr
 	}{
-		{"Flags", unsafe.Offsetof(p.Flags), 4},
-		{"RequiredFileOffset", unsafe.Offsetof(p.RequiredFileOffset), 8},
-		{"RequiredLength", unsafe.Offsetof(p.RequiredLength), 16},
-		{"OptionalFileOffset", unsafe.Offsetof(p.OptionalFileOffset), 24},
-		{"OptionalLength", unsafe.Offsetof(p.OptionalLength), 32},
-		{"LastDehydrationTime", unsafe.Offsetof(p.LastDehydrationTime), 40},
-		{"LastDehydrationReason", unsafe.Offsetof(p.LastDehydrationReason), 48},
+		{"Flags", unsafe.Offsetof(p.Flags), 8},
+		{"RequiredFileOffset", unsafe.Offsetof(p.RequiredFileOffset), 16},
+		{"RequiredLength", unsafe.Offsetof(p.RequiredLength), 24},
+		{"OptionalFileOffset", unsafe.Offsetof(p.OptionalFileOffset), 32},
+		{"OptionalLength", unsafe.Offsetof(p.OptionalLength), 40},
+		{"LastDehydrationTime", unsafe.Offsetof(p.LastDehydrationTime), 48},
+		{"LastDehydrationReason", unsafe.Offsetof(p.LastDehydrationReason), 56},
 	}
 	for _, c := range checks {
 		if c.got != c.want {
@@ -316,33 +316,33 @@ func TestOperationParametersTransferPlaceholdersLayoutMatchesCfApiH(t *testing.T
 
 func TestCallbackParametersCloseCompletionLayoutMatchesCfApiH(t *testing.T) {
 	var p callbackParametersCloseCompletion
-	if got, want := unsafe.Sizeof(p), uintptr(8); got != want {
+	if got, want := unsafe.Sizeof(p), uintptr(12); got != want {
 		t.Fatalf("sizeof(callbackParametersCloseCompletion) = %d, want %d", got, want)
 	}
-	if got, want := unsafe.Offsetof(p.Flags), uintptr(4); got != want {
+	if got, want := unsafe.Offsetof(p.Flags), uintptr(8); got != want {
 		t.Errorf("offsetof(callbackParametersCloseCompletion.Flags) = %d, want %d", got, want)
 	}
 }
 
 func TestCallbackParametersDeleteCompletionLayoutMatchesCfApiH(t *testing.T) {
 	var p callbackParametersDeleteCompletion
-	if got, want := unsafe.Sizeof(p), uintptr(8); got != want {
+	if got, want := unsafe.Sizeof(p), uintptr(12); got != want {
 		t.Fatalf("sizeof(callbackParametersDeleteCompletion) = %d, want %d", got, want)
 	}
-	if got, want := unsafe.Offsetof(p.Flags), uintptr(4); got != want {
+	if got, want := unsafe.Offsetof(p.Flags), uintptr(8); got != want {
 		t.Errorf("offsetof(callbackParametersDeleteCompletion.Flags) = %d, want %d", got, want)
 	}
 }
 
 func TestCallbackParametersRenameCompletionLayoutMatchesCfApiH(t *testing.T) {
 	var p callbackParametersRenameCompletion
-	if got, want := unsafe.Sizeof(p), uintptr(16); got != want {
+	if got, want := unsafe.Sizeof(p), uintptr(24); got != want {
 		t.Fatalf("sizeof(callbackParametersRenameCompletion) = %d, want %d", got, want)
 	}
-	if got, want := unsafe.Offsetof(p.Flags), uintptr(4); got != want {
+	if got, want := unsafe.Offsetof(p.Flags), uintptr(8); got != want {
 		t.Errorf("offsetof(callbackParametersRenameCompletion.Flags) = %d, want %d", got, want)
 	}
-	if got, want := unsafe.Offsetof(p.SourcePath), uintptr(8); got != want {
+	if got, want := unsafe.Offsetof(p.SourcePath), uintptr(16); got != want {
 		t.Errorf("offsetof(callbackParametersRenameCompletion.SourcePath) = %d, want %d", got, want)
 	}
 }

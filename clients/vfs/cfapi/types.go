@@ -264,9 +264,21 @@ type operationParametersTransferPlaceholders struct {
 // CF_CALLBACK_PARAMETERS union (56 bytes on amd64). Read-only in this
 // package -- the platform fills this in before invoking FETCH_DATA, it is
 // never constructed here the way operationParametersTransferData is.
+//
+// The union in CF_CALLBACK_PARAMETERS holds LARGE_INTEGER members, so it is
+// 8-byte aligned and starts at offset 8, after 4 bytes of padding -- the same
+// layout as CF_OPERATION_PARAMETERS below. This struct (and the three
+// completion arms) once put the arm at offset 4, which read every field from
+// 4 bytes too early: RequiredFileOffset came from Flags plus padding (so 0),
+// RequiredLength from the real offset (so usually 0 -- the "firefox and
+// Photos send RequiredLength 0" observation), and RENAME_COMPLETION's
+// SourcePath from padding, always nil. Seen on real Windows as every local
+// rename uploading a second copy.
 type callbackParametersFetchData struct {
 	ParamSize             uint32
+	_                     uint32
 	Flags                 uint32
+	_                     uint32
 	RequiredFileOffset    int64
 	RequiredLength        int64
 	OptionalFileOffset    int64
@@ -340,11 +352,11 @@ const (
 )
 
 // callbackParametersCloseCompletion mirrors the CloseCompletion arm of
-// CF_CALLBACK_PARAMETERS (8 bytes: ParamSize then Flags, both DWORDs, no
-// padding -- the same "union starts right after ParamSize" layout already
-// confirmed for callbackParametersFetchData above).
+// CF_CALLBACK_PARAMETERS: ParamSize, padding, then Flags at offset 8 (see
+// callbackParametersFetchData for why the union starts there).
 type callbackParametersCloseCompletion struct {
 	ParamSize uint32
+	_         uint32
 	Flags     uint32
 }
 
@@ -358,16 +370,18 @@ const closeCompletionFlagDeleted uint32 = 0x1
 // accuracy rather than omitted).
 type callbackParametersDeleteCompletion struct {
 	ParamSize uint32
+	_         uint32
 	Flags     uint32
 }
 
-// callbackParametersRenameCompletion mirrors the RenameCompletion arm (16
-// bytes: ParamSize+Flags fill the first 8-byte-aligned word exactly as in
-// every other arm, so SourcePath lands at offset 8 with no explicit padding
-// needed).
+// callbackParametersRenameCompletion mirrors the RenameCompletion arm: the
+// union at offset 8 holds Flags, then 4 bytes of padding, then the
+// SourcePath pointer at offset 16.
 type callbackParametersRenameCompletion struct {
 	ParamSize  uint32
+	_          uint32
 	Flags      uint32
+	_          uint32
 	SourcePath *uint16
 }
 

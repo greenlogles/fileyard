@@ -1294,22 +1294,14 @@ func (v *Volume) handleFetchPlaceholders(conn *Connection, info, params uintptr)
 func (v *Volume) handleFetchData(conn *Connection, info, params uintptr) {
 	offset, length := FetchDataRange(params)
 	requiredLength := length
-	if length == 0 {
-		// Seen from real Windows: firefox.exe and Photos.exe both open a
-		// placeholder with a FETCH_DATA whose RequiredLength is exactly 0,
-		// not the documented CF_EOF (-1). Treating that literally --
-		// transferring a zero-byte range -- fails CfExecute outright with
-		// ERROR_CLOUD_FILE_INVALID_REQUEST: CF_OPERATION_PARAMETERS.TransferData's
-		// own documentation requires Offset and Length to be 4KB aligned
-		// *unless the range ends at the file's logical size*, and Length 0
-		// against a non-empty file satisfies neither. This volume registers
-		// CF_HYDRATION_POLICY_FULL, which already means the whole file is
-		// fetched on first access regardless of what range triggered it, so
-		// folding a zero length into CF_EOF -- fetch everything from offset
-		// to EOF -- is not a guess, it is what this hydration policy already
-		// promises the platform.
-		length = -1
-	}
+	// Always to the end of the file from the requested offset. This volume
+	// registers CF_HYDRATION_POLICY_FULL, which already promises the whole
+	// file on first access, and it is the path proven on real Windows: until
+	// the callback layout was corrected (see callbackParametersFetchData) the
+	// length read here was nearly always 0 and was folded into this. A
+	// zero-length transfer against a non-empty file fails CfExecute with
+	// ERROR_CLOUD_FILE_INVALID_REQUEST, so 0 must never be used literally.
+	length = -1
 	requestID := TransferID(info)
 	logicalSize := CallbackFileSize(info)
 	normalized := NormalizedPath(info)
