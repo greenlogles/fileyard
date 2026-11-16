@@ -159,3 +159,33 @@ func TestReconcileLeavesUnrelatedDifferentSizedFilesUnpaired(t *testing.T) {
 		t.Errorf("Reconcile = %+v, want a.bin deleted and b.bin created, not paired as a rename", changes)
 	}
 }
+
+// TestMarkSyncedAdoptsALocallyCreatedFolder is the case seen on real
+// Windows: a folder made in Explorer is uploaded, then MarkSynced superseded
+// the existing directory and failed with 0x800700B7, leaving it untracked so
+// every later Reconcile reported it as new and failed again.
+func TestMarkSyncedAdoptsALocallyCreatedFolder(t *testing.T) {
+	v := newTestVolume(t)
+	if err := os.Mkdir(v.native("New folder"), 0o755); err != nil {
+		t.Fatalf("Mkdir: %v", err)
+	}
+
+	changes, err := v.Reconcile(context.Background())
+	if err != nil {
+		t.Fatalf("Reconcile: %v", err)
+	}
+	if len(changes) != 1 || changes[0].Kind != vfs.LocalCreate || !changes[0].IsDir {
+		t.Fatalf("first Reconcile = %+v, want one directory create", changes)
+	}
+
+	if err := v.MarkSynced(context.Background(), vfs.Item{Path: "New folder", IsDir: true}); err != nil {
+		t.Fatalf("MarkSynced: %v", err)
+	}
+	changes, err = v.Reconcile(context.Background())
+	if err != nil {
+		t.Fatalf("Reconcile: %v", err)
+	}
+	if len(changes) != 0 {
+		t.Fatalf("second Reconcile = %+v, want nothing", changes)
+	}
+}

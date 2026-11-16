@@ -274,3 +274,45 @@ func TestReconcileLocalIfDueSkipsAReconcilerThatCannotApplyChanges(t *testing.T)
 		t.Error("Reconcile was called on a backend with no way to apply what it finds")
 	}
 }
+
+// A local edit must start a cycle as soon as the backend reports it, not wait
+// out PollInterval: a placeholder backend has no scan of its own to run, so
+// before this a saved file sat in the channel for up to the whole interval.
+func TestALocalChangeWakesRunBeforePollInterval(t *testing.T) {
+	s := &spaceServer{}
+	vol := newChannelVolume()
+	e := pushEngineVolume(t, s, vol, Mount{})
+	e.PollInterval = time.Hour
+
+	cycles := make(chan error, 8)
+	e.OnCycle = func(err error) { cycles <- err }
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	go e.Run(ctx)
+
+	select {
+	case err := <-cycles:
+		if err != nil {
+			t.Fatalf("first cycle: %v", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("the first cycle never finished")
+	}
+
+	vol.mu.Lock()
+	vol.files["notes.txt"] = "mine"
+	vol.mu.Unlock()
+	vol.changes <- vfs.LocalChange{Kind: vfs.LocalCreate, Path: "notes.txt"}
+
+	select {
+	case err := <-cycles:
+		if err != nil {
+			t.Fatalf("second cycle: %v", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("the local change did not start a cycle")
+	}
+	if _, ok := vol.markedItem("notes.txt"); !ok {
+		t.Fatal("the change that woke Run was not uploaded")
+	}
+}

@@ -88,7 +88,7 @@ bytes or manufacture a conflict with a remote file of the same temporary name.
 
 The scanner therefore excludes the fixed, Nextcloud-derived local-name set:
 browser partial downloads (`*.part`, `*.filepart`, `*.crdownload`), editor
-locks/backups, OS metadata, and synchronizer internals. See `isExcludedName`
+locks/backups, OS metadata, and synchronizer internals. See `vfs.IsExcludedName`
 for the exact list. An excluded path is neither uploaded nor treated as a
 remote deletion if an older client had recorded it. Do not casually add generic
 application extensions here: exclusions intentionally make matching user files
@@ -669,7 +669,11 @@ These are real and currently unfinished. Do not describe them as working.
   hardware** beyond the sync-root registration and `CfCreatePlaceholders`
   round trip -- see `clients/vfs/cfapi/doc.go` for exactly what has and has
   not run. Local-edit detection (`LocalChanges`, three
-  `NOTIFY_*_COMPLETION` callbacks), the periodic reconcile fallback
+  `NOTIFY_*_COMPLETION` callbacks, plus a `ReadDirectoryChangesW` watcher
+  in `watch_windows.go`, because those callbacks describe placeholders only
+  and never report a file the user creates; both feed a settler that waits
+  for a file to stop changing and for no writer to hold it open), the
+  periodic reconcile fallback
   (`Volume.Reconcile`), stale-content dehydration on etag change (which
   lifts and restores a pin, since Windows refuses to dehydrate a pinned
   file), and per-mount `FreeUpSpace` are all written but unverified. Nothing

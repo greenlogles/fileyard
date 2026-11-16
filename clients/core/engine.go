@@ -58,6 +58,11 @@ type Engine struct {
 	// for the latter -- vfs.ErrUnsupported means never try again).
 	localChanges     <-chan vfs.LocalChange
 	localChangesInit bool
+	// early holds a change Run received while waiting between cycles. Run
+	// listens on localChanges so a local edit starts a cycle at once instead
+	// of waiting out PollInterval, but the cycle still pulls first;
+	// drainLocalChanges applies this before reading the channel again.
+	early []vfs.LocalChange
 
 	// lastReconcile is when Reconcile last ran, for a vfs.LocalReconciler
 	// backend. Zero means never.
@@ -163,6 +168,12 @@ func (e *Engine) Run(ctx context.Context) error {
 			return ctx.Err()
 		case <-time.After(e.PollInterval):
 		case <-e.kick:
+		case c, open := <-e.localChanges:
+			if open {
+				e.early = append(e.early, c)
+			} else {
+				e.localChanges = nil
+			}
 		}
 	}
 }
@@ -319,13 +330,25 @@ func (e *Engine) drainLocalChanges(ctx context.Context) error {
 		}
 		e.localChanges = ch
 	}
-	if e.localChanges == nil {
+	if e.localChanges == nil && len(e.early) == 0 {
 		return nil
 	}
 
 	p := &push{engine: e, tree: applier, listings: map[string]map[string]Entry{}}
 	var failed []error
 	done := 0
+	early := e.early
+	e.early = nil
+	for _, c := range early {
+		if err := p.apply(ctx, c); err != nil {
+			if IsUnauthorized(err) {
+				return err
+			}
+			failed = append(failed, fmt.Errorf("%s %q: %w", changeName(c.Kind), c.Path, err))
+		}
+		done++
+		e.reportProgress(Progress{Phase: "syncing", ItemsDone: done, Current: c.Path})
+	}
 	for {
 		select {
 		case c, open := <-e.localChanges:

@@ -75,6 +75,9 @@ type Volume struct {
 	// RenamePlaceholder/RemovePlaceholder/updateAndDehydrate/Dehydrate/SetPin
 	// calls trigger -- see selfOps' own doc comment in path.go.
 	selfOps *selfOps
+	// settle holds paths the folder watcher and close notifications report
+	// until they stop changing -- see watch_windows.go and settle.go.
+	settle *settler
 
 	// state is where v.items is persisted between process restarts -- see
 	// loadState/saveStateLocked. Empty disables persistence (cmd/cfapi-volume-probe
@@ -114,6 +117,7 @@ func New(dir, statePath, version string, fetch vfs.Fetcher, log *slog.Logger) (*
 		items:         map[string]vfs.Item{},
 		localChanges:  make(chan vfs.LocalChange, localChangesBuffer),
 		selfOps:       newSelfOps(),
+		settle:        newSettler(),
 		activeFetches: make(map[int64]context.CancelFunc),
 	}, nil
 }
@@ -216,6 +220,7 @@ func (v *Volume) Start(ctx context.Context) error {
 	}
 	v.conn = conn
 	v.log.Info("connected CFAPI sync root", "root", v.root)
+	v.startWatcher(v.mountCtx)
 	return nil
 }
 
@@ -809,6 +814,23 @@ func (v *Volume) MarkSynced(ctx context.Context, item vfs.Item) error {
 	if rel == "" {
 		return nil
 	}
+	// A folder the user made locally is already on disk, and superseding an
+	// existing directory fails with ERROR_ALREADY_EXISTS (0x800700B7, seen on
+	// real Windows), the same case upsert adopts without the call. Without
+	// this the folder never enters v.items, so every Reconcile reports it as
+	// new again and every cycle that runs one fails.
+	if item.IsDir {
+		if fi, err := os.Stat(v.native(rel)); err == nil && fi.IsDir() {
+			v.mu.Lock()
+			v.items[rel] = item
+			saveErr := v.saveStateLocked()
+			v.mu.Unlock()
+			if saveErr != nil {
+				v.log.Warn("could not save the sync state", "path", v.state, "error", saveErr)
+			}
+			return nil
+		}
+	}
 	return v.refreshPlaceholder(rel, item)
 }
 
@@ -919,6 +941,12 @@ func (v *Volume) Reconcile(ctx context.Context) ([]vfs.LocalChange, error) {
 			return nil
 		}
 		rel = filepath.ToSlash(rel)
+		if vfs.IsExcludedName(rel) {
+			if d.IsDir() {
+				return filepath.SkipDir
+			}
+			return nil
+		}
 		seen[rel] = true
 
 		prev, tracked := known[rel]
@@ -959,7 +987,7 @@ func (v *Volume) Reconcile(ctx context.Context) ([]vfs.LocalChange, error) {
 	}
 
 	for rel, prev := range known {
-		if seen[rel] {
+		if seen[rel] || vfs.IsExcludedName(rel) {
 			continue
 		}
 		if !prev.IsDir {
@@ -1086,12 +1114,11 @@ func (v *Volume) handleCloseCompletion(info, params uintptr) {
 		return
 	}
 
-	kind := vfs.LocalModify
-	if !tracked {
-		kind = vfs.LocalCreate
-	}
-	v.log.Info("local edit detected", "path", rel, "kind", kind, "tracked", tracked)
-	v.emit(vfs.LocalChange{Kind: kind, Path: rel, ID: prev.ID, ETag: prev.ETag, Size: fi.Size()})
+	// Settled before it is reported, like a change the folder watcher sees:
+	// an application that saves in several writes closes the file more than
+	// once, and only the last state should be uploaded.
+	v.log.Debug("NOTIFY_FILE_CLOSE_COMPLETION found drift; settling", "path", rel, "tracked", tracked)
+	v.settle.observe(rel)
 }
 
 // handleDeleteCompletion answers NOTIFY_DELETE_COMPLETION: an

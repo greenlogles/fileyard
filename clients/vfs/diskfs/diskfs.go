@@ -61,50 +61,6 @@ import (
 // own disk. It is excluded from every scan, so it never syncs.
 const tmpDir = ".fileyard-tmp"
 
-// isExcludedName is the fixed local-exclude set, derived from Nextcloud's
-// shipped sync-exclude.lst. These are browser partial downloads, application
-// lock/backup files, OS metadata, and other synchronizer internals -- none is
-// a useful shared document. In particular, Firefox writes "report.pdf.part"
-// and Chromium writes "report.pdf.crdownload" until a download completes.
-// Uploading either can preserve incomplete data or create a spurious conflict.
-//
-// This deliberately does not exclude generic *.tmp: unlike these conventional
-// transient names, .tmp is often an intentional file in source trees and
-// application data. Settling below covers unknown temporary names safely.
-func isExcludedName(rel string) bool {
-	name := strings.ToLower(path.Base(rel))
-	if strings.HasPrefix(name, "~$") || strings.HasPrefix(name, ".~lock.") ||
-		strings.HasPrefix(name, "._") || strings.HasPrefix(name, ".trash-") ||
-		strings.HasPrefix(name, "fuse_hidden") || strings.HasPrefix(name, "nfs") ||
-		strings.HasPrefix(name, ".synkron.") ||
-		(strings.HasPrefix(name, "~") && strings.HasSuffix(name, ".tmp")) ||
-		isVimSwap(name) {
-		return true
-	}
-	if strings.HasSuffix(name, "~") || strings.HasSuffix(name, ".part") ||
-		strings.HasSuffix(name, ".filepart") || strings.HasSuffix(name, ".crdownload") ||
-		strings.HasSuffix(name, ".idlk") || strings.HasSuffix(name, ".prlock") ||
-		strings.HasSuffix(name, ".dwl") || strings.HasSuffix(name, ".dwl2") ||
-		strings.HasSuffix(name, "~lock~") || strings.HasSuffix(name, ".kate-swp") ||
-		strings.HasSuffix(name, ".unison") || strings.HasSuffix(name, ".textclipping") {
-		return true
-	}
-	switch name {
-	case ".ds_store", "thumbs.db", "photothumb.db", "desktop.ini",
-		"system volume information", ".temporaryitems", ".trashes",
-		".documentrevisions-v100", ".fseventd", ".apdisk", ".spotlight-v100",
-		".directory", ".sync.ffs_db", "symform", "symform-store",
-		".stfolder", ".stignore", ".stversions", "my saved places.":
-		return true
-	}
-	return strings.HasPrefix(name, ".gnucash.tmp-")
-}
-
-func isVimSwap(name string) bool {
-	ext := path.Ext(name)
-	return strings.HasPrefix(name, ".") && len(ext) == 4 && strings.HasPrefix(ext, ".sw")
-}
-
 // settledScans is deliberately three rather than one. A normal local save
 // waits at most two polling intervals, while a file whose size or timestamp
 // continues to move never becomes an upload candidate. This is the fallback
@@ -453,7 +409,7 @@ func (v *Volume) ScanLocal(ctx context.Context) ([]vfs.LocalChange, error) {
 		if rel == tmpDir {
 			return filepath.SkipDir
 		}
-		if isExcludedName(rel) {
+		if vfs.IsExcludedName(rel) {
 			return nil
 		}
 		// A symlink is not followed and not uploaded. Following one would let a
@@ -516,7 +472,7 @@ func (v *Volume) ScanLocal(ctx context.Context) ([]vfs.LocalChange, error) {
 		// Excluded artifacts are deliberately never synchronized. In particular,
 		// do not turn their disappearance into a remote delete if an older
 		// client happened to have recorded one before this exclusion existed.
-		if isExcludedName(rel) {
+		if vfs.IsExcludedName(rel) {
 			continue
 		}
 		if _, ok := found[rel]; !ok {
@@ -576,7 +532,7 @@ func (v *Volume) PathStatus(ctx context.Context, p string) (vfs.PathStatus, erro
 	if rel == "" {
 		return vfs.StatusSynced, nil
 	}
-	if isExcludedName(rel) {
+	if vfs.IsExcludedName(rel) {
 		return vfs.StatusExcluded, nil
 	}
 	fi, err := os.Lstat(v.native(rel))
