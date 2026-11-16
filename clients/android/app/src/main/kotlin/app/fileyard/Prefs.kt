@@ -79,6 +79,24 @@ class Prefs(context: Context) {
         get() = sp.getString(LAST_RUN, "").orEmpty()
         set(v) = sp.edit().putString(LAST_RUN, v).apply()
 
+    /**
+     * The space the Files tab last showed, so a cold start lands where the
+     * user left off. Not cleared on sign-out: an id from another account or
+     * server simply matches nothing and the app falls back to the default.
+     */
+    var lastSpaceId: String
+        get() = sp.getString(LAST_SPACE, "").orEmpty()
+        set(v) = sp.edit().putString(LAST_SPACE, v).apply()
+
+    /** One order for every folder, kept across folders, spaces and launches. */
+    var sortBy: SortBy
+        get() = runCatching { SortBy.valueOf(sp.getString(SORT_BY, "").orEmpty()) }.getOrDefault(SortBy.NAME)
+        set(v) = sp.edit().putString(SORT_BY, v.name).apply()
+
+    var sortDescending: Boolean
+        get() = sp.getBoolean(SORT_DESC, false)
+        set(v) = sp.edit().putBoolean(SORT_DESC, v).apply()
+
     fun signOut() {
         // The queue is deliberately left alone: it records what is already on
         // the server, and dropping it would re-upload the entire camera roll on
@@ -102,5 +120,8 @@ class Prefs(context: Context) {
         const val INCLUDE_VIDEO = "includeVideo"
         const val LAST_RUN = "lastRun"
         const val BACKUP_FOLDERS = "backupFolders"
+        const val LAST_SPACE = "lastSpaceId"
+        const val SORT_BY = "sortBy"
+        const val SORT_DESC = "sortDescending"
     }
 }

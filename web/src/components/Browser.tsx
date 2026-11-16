@@ -32,6 +32,10 @@ interface UploadTask {
 // the bottleneck, not the request: a 50k-file folder returns quickly and then
 // locks the tab up laying out 50k rows.
 const PAGE_SIZES = [100, 250, 500, 1000];
+
+const SORT_KEYS = ["name", "size", "modTime"] as const;
+type SortKey = (typeof SORT_KEYS)[number];
+type Sort = { by: SortKey; dir: 1 | -1 };
 // Matches MaxPageSize in internal/files: asking for more is silently clamped,
 // so "show all" pages at the largest size the server will actually honour.
 const MAX_PAGE_SIZE = 2000;
@@ -70,7 +74,14 @@ export function Browser({
   const [layout, setLayout] = useState<"list" | "grid">(() =>
     (localStorage.getItem("fileyard.layout") as "list" | "grid") || "list",
   );
-  const [sort, setSort] = useState<{ by: "name" | "size" | "modTime"; dir: 1 | -1 }>({ by: "name", dir: 1 });
+  // One order for every folder and space, kept across reloads: re-sorting on
+  // each folder is what makes a sort feel like it was forgotten.
+  const [sort, setSort] = useState<Sort>(() => {
+    const [by, dir] = (localStorage.getItem("fileyard.sort") || "").split(":");
+    return SORT_KEYS.includes(by as SortKey) && (dir === "1" || dir === "-1")
+      ? { by: by as SortKey, dir: Number(dir) as 1 | -1 }
+      : { by: "name", dir: 1 };
+  });
 
   const [uploads, setUploads] = useState<UploadTask[]>([]);
   const [dragging, setDragging] = useState(false);
@@ -256,6 +267,10 @@ export function Browser({
     localStorage.setItem("fileyard.layout", layout);
   }, [layout]);
 
+  useEffect(() => {
+    localStorage.setItem("fileyard.sort", `${sort.by}:${sort.dir}`);
+  }, [sort]);
+
   // Keyboard navigation. Bound to the window rather than a focused list so it
   // works immediately on arrival, but it stands aside whenever a text field or
   // a dialog has focus, so typing in a filename box still types.
@@ -333,7 +348,7 @@ export function Browser({
 
   const previewable = sorted.filter((e) => !e.isDir && e.preview);
 
-  function toggleSort(by: "name" | "size" | "modTime") {
+  function toggleSort(by: SortKey) {
     setSort((s) => (s.by === by ? { by, dir: s.dir === 1 ? -1 : 1 } : { by, dir: 1 }));
   }
 
@@ -666,6 +681,23 @@ export function Browser({
           }}>
             <Icon name="refresh" size={18} />
           </button>
+          <select
+            className="input sort-select"
+            aria-label="Sort by"
+            title="Sort by"
+            value={`${sort.by}:${sort.dir}`}
+            onChange={(ev) => {
+              const [by, dir] = ev.target.value.split(":");
+              setSort({ by: by as SortKey, dir: Number(dir) as 1 | -1 });
+            }}
+          >
+            <option value="name:1">Name A–Z</option>
+            <option value="name:-1">Name Z–A</option>
+            <option value="modTime:-1">Newest first</option>
+            <option value="modTime:1">Oldest first</option>
+            <option value="size:-1">Largest first</option>
+            <option value="size:1">Smallest first</option>
+          </select>
           <div className="view-toggle" role="group" aria-label="Layout">
             <button
               className={layout === "list" ? "active" : ""}

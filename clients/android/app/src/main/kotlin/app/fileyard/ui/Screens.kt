@@ -27,6 +27,7 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.Check
 import androidx.compose.material.icons.outlined.CloudUpload
 import androidx.compose.material.icons.outlined.CreateNewFolder
 import androidx.compose.material.icons.outlined.Delete
@@ -35,6 +36,7 @@ import androidx.compose.material.icons.outlined.Folder
 import androidx.compose.material.icons.automirrored.outlined.InsertDriveFile
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.automirrored.outlined.ArrowBack
+import androidx.compose.material.icons.automirrored.outlined.Sort
 import androidx.compose.material.icons.outlined.Download
 import androidx.compose.material.icons.outlined.Menu
 import androidx.compose.material.icons.outlined.MoreVert
@@ -93,6 +95,7 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.launch
+import app.fileyard.SortBy
 import app.fileyard.net.Entry
 import app.fileyard.net.Space
 import app.fileyard.sync.Resolution
@@ -696,6 +699,9 @@ fun BrowseScreen(
                         accountMenuOpen = accountMenuOpen,
                         onDismissAccountMenu = { accountMenuOpen = false },
                         onSignOut = { accountMenuOpen = false; vm.signOut() },
+                        sortBy = vm.sortBy,
+                        sortDescending = vm.sortDescending,
+                        onSort = vm::sort,
                     )
                 }
 
@@ -804,7 +810,11 @@ private fun BrowseTopBar(
     accountMenuOpen: Boolean,
     onDismissAccountMenu: () -> Unit,
     onSignOut: () -> Unit,
+    sortBy: SortBy,
+    sortDescending: Boolean,
+    onSort: (SortBy) -> Unit,
 ) {
+    var sortMenuOpen by remember { mutableStateOf(false) }
     Row(
         Modifier.fillMaxWidth().padding(horizontal = 4.dp, vertical = 6.dp).height(48.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -819,6 +829,22 @@ private fun BrowseTopBar(
                 modifier = Modifier.weight(1f).padding(horizontal = 4.dp),
             )
             IconButton(onClick = onOpenSearch) { Icon(Icons.Outlined.Search, contentDescription = "Search this space") }
+            Box {
+                IconButton(onClick = { sortMenuOpen = true }) { Icon(Icons.AutoMirrored.Outlined.Sort, contentDescription = "Sort") }
+                DropdownMenu(expanded = sortMenuOpen, onDismissRequest = { sortMenuOpen = false }) {
+                    listOf(SortBy.NAME to "Name", SortBy.SIZE to "Size", SortBy.MODIFIED to "Modified").forEach { (key, label) ->
+                        val current = key == sortBy
+                        DropdownMenuItem(
+                            text = { Text(if (current) "$label ${if (sortDescending) "↓" else "↑"}" else label) },
+                            leadingIcon = {
+                                if (current) Icon(Icons.Outlined.Check, contentDescription = null)
+                                else Spacer(Modifier.size(24.dp))
+                            },
+                            onClick = { onSort(key); sortMenuOpen = false },
+                        )
+                    }
+                }
+            }
             Box {
                 Box(
                     Modifier

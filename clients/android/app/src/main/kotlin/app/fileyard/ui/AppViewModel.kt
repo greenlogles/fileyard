@@ -29,6 +29,8 @@ import app.fileyard.net.FileYardClient
 import app.fileyard.net.Entry
 import app.fileyard.net.SignIn
 import app.fileyard.net.Space
+import app.fileyard.SortBy
+import app.fileyard.sortEntries
 import app.fileyard.net.StorageSummary
 import app.fileyard.net.Uploader
 import app.fileyard.sync.Resolution
@@ -97,7 +99,11 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     var selectedVaultUri by mutableStateOf<Uri?>(null)
         private set
 
-    var currentSpaceId by mutableStateOf<String?>(null)
+    var currentSpaceId by mutableStateOf(prefs.lastSpaceId.ifEmpty { null })
+        private set
+    var sortBy by mutableStateOf(prefs.sortBy)
+        private set
+    var sortDescending by mutableStateOf(prefs.sortDescending)
         private set
     var selected by mutableStateOf<Set<String>>(emptySet())
         private set
@@ -106,13 +112,21 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     var uploads by mutableStateOf<List<UploadProgress>>(emptyList())
         private set
 
-    /** [entries], narrowed to [searchQuery]. What the file list actually shows. */
+    /** [entries], narrowed to [searchQuery] and in the chosen order. What the file list actually shows. */
     val visibleEntries: List<Entry>
         get() {
             val q = searchQuery.trim()
-            if (q.isEmpty()) return entries
-            return entries.filter { it.name.contains(q, ignoreCase = true) }
+            val shown = if (q.isEmpty()) entries else entries.filter { it.name.contains(q, ignoreCase = true) }
+            return sortEntries(shown, sortBy, sortDescending)
         }
+
+    /** Choosing the current key again flips its direction, as a column header does. */
+    fun sort(by: SortBy) {
+        sortDescending = if (by == sortBy) !sortDescending else false
+        sortBy = by
+        prefs.sortBy = sortBy
+        prefs.sortDescending = sortDescending
+    }
 
     /**
      * Rebuilt from preferences rather than held, so that a sign-out or a
@@ -200,6 +214,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     fun open(space: Space, path: String) {
         screen = Screen.Browse(space, path)
         currentSpaceId = space.id
+        prefs.lastSpaceId = space.id
         entries = emptyList()
         selected = emptySet()
         searchQuery = ""
