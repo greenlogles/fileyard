@@ -31,6 +31,10 @@ import (
 // means hand-written COM vtables, while PowerShell 5.1 ships with every
 // supported Windows and the folder picker already uses it. It runs once per
 // mount start and is skipped when the registration is already in place.
+// A changed icon or version -- every upgrade, since a release unpacks into a
+// versioned folder and the icon is the exe's own -- is registered again over
+// the old entry rather than unregistered first: unregistering releases the
+// Cloud Filter registration too, and with it every dehydrated placeholder.
 //
 // Unverified: never run on real Windows. See doc.go.
 
@@ -44,8 +48,8 @@ $id = $env:FILEYARD_SR_ID
 $path = $env:FILEYARD_SR_PATH
 foreach ($r in $mgr::GetCurrentSyncRoots()) {
   if ($r.Id -eq $id) {
-    if ($r.Path.Path -eq $path) { 'already registered'; exit 0 }
-    $mgr::Unregister($id)
+    if ($r.Path.Path -ne $path) { $mgr::Unregister($id) }
+    elseif ($r.IconResource -eq $env:FILEYARD_SR_ICON -and $r.Version -eq $env:FILEYARD_SR_VERSION) { 'already registered'; exit 0 }
   }
 }
 $asTask = [System.WindowsRuntimeSystemExtensions].GetMethods() | Where-Object {

@@ -123,8 +123,8 @@ func UnregisterSyncRoot(path string) error {
 	// STATUS_CLOUD_FILE_NOT_UNDER_SYNC_ROOT means a previous cleanup already
 	// released this directory. Treat it as success so removal can safely retry
 	// after a crash or after the client starts signed out with an old mount
-	// configuration.
-	if hr != 0 && uint32(hr) != statusCloudFileNotUnderSyncRoot {
+	// configuration. The shell unregister that runs first also releases it.
+	if hr != 0 && uint32(hr) != statusCloudFileNotUnderSyncRoot && uint32(hr) != hresultCloudFileNotUnderSyncRoot {
 		return hresultError(hr)
 	}
 	return nil

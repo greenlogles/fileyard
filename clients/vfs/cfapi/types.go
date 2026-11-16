@@ -41,6 +41,13 @@ const (
 	// CfUnregisterSyncRoot when the path has already been unregistered.
 	statusCloudFileNotUnderSyncRoot uint32 = 0xC000CF13
 
+	// hresultCloudFileNotUnderSyncRoot is the same condition as
+	// HRESULT_FROM_WIN32(ERROR_CLOUD_FILE_NOT_UNDER_SYNC_ROOT). Observed on
+	// real Windows at sign-out: StorageProviderSyncRootManager.Unregister
+	// releases the Cloud Filter registration too, so the CfUnregisterSyncRoot
+	// that follows it finds nothing and reports it in this form.
+	hresultCloudFileNotUnderSyncRoot uint32 = 0x80070186
+
 	// connectFlagRequireFullFilePath is
 	// CF_CONNECT_FLAG_REQUIRE_FULL_FILE_PATH (0x4). Without it the platform
 	// does not promise to include the device-qualified full path in
