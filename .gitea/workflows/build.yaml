@@ -301,6 +301,15 @@ jobs:
           fi
           echo "version=${version}" >>"$GITHUB_OUTPUT"
 
+      # The settings window is Fyne (cgo): X11, Wayland and OpenGL headers for the
+      # Linux build and its tests, mingw-w64 for the Windows amd64 one.
+      - name: Install C toolchains for the settings window
+        run: |
+          # act runner images run as root, some without sudo.
+          SUDO=sudo; [ "$(id -u)" = 0 ] && SUDO=
+          $SUDO apt-get update -qq
+          $SUDO apt-get install -y -qq gcc pkg-config libgl1-mesa-dev xorg-dev libwayland-dev libxkbcommon-dev wayland-protocols gcc-mingw-w64-x86-64
+
       - name: Vet and test the client
         working-directory: clients
         run: |
@@ -309,10 +318,10 @@ jobs:
 
       # No macOS target here, and not by oversight: the tray needs cgo on
       # darwin, so it cannot be cross-compiled from this runner and wants a
-      # macOS machine of its own. Everything else builds with CGO_ENABLED=0;
-      # the Windows settings shell uses native Win32 controls through Walk, so
-      # it keeps that cross-build property. Adding darwin means adding a
-      # runner, not a line.
+      # macOS machine of its own. Adding darwin means adding a runner, not a
+      # line. linux/amd64 and windows/amd64 build with cgo for the Fyne
+      # settings window; the arm64 targets build without it and open their
+      # settings in the browser (see CLIENT_CC_* in the Makefile).
       - name: Cross-compile the clients
         run: make release-clients VERSION=${{ steps.version.outputs.version }}
 

@@ -556,10 +556,10 @@ member of — so use the web UI for those.
 step with a space, both directions. It pulls the server's changes, then pushes
 local edits, in that order, so "both sides changed it" is a real conflict and
 not an artifact of stale state — never a silent last-writer-wins. Its settings
-live at a local page (`fileyard-sync --open`, or the tray icon), which supports
-signing in with an app token or with your email and password directly; a
-password is traded for a token immediately and then forgotten, the same way
-the web UI's own login does. Build with `make release-clients`, or
+window (`fileyard-sync --open`, or the tray icon) is the same on Windows and
+Linux, and a browser page elsewhere. Sign-in goes through your server's own
+login page in the browser, so the app never sees your password; it receives a
+device token you can revoke. Build with `make release-clients`, or
 `cd clients && go build ./cmd/fileyard-sync`.
 
 A mount is either "Always available" (a real folder, every platform) or

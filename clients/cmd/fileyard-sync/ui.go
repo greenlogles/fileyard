@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
 	"os/exec"
 	"runtime"
 	"strings"
@@ -84,7 +85,10 @@ if ($dlg.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) { Write-Outpu
 			// real answer, not a reason to fall through to a second tool.
 			return path, err
 		}
-		return runPicker(ctx, "kdialog", "--getexistingdirectory", "$HOME")
+		// No shell runs this, so "$HOME" would reach kdialog as those five
+		// characters.
+		home, _ := os.UserHomeDir()
+		return runPicker(ctx, "kdialog", "--getexistingdirectory", home)
 	}
 }
 
@@ -96,6 +100,7 @@ if ($dlg.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) { Write-Outpu
 // reported as success with an empty path: cancelling is not a failure.
 func runPicker(ctx context.Context, name string, args ...string) (string, error) {
 	cmd := exec.CommandContext(ctx, name, args...)
+	noConsole(cmd)
 	var out bytes.Buffer
 	cmd.Stdout = &out
 	err := cmd.Run()

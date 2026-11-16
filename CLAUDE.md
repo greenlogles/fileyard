@@ -611,6 +611,28 @@ tokens, not MCP connections, and work with MCP disabled. The web login's
 `oauth_return` accepts exactly the two authorize paths (`isOAuthReturn` in Go
 and in `web/src/api.ts`).
 
+## The desktop settings window is one Fyne app on Windows and Linux
+
+`cmd/fileyard-sync/settings_fyne.go` replaced the Walk (Win32) window, so
+both platforms share every screen. Four things there are load-bearing:
+
+- **It runs in its own process** (`--desktop-ui`), never in the daemon. Fyne
+  and the tray each own the main thread of their process, and the window
+  reaches the daemon only through the loopback control API, like the tray.
+- **Fyne needs cgo.** `make release-clients` builds a target with cgo when
+  `CLIENT_CC_<os>_<arch>` names a compiler (gcc and mingw-w64 by default on
+  amd64) and without it otherwise; a cgo-free build opens its settings in
+  the browser (`settings_browser.go`). A named compiler that is missing fails
+  the build rather than silently shipping one without its window.
+- **The cgo Linux binary links libGL, X11 and Wayland at load time**, so on a
+  headless server the daemon itself would not start. That is why
+  `fileyard-sync-linux-amd64-headless` (cgo-free) is released beside it.
+- **Fyne does not fail without a display**: it logs that GLFW could not start
+  and spins an event loop with no window. `runDesktopUI` checks for
+  `DISPLAY`/`WAYLAND_DISPLAY` first, so `openSettings` sees the process exit
+  and falls back to the browser. Missing OpenGL with a display present is not
+  detected.
+
 ## The Android app is a separate client, not a port of the desktop one
 
 `clients/android/` is a Kotlin app against the documented HTTP API, sharing no

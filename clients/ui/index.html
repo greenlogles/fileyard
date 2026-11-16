@@ -192,7 +192,7 @@
       <div class="field">
         <label for="local">Local folder</label>
         <div class="row">
-          <input id="local" placeholder="C:\Users\you\FileYard\Photos" spellcheck="false" style="flex:1">
+          <input id="local" placeholder="" spellcheck="false" style="flex:1">
           <button id="browse-local-btn" type="button">Browse&hellip;</button>
         </div>
       </div>
@@ -542,6 +542,10 @@ $("signin-btn").onclick = async () => {
 let setupDismissed = false;
 let setupKey = "";
 async function maybeShowSetup(st) {
+  if (st.defaultFolder) {
+    const s0 = st.defaultFolder.includes("\\") ? "\\" : "/";
+    $("local").placeholder = st.defaultFolder + s0 + "Photos";
+  }
   const visible = !setupDismissed && !(st.mounts || []).length;
   $("setup").hidden = !visible;
   if (!visible) return;

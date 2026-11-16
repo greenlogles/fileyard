@@ -1,8 +1,8 @@
 package main
 
-// Walk requires the Common Controls 6 activation context declared in this
-// manifest. Without it, legacy tooltip controls reject Walk's TOOLINFO and the
-// native settings window fails at startup with "TTM_ADDTOOL failed".
+// The manifest declares per-monitor DPI awareness, so the settings window is
+// drawn at the display's real scale rather than bitmap-stretched, and Common
+// Controls 6 for the system dialogs the client opens.
 //
 // The icon is the first icon resource, which is what the virtual drive's
 // Explorer registration points at (exe,0); without one Explorer draws the

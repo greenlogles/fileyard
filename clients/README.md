@@ -1,16 +1,34 @@
 # FileYard clients
 
-## Windows desktop app
+## Desktop app (Windows and Linux)
 
-On Windows, `fileyard-sync` is a desktop app: launch it to open the native
-settings and troubleshooting window, while the sync engine keeps running from
-the notification area after that window closes. The window is built from native
-Windows controls; it does not use a browser, WebView2, or a Visual C++ runtime.
-It talks only to the client's existing loopback-only control listener.
+`fileyard-sync` is a desktop app: launch it to open the settings and
+troubleshooting window, while the sync engine keeps running from the
+notification area after that window closes. Windows and Linux share one
+window, built with [Fyne](https://fyne.io), with the same tabs (Account,
+Folders, Activity) and the first-run "Choose what to sync" dialog, where each
+space's local folder can be typed or picked. Folder pickers use the system's
+own dialog first (Explorer's on Windows; zenity or kdialog on Linux) and Fyne's
+built-in one when neither is installed. The window talks only to the client's
+loopback-only control listener, like the tray.
 
-The tray's **Settings** action opens the same window. Its Recent activity panel
-is the first place to look for virtual-drive hydration or stale-registration
-errors. The `--desktop-ui` switch is internal; use the ordinary executable.
+The tray's **Settings** action opens the same window. Its Activity tab is the
+first place to look for virtual-drive hydration or stale-registration errors.
+The `--desktop-ui` switch is internal; use the ordinary executable.
+
+Builds and what they need at runtime:
+
+| File | Settings | Needs |
+|---|---|---|
+| `fileyard-sync-windows-amd64.exe` | window | nothing beyond Windows (OpenGL comes with the display driver) |
+| `fileyard-sync-linux-amd64` | window | a desktop: libGL, libX11, libwayland-client, glibc of the build host |
+| `fileyard-sync-linux-amd64-headless` | browser page | nothing; for servers, run with `--no-tray` |
+| `fileyard-sync-linux-arm64`, `-windows-arm64.exe` | browser page | nothing |
+
+The window needs cgo, so the arm64 builds, made without a C cross-compiler,
+open their settings in the browser instead (`CLIENT_CC_*` in the Makefile).
+If the window cannot open -- no display, no OpenGL -- the client falls back to
+the browser page by itself.
 
 ## File manager integration (Linux)
 

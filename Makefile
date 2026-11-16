@@ -8,6 +8,20 @@ PLATFORMS := linux/amd64 linux/arm64 darwin/amd64 darwin/arm64 windows/amd64
 # cross-compiled from a Linux runner and needs a macOS machine of its own.
 CLIENT_PLATFORMS := linux/amd64 linux/arm64 windows/amd64 windows/arm64
 
+# The settings window is Fyne, which needs cgo, so a client target builds with
+# cgo when it has a C compiler here and without it otherwise. Without cgo the
+# client is complete but opens its settings in the browser. The defaults suit
+# an amd64 Linux runner with mingw-w64 and the X11/OpenGL headers installed
+# (see the CI clients job); the arm64 targets have no default and build
+# without cgo. Override any of them, e.g. CLIENT_CC_windows_arm64=...
+# A target that names a compiler which is missing fails rather than quietly
+# shipping a build without its settings window.
+CLIENT_CC_linux_amd64   ?= gcc
+CLIENT_CC_windows_amd64 ?= x86_64-w64-mingw32-gcc
+CLIENT_CC_linux_arm64   ?=
+CLIENT_CC_windows_arm64 ?=
+export CLIENT_CC_linux_amd64 CLIENT_CC_windows_amd64 CLIENT_CC_linux_arm64 CLIENT_CC_windows_arm64
+
 .PHONY: help web build run test tidy fmt vet clean release release-clients docker
 
 help:
@@ -62,10 +76,20 @@ release-clients: ## cross-compile the desktop sync client into dist/
 		[ "$$os" = "windows" ] && ext=".exe"; \
 		flags="$(LDFLAGS)"; \
 		if [ "$$os" = "windows" ]; then flags="$$flags -H windowsgui"; fi; \
-		echo "  building dist/fileyard-sync-$$os-$$arch$$ext"; \
-		( cd clients && CGO_ENABLED=0 GOOS=$$os GOARCH=$$arch go build -trimpath \
+		cc=$$(printenv CLIENT_CC_$${os}_$${arch}); cgo=0; \
+		if [ -n "$$cc" ]; then cgo=1; \
+			command -v "$$cc" >/dev/null || { echo "$$cc not found: install it or set CLIENT_CC_$${os}_$${arch}="; exit 1; }; \
+		fi; \
+		echo "  building dist/fileyard-sync-$$os-$$arch$$ext (cgo=$$cgo)"; \
+		( cd clients && CGO_ENABLED=$$cgo CC="$$cc" GOOS=$$os GOARCH=$$arch go build -trimpath \
 			-ldflags="$$flags" -o ../dist/fileyard-sync-$$os-$$arch$$ext ./cmd/fileyard-sync ) || exit 1; \
 	done
+	@# The cgo build links libGL, X11 and Wayland, and a headless server has
+	@# none of them, so the daemon could not even start there. Same client,
+	@# settings in the browser, no system libraries.
+	@echo "  building dist/fileyard-sync-linux-amd64-headless (cgo=0)"
+	@cd clients && CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath \
+		-ldflags="$(LDFLAGS)" -o ../dist/fileyard-sync-linux-amd64-headless ./cmd/fileyard-sync
 	@echo "done:" && ls -lh dist/fileyard-sync-*
 	@for p in $(PLATFORMS); do \
 		os=$${p%/*}; arch=$${p#*/}; ext=""; \

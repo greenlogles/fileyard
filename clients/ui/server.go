@@ -1,20 +1,17 @@
-// Package ui is the client's local control interface: the native Windows
-// settings window, the browser settings page on other platforms, and the
-// status the tray menu links to.
+// Package ui is the client's local control interface: what the settings
+// window (Fyne, on Windows and Linux), the browser settings page (everywhere
+// else, and as the fallback), and the tray menu all talk to.
 //
-// It is a small HTTP server on the loopback interface. On Windows the native
-// settings app is its sole consumer; on other platforms the settings window is
-// still a page in the user's own browser.
+// It is a small HTTP server on the loopback interface. The settings window
+// runs in its own process and reaches the daemon only through it, exactly as
+// the tray and the browser page do.
 //
-// Three reasons for a local page instead:
+// Three reasons for a local endpoint rather than in-process calls:
 //
 //   - The daemon and its UI process have one narrow, authenticated boundary.
-//   - macOS and Linux retain a lightweight browser fallback rather than taking
-//     a platform-specific toolkit dependency.
+//   - Builds without cgo (arm64, headless Linux, macOS) keep a browser page
+//     on the same API instead of a second implementation.
 //   - The endpoint also gives the tray a deliberately limited control surface.
-//
-// The browser fallback is a browser tab, not a native window. Windows does not
-// use that fallback.
 //
 // # This server is dangerous by default, and most of this file is about that
 //
