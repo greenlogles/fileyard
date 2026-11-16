@@ -73,6 +73,7 @@ const settledScans = 3
 var (
 	_ vfs.Volume    = (*Volume)(nil)
 	_ vfs.LocalTree = (*Volume)(nil)
+	_ vfs.Notifier  = (*Volume)(nil)
 )
 
 // Volume is one mount as a real directory.
@@ -92,6 +93,8 @@ type Volume struct {
 	// restarting while a file is being written merely restarts the short safety
 	// delay; persisting it would make stale pending state a correctness concern.
 	pending map[string]pendingRecord
+	// notify passes notices to the engine; see vfs.Notifier.
+	notify func(vfs.Notice)
 }
 
 // record is one tracked item. The local size and mtime are read back from the
@@ -294,18 +297,37 @@ func (v *Volume) RenamePlaceholder(ctx context.Context, id, from, to string) err
 		return nil
 	}
 
-	if err := v.ensureParents(toRel); err != nil {
-		return err
-	}
-	if err := os.Rename(v.native(fromRel), v.native(toRel)); err != nil {
-		if !os.IsNotExist(err) {
+	fromInfo, fromErr := os.Lstat(v.native(fromRel))
+	toInfo, toErr := os.Lstat(v.native(toRel))
+	switch {
+	case fromErr != nil && toErr == nil:
+		// Already where the server says it is -- moved outside the client
+		// first, or this change applied once before. Applying a change twice
+		// must be harmless, so only the tracking follows; otherwise the scan
+		// reports the old path as a deletion and carries that up.
+		v.log.Debug("rename already applied locally", "from", fromRel, "to", toRel)
+	case fromErr != nil:
+		// Nothing local under either name. The engine downloads it fresh,
+		// rather than leaving it missing until something else touches it.
+		v.mu.Lock()
+		delete(v.known, fromRel)
+		v.mu.Unlock()
+		return fmt.Errorf("%w: %s", vfs.ErrNotFound, fromRel)
+	default:
+		if toErr == nil && !os.SameFile(fromInfo, toInfo) {
+			// os.Rename would silently replace whatever is there. It moves
+			// aside instead, under a conflicted-copy name, and the next scan
+			// uploads it as a new file: both copies survive.
+			if err := v.moveAside(toRel); err != nil {
+				return err
+			}
+		}
+		if err := v.ensureParents(toRel); err != nil {
+			return err
+		}
+		if err := os.Rename(v.native(fromRel), v.native(toRel)); err != nil {
 			return fmt.Errorf("move %s to %s: %w", fromRel, toRel, err)
 		}
-		// Nothing local to move: the source was never downloaded, or something
-		// outside the client moved it first. Not an error -- the next pass
-		// downloads it under its new name -- but the tracking has to follow, or
-		// the scan reports the old path as a deletion and carries that up.
-		v.log.Debug("nothing to move locally", "from", fromRel, "to", toRel)
 	}
 
 	v.mu.Lock()
@@ -324,6 +346,40 @@ func (v *Volume) RenamePlaceholder(ctx context.Context, id, from, to string) err
 		v.known[moved] = rec
 	}
 	return v.saveStateLocked()
+}
+
+// moveAside renames an untracked local item out of the way of an incoming
+// server rename. A tracked one is refused: its server copy would have to move
+// too, and guessing at that is how files are lost.
+func (v *Volume) moveAside(rel string) error {
+	v.mu.Lock()
+	_, tracked := v.known[rel]
+	notify := v.notify
+	v.mu.Unlock()
+	if tracked {
+		return fmt.Errorf("%s already exists on this computer and is synced; rename or move it, then sync again", rel)
+	}
+	aside := vfs.LocalConflictName(rel, time.Now(), func(p string) bool {
+		_, err := os.Lstat(v.native(p))
+		return err == nil
+	})
+	if err := os.Rename(v.native(rel), v.native(aside)); err != nil {
+		return fmt.Errorf("move %s aside: %w", rel, err)
+	}
+	v.log.Warn("a local file had the name the server gave another file; kept both",
+		"path", rel, "local copy now at", aside)
+	if notify != nil {
+		notify(vfs.Notice{Kind: "conflict", Path: aside,
+			Message: fmt.Sprintf("%s on this computer was renamed to %s, because the server gave its name to another file. Both are kept; compare them and delete the one you do not need.", rel, aside)})
+	}
+	return nil
+}
+
+// SetNotify implements vfs.Notifier.
+func (v *Volume) SetNotify(f func(vfs.Notice)) {
+	v.mu.Lock()
+	v.notify = f
+	v.mu.Unlock()
 }
 
 // descend maps a path under from to the same position under to. It reports

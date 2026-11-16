@@ -189,3 +189,43 @@ func TestMarkSyncedAdoptsALocallyCreatedFolder(t *testing.T) {
 		t.Fatalf("second Reconcile = %+v, want nothing", changes)
 	}
 }
+
+// Seen on real Windows: the journal echoes this client's own rename back, and
+// applying it again failed with "cannot find the file", stopping the mount.
+func TestRenamePlaceholderAlreadyAppliedSucceeds(t *testing.T) {
+	v := newTestVolume(t)
+	writeFile(t, v, "new.txt", []byte("x"))
+	v.items["old.txt"] = vfs.Item{ID: "f1", Path: "old.txt", Size: 1}
+
+	if err := v.RenamePlaceholder(context.Background(), "f1", "old.txt", "new.txt"); err != nil {
+		t.Fatalf("an already-applied rename failed: %v", err)
+	}
+	if _, ok := v.items["new.txt"]; !ok {
+		t.Error("the tracking did not follow the rename")
+	}
+	if _, ok := v.items["old.txt"]; ok {
+		t.Error("the old path is still tracked")
+	}
+}
+
+func TestRenamePlaceholderOntoAnUntrackedFileKeepsBoth(t *testing.T) {
+	v := newTestVolume(t)
+	writeFile(t, v, "old.txt", []byte("server"))
+	writeFile(t, v, "new.txt", []byte("mine"))
+	v.items["old.txt"] = vfs.Item{ID: "f1", Path: "old.txt", Size: 6}
+	var notices []vfs.Notice
+	v.SetNotify(func(n vfs.Notice) { notices = append(notices, n) })
+
+	if err := v.RenamePlaceholder(context.Background(), "f1", "old.txt", "new.txt"); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := os.ReadFile(v.native("new.txt")); string(got) != "server" {
+		t.Errorf("new.txt = %q, want the renamed file", got)
+	}
+	if len(notices) != 1 {
+		t.Fatalf("notices = %+v, want one", notices)
+	}
+	if got, _ := os.ReadFile(v.native(notices[0].Path)); string(got) != "mine" {
+		t.Errorf("the local file was not kept at %q", notices[0].Path)
+	}
+}

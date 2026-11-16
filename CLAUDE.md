@@ -571,6 +571,18 @@ Two more that look like fussy detail and are not:
   folder.** In the folder it would be uploaded, and then it would arrive on
   every other machine.
 
+Applying a journal entry twice must be harmless, because a failed page is
+retried from its start and the journal echoes this client's own changes back.
+`RenamePlaceholder` therefore treats "already at the new name" as done,
+reports `vfs.ErrNotFound` when neither name exists (the engine creates the
+item instead), and moves an untracked local item that holds the new name aside
+under a conflicted-copy name (`vfs.LocalConflictName`) rather than letting
+`os.Rename` replace it. An entry that still fails for a local reason is
+skipped after `maxApplyAttempts` cycles and shown to the user, who can
+Resync the folder; a transient failure (network, 5xx) is never skipped,
+because skipping on an outage would leave the folder quietly different from
+the server.
+
 Uploads are conditional (`If-Match`) and conflicts are resolved by forking,
 never by picking a winner. Identical content on both sides is settled with no
 transfer at all, using the hash the 412 already carries -- without that check,

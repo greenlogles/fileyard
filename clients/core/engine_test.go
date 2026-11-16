@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"net/http"
@@ -35,12 +36,17 @@ type fakeVolume struct {
 	ops []op
 	// failOn makes one path fail, to check that a failure stops the cursor.
 	failOn string
+	// failWith is the error failOn produces; nil means a generic local one.
+	failWith error
 }
 
 func (f *fakeVolume) record(o op) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if f.failOn != "" && o.path == f.failOn {
+		if f.failWith != nil {
+			return f.failWith
+		}
 		return errors.New("simulated volume failure")
 	}
 	f.ops = append(f.ops, o)
@@ -679,4 +685,110 @@ func mustErr(t *testing.T, base, tok string) string {
 		t.Fatal("expected an error")
 	}
 	return err.Error()
+}
+
+// The server reports this client's own rename back through the journal. When
+// nothing exists locally under either name, the rename becomes a create
+// rather than an error that blocks the mount.
+func TestARenameWithNothingLocalBecomesACreate(t *testing.T) {
+	s := &fakeServer{feeds: []ChangeFeed{
+		{Cursor: 1},
+		{Cursor: 2, Changes: []Change{{Seq: 2, Kind: ChangeRename, FileID: "f1",
+			OldPath: "old.txt", Path: "new.txt", Size: 10, ETag: "e"}}},
+	}}
+	e, vol, _ := newEngineFor(t, s, Mount{})
+	created := false
+	e.volume = &renameMissingVolume{fakeVolume: vol, onCreate: func() { created = true }}
+	if err := e.syncOnce(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if !created {
+		t.Fatal("a rename with nothing local was not turned into a create")
+	}
+	if e.Mount().Cursor != 2 {
+		t.Errorf("cursor = %d, want 2", e.Mount().Cursor)
+	}
+}
+
+type renameMissingVolume struct {
+	*fakeVolume
+	onCreate func()
+}
+
+func (r *renameMissingVolume) RenamePlaceholder(context.Context, string, string, string) error {
+	return fmt.Errorf("%w: old.txt", vfs.ErrNotFound)
+}
+func (r *renameMissingVolume) CreatePlaceholder(context.Context, vfs.Item) error {
+	r.onCreate()
+	return nil
+}
+
+// A change that keeps failing for a local reason must not hold the mount
+// hostage: after maxApplyAttempts cycles it is skipped, the user is told,
+// and the changes after it are applied.
+func TestAChangeThatKeepsFailingIsSkippedAndReported(t *testing.T) {
+	page := ChangeFeed{Cursor: 9, Changes: []Change{
+		{Seq: 6, Kind: ChangeCreate, FileID: "f1", Path: "ok.txt"},
+		{Seq: 7, Kind: ChangeCreate, FileID: "f2", Path: "boom.txt"},
+		{Seq: 8, Kind: ChangeCreate, FileID: "f3", Path: "after.txt"},
+	}}
+	feeds := []ChangeFeed{{Cursor: 5}}
+	for i := 0; i < maxApplyAttempts; i++ {
+		feeds = append(feeds, page)
+	}
+	s := &fakeServer{feeds: feeds}
+	e, vol, _ := newEngineFor(t, s, Mount{})
+	vol.failOn = "boom.txt"
+	var issues []Issue
+	e.OnIssue = func(i Issue) { issues = append(issues, i) }
+
+	for i := 1; i < maxApplyAttempts; i++ {
+		if err := e.syncOnce(context.Background()); err == nil {
+			t.Fatalf("cycle %d: a failing change was reported as success", i)
+		}
+		if e.Mount().Cursor != 5 || len(issues) != 0 {
+			t.Fatalf("cycle %d: skipped too early (cursor %d, issues %v)", i, e.Mount().Cursor, issues)
+		}
+	}
+	if err := e.syncOnce(context.Background()); err != nil {
+		t.Fatalf("final cycle: %v", err)
+	}
+	if e.Mount().Cursor != 9 {
+		t.Errorf("cursor = %d, want 9 after skipping", e.Mount().Cursor)
+	}
+	if len(issues) != 1 || issues[0].Kind != "skipped" || issues[0].Path != "boom.txt" {
+		t.Fatalf("issues = %+v, want one skipped boom.txt", issues)
+	}
+	var after bool
+	for _, o := range vol.snapshot() {
+		after = after || o.path == "after.txt"
+	}
+	if !after {
+		t.Error("the change after the skipped one was never applied")
+	}
+}
+
+// A server or network failure is never skipped, however long it lasts:
+// skipping a change because the server was down would leave the folder
+// quietly different from it.
+func TestATransientFailureIsNeverSkipped(t *testing.T) {
+	page := ChangeFeed{Cursor: 9, Changes: []Change{{Seq: 6, Kind: ChangeCreate, FileID: "f2", Path: "boom.txt"}}}
+	feeds := []ChangeFeed{{Cursor: 5}}
+	for i := 0; i < maxApplyAttempts+2; i++ {
+		feeds = append(feeds, page)
+	}
+	s := &fakeServer{feeds: feeds}
+	e, vol, _ := newEngineFor(t, s, Mount{})
+	vol.failOn = "boom.txt"
+	vol.failWith = &APIError{Status: http.StatusServiceUnavailable, Method: "GET", Path: "/x"}
+	e.OnIssue = func(i Issue) { t.Errorf("reported %+v for a transient failure", i) }
+
+	for i := 0; i < maxApplyAttempts+2; i++ {
+		if err := e.syncOnce(context.Background()); err == nil {
+			t.Fatalf("cycle %d: a failing change was reported as success", i)
+		}
+	}
+	if e.Mount().Cursor != 5 {
+		t.Errorf("cursor = %d; a transient failure was skipped", e.Mount().Cursor)
+	}
 }

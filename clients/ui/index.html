@@ -294,6 +294,22 @@ function mountBackendInfo(m) {
   return `<div class="hint">Backend: ${escapeHTML(m.backend)}${capsText}</div>`;
 }
 
+// Problems the user should look at: files kept twice, and server changes
+// that could not be applied and were skipped (Resync rebuilds the folder).
+function mountIssues(m) {
+  const issues = m.issues || [];
+  if (!issues.length) return "";
+  const label = (k) => k === "conflict" ? "Kept both copies" : "Not applied";
+  return `<div class="panel" style="margin-top:8px">
+    <div class="between"><strong>${issues.length} ${issues.length === 1 ? "item needs" : "items need"} your attention</strong>
+      <button data-dismiss="${escapeHTML(m.id)}">Dismiss</button></div>
+    ${issues.slice(0, 10).map((i) => `<div class="hint" style="margin-top:6px">
+      <strong>${label(i.kind)}</strong> &middot; ${escapeHTML(new Date(i.time).toLocaleString())}<br>
+      ${escapeHTML(i.message)}</div>`).join("")}
+    ${issues.length > 10 ? `<div class="hint">and ${issues.length - 10} more in the activity log.</div>` : ""}
+  </div>`;
+}
+
 function renderMounts(mounts) {
   const el = $("mounts");
   if (!mounts.length) {
@@ -314,9 +330,11 @@ function renderMounts(mounts) {
           </div>
           ${mountProgress(m)}
           ${mountBackendInfo(m)}
+          ${mountIssues(m)}
         </div>
         <div class="row">
           ${m.canFreeUpSpace ? `<button data-free-up-space="${escapeHTML(m.id)}">Free up space</button>` : ""}
+          <button data-resync="${escapeHTML(m.id)}" title="Rebuild this folder from the server. Local files are kept.">Resync</button>
           <button class="danger" data-remove="${escapeHTML(m.id)}" data-mode="${escapeHTML(m.mode)}">Remove</button>
         </div>
       </div>
@@ -333,6 +351,21 @@ function renderMounts(mounts) {
         : "Stop syncing this folder?\n\nFiles already on this computer are left alone.";
       if (!confirm(message)) return;
       try { await api("DELETE", "/api/mounts/" + encodeURIComponent(b.dataset.remove)); await refresh(); }
+      catch (e) { show("err", e.message); }
+    };
+  });
+
+  el.querySelectorAll("[data-resync]").forEach((b) => {
+    b.onclick = async () => {
+      if (!confirm("Resync this folder?\n\nIt is rebuilt from the server. Local files are kept; one that differs from the server is kept twice.")) return;
+      try { await api("POST", "/api/mounts/" + encodeURIComponent(b.dataset.resync) + "/resync"); show("ok", "Resyncing."); await refresh(); }
+      catch (e) { show("err", e.message); }
+    };
+  });
+
+  el.querySelectorAll("[data-dismiss]").forEach((b) => {
+    b.onclick = async () => {
+      try { await api("DELETE", "/api/mounts/" + encodeURIComponent(b.dataset.dismiss) + "/issues"); await refresh(); }
       catch (e) { show("err", e.message); }
     };
   });

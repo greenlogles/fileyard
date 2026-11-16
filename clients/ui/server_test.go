@@ -47,6 +47,14 @@ func (f *fakeState) SignInWithBrowser(_ context.Context, url string) (string, er
 	}
 	return url + "/oauth/desktop/authorize?x=1", nil
 }
+func (f *fakeState) ResyncMount(_ context.Context, id string) error {
+	f.lastCall = "resync:" + id
+	return nil
+}
+func (f *fakeState) DismissIssues(_ context.Context, id string) error {
+	f.lastCall = "dismiss:" + id
+	return nil
+}
 func (f *fakeState) CancelSignIn(context.Context) error {
 	f.lastCall = "signin-cancel"
 	return nil
@@ -307,6 +315,25 @@ func TestBrowserSignInReturnsThePageItOpened(t *testing.T) {
 
 	if w := req(t, h, "POST", "/api/signin/browser", s.Token(), "127.0.0.1:1234", `{"serverUrl":""}`); w.Code != http.StatusBadRequest {
 		t.Errorf("an empty server address = %d, want 400", w.Code)
+	}
+}
+
+func TestResyncAndDismissRouteToTheMount(t *testing.T) {
+	s, st, h := newTestServer(t)
+	if w := req(t, h, "POST", "/api/mounts/m%201/resync", s.Token(), "127.0.0.1:1234", ""); w.Code != http.StatusOK {
+		t.Fatalf("resync = %d, body %s", w.Code, w.Body.String())
+	}
+	if st.lastCall != "resync:m 1" {
+		t.Errorf("state called with %q", st.lastCall)
+	}
+	if w := req(t, h, "DELETE", "/api/mounts/m1/issues", s.Token(), "127.0.0.1:1234", ""); w.Code != http.StatusOK {
+		t.Fatalf("dismiss = %d", w.Code)
+	}
+	if st.lastCall != "dismiss:m1" {
+		t.Errorf("state called with %q", st.lastCall)
+	}
+	if w := req(t, h, "POST", "/api/mounts/m1/resync", "", "127.0.0.1:1234", ""); w.Code != http.StatusUnauthorized {
+		t.Errorf("resync without the local token = %d, want 401", w.Code)
 	}
 }
 

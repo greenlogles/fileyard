@@ -385,3 +385,18 @@ type Backend interface {
 	// "cfapi" rather than "the Windows one".
 	Name() string
 }
+
+// Notice is something a backend did on its own that the user should hear
+// about -- above all a local file moved aside so the server's could take its
+// name. The engine passes notices on to the settings window.
+type Notice struct {
+	Kind    string // "conflict"
+	Path    string
+	Message string
+}
+
+// Notifier is implemented by a backend that can produce notices. The engine
+// sets the handler once, before syncing starts.
+type Notifier interface {
+	SetNotify(func(Notice))
+}

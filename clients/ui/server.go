@@ -109,6 +109,11 @@ type State interface {
 	// error, for a mount whose backend has no such capability -- see the
 	// implementation's own comment on why.
 	FreeUpSpace(ctx context.Context, id string) error
+	// ResyncMount rebuilds one folder from the server with a full walk,
+	// keeping local files. It is the way out after a change was skipped.
+	ResyncMount(ctx context.Context, id string) error
+	// DismissIssues clears one folder's list of problems.
+	DismissIssues(ctx context.Context, id string) error
 	// SyncNow interrupts every running mount's poll wait so it starts syncing
 	// immediately rather than at its next scheduled tick. A mount with
 	// nothing to kick (not yet started, or stopped) is skipped, not an
@@ -185,6 +190,18 @@ type MountView struct {
 	PartialHydration bool   `json:"partialHydration"`
 	Dehydration      bool   `json:"dehydration"`
 	Pinning          bool   `json:"pinning"`
+	// Issues are problems the user should see, newest first: a file kept
+	// twice because both sides changed it, or a server change that could not
+	// be applied here and was skipped.
+	Issues []IssueView `json:"issues"`
+}
+
+// IssueView is one problem shown under a folder.
+type IssueView struct {
+	Time    time.Time `json:"time"`
+	Kind    string    `json:"kind"` // conflict or skipped
+	Path    string    `json:"path"`
+	Message string    `json:"message"`
 }
 
 // SpaceView is one space the account can see.
@@ -301,6 +318,8 @@ func (s *Server) handler() http.Handler {
 	mux.HandleFunc("POST /api/mounts", s.guard(s.handleAddMount))
 	mux.HandleFunc("DELETE /api/mounts/{id}", s.guard(s.handleRemoveMount))
 	mux.HandleFunc("POST /api/mounts/{id}/free-up-space", s.guard(s.handleFreeUpSpace))
+	mux.HandleFunc("POST /api/mounts/{id}/resync", s.guard(s.handleResync))
+	mux.HandleFunc("DELETE /api/mounts/{id}/issues", s.guard(s.handleDismissIssues))
 	mux.HandleFunc("POST /api/sync-now", s.guard(s.handleSyncNow))
 	mux.HandleFunc("GET /api/logs", s.guard(s.handleLogs))
 	mux.HandleFunc("PUT /api/debug-logging", s.guard(s.handleDebugLogging))
@@ -519,6 +538,22 @@ func (s *Server) handleRemoveMount(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleFreeUpSpace(w http.ResponseWriter, r *http.Request) {
 	if err := s.state.FreeUpSpace(r.Context(), r.PathValue("id")); err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
+}
+
+func (s *Server) handleResync(w http.ResponseWriter, r *http.Request) {
+	if err := s.state.ResyncMount(r.Context(), r.PathValue("id")); err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
+}
+
+func (s *Server) handleDismissIssues(w http.ResponseWriter, r *http.Request) {
+	if err := s.state.DismissIssues(r.Context(), r.PathValue("id")); err != nil {
 		writeErr(w, http.StatusBadRequest, err.Error())
 		return
 	}

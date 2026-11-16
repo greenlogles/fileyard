@@ -165,6 +165,14 @@ func (c *LocalClient) FreeUpSpace(ctx context.Context, id string) error {
 	return c.call(ctx, http.MethodPost, "/api/mounts/"+url.PathEscape(id)+"/free-up-space", nil, nil)
 }
 
+func (c *LocalClient) ResyncMount(ctx context.Context, id string) error {
+	return c.call(ctx, http.MethodPost, "/api/mounts/"+url.PathEscape(id)+"/resync", nil, nil)
+}
+
+func (c *LocalClient) DismissIssues(ctx context.Context, id string) error {
+	return c.call(ctx, http.MethodDelete, "/api/mounts/"+url.PathEscape(id)+"/issues", nil, nil)
+}
+
 func (c *LocalClient) SyncNow(ctx context.Context) error {
 	return c.call(ctx, http.MethodPost, "/api/sync-now", nil, nil)
 }

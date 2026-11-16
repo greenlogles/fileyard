@@ -142,7 +142,7 @@ func (n *nativeSettings) foldersPage() []Widget {
 		Label{Text: "Synced folders"}, ListBox{AssignTo: &n.mounts, OnCurrentIndexChanged: n.updateProgress},
 		Label{AssignTo: &n.progressLabel, Text: "Choose a folder to see its progress."},
 		ProgressBar{AssignTo: &n.progress, MinValue: 0, MaxValue: 1},
-		Composite{Layout: HBox{}, Children: []Widget{PushButton{Text: "Remove selected", OnClicked: n.removeMount}, PushButton{Text: "Free up space", OnClicked: n.freeUpSpace}, PushButton{Text: "Sync now", OnClicked: n.syncNow}, PushButton{Text: "Refresh", OnClicked: n.refresh}}},
+		Composite{Layout: HBox{}, Children: []Widget{PushButton{Text: "Remove selected", OnClicked: n.removeMount}, PushButton{Text: "Free up space", OnClicked: n.freeUpSpace}, PushButton{Text: "Show problems", OnClicked: n.showIssues}, PushButton{Text: "Resync", OnClicked: n.resyncMount}, PushButton{Text: "Sync now", OnClicked: n.syncNow}, PushButton{Text: "Refresh", OnClicked: n.refresh}}},
 		Label{Text: "Add a folder"},
 		Composite{Layout: Grid{Columns: 2}, Children: []Widget{
 			Label{Text: "Space:"}, ComboBox{AssignTo: &n.spaces},
@@ -285,6 +285,9 @@ func (n *nativeSettings) applyMounts(mounts []ui.MountView) {
 			detail = " — " + detail
 		}
 		items[i] = m.SpaceName + prefix + " — " + m.LocalPath + " — " + m.State + detail
+		if len(m.Issues) > 0 {
+			items[i] += fmt.Sprintf(" — %d need attention", len(m.Issues))
+		}
 		if m.ID == selectedID {
 			selected = i
 		}
@@ -546,6 +549,54 @@ func (n *nativeSettings) freeUpSpace() {
 	}
 	n.withClient(func(ctx context.Context) error { return n.client.FreeUpSpace(ctx, m.ID) }, n.showError)
 }
+// showIssues lists the selected folder's problems: files kept twice, and
+// server changes skipped because they could not be applied here.
+func (n *nativeSettings) showIssues() {
+	m, ok := n.selectedMount()
+	if !ok {
+		n.showError(fmt.Errorf("choose a synced folder"))
+		return
+	}
+	if len(m.Issues) == 0 {
+		walk.MsgBox(n.mw, "FileYard Sync", "Nothing needs your attention in this folder.", walk.MsgBoxOK|walk.MsgBoxIconInformation)
+		return
+	}
+	var b strings.Builder
+	for i, is := range m.Issues {
+		if i == 10 {
+			fmt.Fprintf(&b, "...and %d more in the activity log.\r\n", len(m.Issues)-10)
+			break
+		}
+		label := "Not applied"
+		if is.Kind == "conflict" {
+			label = "Kept both copies"
+		}
+		fmt.Fprintf(&b, "%s (%s)\r\n%s\r\n\r\n", label, is.Time.Local().Format("2006-01-02 15:04"), is.Message)
+	}
+	b.WriteString("Clear this list?")
+	if walk.MsgBox(n.mw, "Needs your attention", b.String(), walk.MsgBoxYesNo|walk.MsgBoxIconWarning) == 6 {
+		n.withClient(func(ctx context.Context) error { return n.client.DismissIssues(ctx, m.ID) }, func(err error) {
+			n.showError(err)
+			n.refresh()
+		})
+	}
+}
+
+func (n *nativeSettings) resyncMount() {
+	m, ok := n.selectedMount()
+	if !ok {
+		n.showError(fmt.Errorf("choose a synced folder"))
+		return
+	}
+	if walk.MsgBox(n.mw, "Resync folder", "Rebuild this folder from the server? Local files are kept; one that differs from the server is kept twice.", walk.MsgBoxYesNo|walk.MsgBoxIconQuestion) != 6 {
+		return
+	}
+	n.withClient(func(ctx context.Context) error { return n.client.ResyncMount(ctx, m.ID) }, func(err error) {
+		n.showError(err)
+		n.refresh()
+	})
+}
+
 func (n *nativeSettings) syncNow() {
 	n.withClient(func(ctx context.Context) error { return n.client.SyncNow(ctx) }, n.showError)
 }

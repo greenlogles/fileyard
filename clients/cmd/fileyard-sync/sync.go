@@ -44,11 +44,33 @@ type runner struct {
 	completed int
 	total     int
 	current   string
+	issues    []core.Issue
 }
 
 type runStatus struct {
 	state, detail, current string
 	completed, total       int
+	issues                 []core.Issue
+}
+
+// maxIssues bounds what one folder remembers; the oldest go first. Kept in
+// memory only: the log has the full history, and a restart clearing the list
+// is better than one that grows forever.
+const maxIssues = 50
+
+func (r *runner) addIssue(i core.Issue) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.issues = append(r.issues, i)
+	if len(r.issues) > maxIssues {
+		r.issues = r.issues[len(r.issues)-maxIssues:]
+	}
+}
+
+func (r *runner) clearIssues() {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.issues = nil
 }
 
 func (r *runner) set(state, detail string) {
@@ -89,7 +111,7 @@ func (r *runner) status() runStatus {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	return runStatus{state: r.state, detail: r.detail, current: r.current,
-		completed: r.completed, total: r.total}
+		completed: r.completed, total: r.total, issues: append([]core.Issue(nil), r.issues...)}
 }
 
 // reconcile brings the running engines in line with the configuration.
@@ -264,6 +286,7 @@ func (d *daemon) startRunner(ctx context.Context, m core.Mount, client *core.Cli
 		d.record(err)
 	}
 	engine.OnProgress = r.progress
+	engine.OnIssue = r.addIssue
 
 	if err := volume.Start(runCtx); err != nil {
 		r.set("error", err.Error())

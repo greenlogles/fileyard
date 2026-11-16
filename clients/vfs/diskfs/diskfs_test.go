@@ -632,3 +632,82 @@ func TestPathStatusAgreesWithTheScan(t *testing.T) {
 		t.Error("PathStatus accepted a path escaping the mount")
 	}
 }
+
+// The journal reports a rename this machine already made -- the client's own,
+// echoed back. Applying it again must succeed and keep the tracking right.
+func TestRenameAlreadyAppliedLocallySucceeds(t *testing.T) {
+	v, _, root := newVolume(t, map[string]string{"one.txt": "one"})
+	ctx := context.Background()
+	if err := v.CreatePlaceholder(ctx, item("one.txt", "e1", 3)); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(filepath.Join(root, "one.txt"), filepath.Join(root, "two.txt")); err != nil {
+		t.Fatal(err)
+	}
+	if err := v.RenamePlaceholder(ctx, "file-1", "one.txt", "two.txt"); err != nil {
+		t.Fatalf("an already-applied rename failed: %v", err)
+	}
+	changes, err := v.ScanLocal(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(changes) != 0 {
+		t.Errorf("after an echoed rename the scan reported %+v", changes)
+	}
+}
+
+func TestRenameWithNothingLocalReportsNotFound(t *testing.T) {
+	v, _, _ := newVolume(t, nil)
+	err := v.RenamePlaceholder(context.Background(), "file-1", "gone.txt", "also-gone.txt")
+	if !errors.Is(err, vfs.ErrNotFound) {
+		t.Fatalf("err = %v, want vfs.ErrNotFound so the engine creates it", err)
+	}
+}
+
+// A local file the user made under the incoming name must survive: os.Rename
+// would replace it silently.
+func TestRenameOntoAnUntrackedLocalFileKeepsBoth(t *testing.T) {
+	v, _, root := newVolume(t, map[string]string{"one.txt": "server"})
+	ctx := context.Background()
+	if err := v.CreatePlaceholder(ctx, item("one.txt", "e1", 6)); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "two.txt"), []byte("mine"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var notices []vfs.Notice
+	v.SetNotify(func(n vfs.Notice) { notices = append(notices, n) })
+
+	if err := v.RenamePlaceholder(ctx, "file-1", "one.txt", "two.txt"); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := os.ReadFile(filepath.Join(root, "two.txt")); string(got) != "server" {
+		t.Errorf("two.txt holds %q, want the renamed server file", got)
+	}
+	if len(notices) != 1 || notices[0].Kind != "conflict" {
+		t.Fatalf("notices = %+v, want one conflict", notices)
+	}
+	if got, err := os.ReadFile(filepath.Join(root, filepath.FromSlash(notices[0].Path))); err != nil || string(got) != "mine" {
+		t.Fatalf("the local file was not kept at %q: %q, %v", notices[0].Path, got, err)
+	}
+}
+
+// A tracked file in the way is refused rather than moved: its server copy
+// would have to move too.
+func TestRenameOntoATrackedFileIsRefused(t *testing.T) {
+	v, _, root := newVolume(t, map[string]string{"one.txt": "1", "two.txt": "2"})
+	ctx := context.Background()
+	for _, p := range []string{"one.txt", "two.txt"} {
+		if err := v.CreatePlaceholder(ctx, item(p, "e-"+p, 1)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := v.RenamePlaceholder(ctx, "file-1", "one.txt", "two.txt"); err == nil {
+		t.Fatal("a rename onto a synced file succeeded")
+	}
+	for p, want := range map[string]string{"one.txt": "1", "two.txt": "2"} {
+		if got, _ := os.ReadFile(filepath.Join(root, p)); string(got) != want {
+			t.Errorf("%s = %q, want %q untouched", p, got, want)
+		}
+	}
+}

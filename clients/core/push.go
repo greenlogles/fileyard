@@ -228,6 +228,9 @@ func (p *push) fork(ctx context.Context, local, remote string, server *Entry) er
 	}
 	p.engine.log.Warn("both copies of a file changed; kept both",
 		"path", local, "conflicted copy", forked.Path)
+	p.engine.reportIssue(Issue{Kind: "conflict", Path: forked.Path, Message: fmt.Sprintf(
+		"%s changed both here and on the server. This computer's version was kept as %s; compare them and delete the one you do not need.",
+		local, forked.Path)})
 
 	if server == nil {
 		return nil
@@ -353,6 +356,9 @@ func (e *Engine) resolveLocalEdit(ctx context.Context, item vfs.Item) error {
 	}
 	e.log.Warn("this computer and the server both changed a file; kept both",
 		"path", item.Path, "conflicted copy", forked.Path)
+	e.reportIssue(Issue{Kind: "conflict", Path: forked.Path, Message: fmt.Sprintf(
+		"%s changed both here and on the server. This computer's version was kept as %s; compare them and delete the one you do not need.",
+		item.Path, forked.Path)})
 
 	return tree.Overwrite(ctx, item)
 }

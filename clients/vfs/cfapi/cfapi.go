@@ -32,6 +32,7 @@ var (
 	_ vfs.Volume           = (*Volume)(nil)
 	_ vfs.LocalEditApplier = (*Volume)(nil)
 	_ vfs.LocalReconciler  = (*Volume)(nil)
+	_ vfs.Notifier         = (*Volume)(nil)
 	_ vfs.Uninstaller      = (*Volume)(nil)
 	_ vfs.SpaceReclaimer   = (*Volume)(nil)
 )
@@ -78,6 +79,8 @@ type Volume struct {
 	// settle holds paths the folder watcher and close notifications report
 	// until they stop changing -- see watch_windows.go and settle.go.
 	settle *settler
+	// notify passes notices to the engine; see vfs.Notifier.
+	notify func(vfs.Notice)
 
 	// state is where v.items is persisted between process restarts -- see
 	// loadState/saveStateLocked. Empty disables persistence (cmd/cfapi-volume-probe
@@ -598,6 +601,27 @@ func (v *Volume) RenamePlaceholder(ctx context.Context, id, from, to string) err
 	if fromRel == "" || toRel == "" || fromRel == toRel {
 		return nil
 	}
+	fromInfo, fromErr := os.Lstat(v.native(fromRel))
+	toInfo, toErr := os.Lstat(v.native(toRel))
+	switch {
+	case fromErr != nil && toErr == nil:
+		// Already where the server says it is: most often this client's own
+		// rename, coming back through the journal. Applying a change twice
+		// must be harmless, so only the tracking follows.
+		v.log.Debug("rename already applied locally", "from", fromRel, "to", toRel)
+		v.moveTracking(id, fromRel, toRel)
+		return nil
+	case fromErr != nil:
+		// Nothing local under either name. The engine creates it fresh.
+		return fmt.Errorf("%w: %s", vfs.ErrNotFound, fromRel)
+	case toErr == nil && !os.SameFile(fromInfo, toInfo):
+		// Something else already has the new name here. Neither copy is ours
+		// to discard: the local one moves aside under a conflicted-copy name,
+		// is uploaded from there like any new file, and the user decides.
+		if err := v.moveAside(toRel); err != nil {
+			return err
+		}
+	}
 	if err := v.ensureParents(path.Dir(toRel)); err != nil {
 		return err
 	}
@@ -610,7 +634,12 @@ func (v *Volume) RenamePlaceholder(ctx context.Context, id, from, to string) err
 	if err := os.Rename(v.native(fromRel), v.native(toRel)); err != nil {
 		return fmt.Errorf("move %s to %s: %w", fromRel, toRel, err)
 	}
+	v.moveTracking(id, fromRel, toRel)
+	return nil
+}
 
+// moveTracking re-keys v.items for a rename, descendants included.
+func (v *Volume) moveTracking(id, fromRel, toRel string) {
 	v.mu.Lock()
 	defer v.mu.Unlock()
 	for p, it := range v.items {
@@ -627,7 +656,50 @@ func (v *Volume) RenamePlaceholder(ctx context.Context, id, from, to string) err
 	if err := v.saveStateLocked(); err != nil {
 		v.log.Warn("could not save the sync state", "path", v.state, "error", err)
 	}
+}
+
+// moveAside renames a local item out of the way of an incoming server rename.
+// Only an item this backend does not track: a tracked one would need its
+// server copy moved too, and guessing at that is how files are lost, so the
+// change is refused instead and the engine reports it.
+func (v *Volume) moveAside(rel string) error {
+	v.mu.Lock()
+	_, tracked := v.items[rel]
+	v.mu.Unlock()
+	if tracked {
+		return fmt.Errorf("%s already exists on this computer and is synced; rename or move it, then sync again", rel)
+	}
+	aside := vfs.LocalConflictName(rel, time.Now(), func(p string) bool {
+		_, err := os.Lstat(v.native(p))
+		return err == nil
+	})
+	if err := os.Rename(v.native(rel), v.native(aside)); err != nil {
+		return fmt.Errorf("move %s aside: %w", rel, err)
+	}
+	v.log.Warn("a local file had the name the server gave another file; kept both",
+		"path", rel, "local copy now at", aside)
+	v.notifyUser(vfs.Notice{Kind: "conflict", Path: aside,
+		Message: fmt.Sprintf("%s on this computer was renamed to %s, because the server gave its name to another file. Both are kept; compare them and delete the one you do not need.", rel, aside)})
+	// Untracked, so the watcher reports it under its new name and it is
+	// uploaded like any new file.
+	v.settle.observe(aside)
 	return nil
+}
+
+// SetNotify implements vfs.Notifier.
+func (v *Volume) SetNotify(f func(vfs.Notice)) {
+	v.mu.Lock()
+	v.notify = f
+	v.mu.Unlock()
+}
+
+func (v *Volume) notifyUser(n vfs.Notice) {
+	v.mu.Lock()
+	f := v.notify
+	v.mu.Unlock()
+	if f != nil {
+		f(n)
+	}
 }
 
 func (v *Volume) RemovePlaceholder(ctx context.Context, p string) error {

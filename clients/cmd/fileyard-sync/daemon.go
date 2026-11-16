@@ -237,6 +237,12 @@ func (d *daemon) mountViewsLocked() []ui.MountView {
 			caps = capable.Capabilities()
 		}
 
+		issues := make([]ui.IssueView, 0, len(rs.issues))
+		for i := len(rs.issues) - 1; i >= 0; i-- { // newest first
+			is := rs.issues[i]
+			issues = append(issues, ui.IssueView{Time: is.Time, Kind: is.Kind, Path: is.Path, Message: is.Message})
+		}
+
 		out = append(out, ui.MountView{
 			ID: m.ID, SpaceID: m.SpaceID, SpaceName: d.spaceNames[m.SpaceID],
 			Prefix: m.Prefix, LocalPath: m.LocalPath, Mode: string(m.Mode),
@@ -245,6 +251,7 @@ func (d *daemon) mountViewsLocked() []ui.MountView {
 			CanFreeUpSpace: canFreeUpSpace, Backend: backend,
 			Placeholders: caps.Placeholders, PartialHydration: caps.PartialHydration,
 			Dehydration: caps.Dehydration, Pinning: caps.Pinning,
+			Issues: issues,
 		})
 	}
 	return out
@@ -522,6 +529,59 @@ func (d *daemon) AddMount(ctx context.Context, req ui.MountRequest) error {
 	d.mu.Unlock()
 	d.reconcile(d.lifetime())
 	d.mu.Lock()
+	return nil
+}
+
+// ResyncMount rebuilds one folder from the server: the mount forgets its
+// position in the journal, and its engine restarts with a full walk. The walk
+// is the same idempotent pass a new folder makes, so local files are kept --
+// one that differs from the server is kept twice, as everywhere else. This is
+// the way out after a change had to be skipped.
+func (d *daemon) ResyncMount(ctx context.Context, id string) error {
+	d.mu.Lock()
+	found := false
+	for i := range d.cfg.Mounts {
+		if d.cfg.Mounts[i].ID == id {
+			d.cfg.Mounts[i].Synced = false
+			d.cfg.Mounts[i].Cursor = 0
+			found = true
+		}
+	}
+	var err error
+	if found {
+		err = d.save()
+	}
+	d.mu.Unlock()
+	if !found {
+		return fmt.Errorf("no folder with id %s", id)
+	}
+	if err != nil {
+		return err
+	}
+
+	// Stopped and started again rather than told to walk: the running
+	// engine holds its own copy of the mount, and a restart is the one path
+	// that is already correct.
+	d.runMu.Lock()
+	r := d.runners[id]
+	delete(d.runners, id)
+	d.runMu.Unlock()
+	if r != nil {
+		d.stopRunner(r)
+	}
+	d.log.Info("resyncing a folder from the server", "mount", id)
+	d.reconcile(d.lifetime())
+	return nil
+}
+
+// DismissIssues clears one folder's list of problems.
+func (d *daemon) DismissIssues(ctx context.Context, id string) error {
+	d.runMu.Lock()
+	r := d.runners[id]
+	d.runMu.Unlock()
+	if r != nil {
+		r.clearIssues()
+	}
 	return nil
 }
 

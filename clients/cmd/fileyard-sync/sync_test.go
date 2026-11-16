@@ -209,3 +209,46 @@ func TestSigningOutStopsEveryEngine(t *testing.T) {
 		t.Errorf("signing out discarded the user's folders: %+v", after.Mounts)
 	}
 }
+
+// Resync is the way out after a change was skipped: the folder forgets its
+// journal position and walks the server again, and its problem list starts
+// empty.
+func TestResyncRestartsTheFolderWithAFreshWalk(t *testing.T) {
+	d, _ := signedInDaemon(t)
+	if err := d.AddMount(context.Background(), ui.MountRequest{
+		SpaceID: "sp1", LocalPath: filepath.Join(t.TempDir(), "Photos"), Mode: "sync",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	st, _ := d.Status(context.Background())
+	id := st.Mounts[0].ID
+	waitForState(t, d, id, "idle")
+
+	d.runMu.Lock()
+	old := d.runners[id]
+	d.runMu.Unlock()
+	old.addIssue(core.Issue{Kind: "skipped", Path: "x.txt", Message: "could not apply"})
+	if st, _ := d.Status(context.Background()); len(st.Mounts[0].Issues) != 1 {
+		t.Fatalf("issues = %+v, want the one recorded", st.Mounts[0].Issues)
+	}
+
+	if err := d.ResyncMount(context.Background(), id); err != nil {
+		t.Fatal(err)
+	}
+	d.runMu.Lock()
+	fresh := d.runners[id]
+	d.runMu.Unlock()
+	if fresh == nil || fresh == old {
+		t.Fatal("the folder's engine was not restarted")
+	}
+	view := waitForState(t, d, id, "idle")
+	if len(view.Issues) != 0 {
+		t.Errorf("issues survived the resync: %+v", view.Issues)
+	}
+	if !view.Synced {
+		t.Error("the folder did not finish its fresh walk")
+	}
+	if err := d.ResyncMount(context.Background(), "no-such-folder"); err == nil {
+		t.Error("resyncing an unknown folder succeeded")
+	}
+}

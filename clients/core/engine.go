@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"net"
 	"path"
 	"time"
 
@@ -64,6 +65,16 @@ type Engine struct {
 	// drainLocalChanges applies this before reading the channel again.
 	early []vfs.LocalChange
 
+	// failKey and failCount track a journal entry that keeps failing, so it
+	// can be skipped and reported rather than blocking the mount forever.
+	failKey   string
+	failCount int
+
+	// OnIssue, when set, receives problems the user should see: a change
+	// skipped after repeated failures, or a file kept twice because both
+	// sides changed it. Like OnCycle it must not block.
+	OnIssue func(Issue)
+
 	// lastReconcile is when Reconcile last ran, for a vfs.LocalReconciler
 	// backend. Zero means never.
 	lastReconcile time.Time
@@ -103,6 +114,42 @@ type Engine struct {
 	kick chan struct{}
 }
 
+// Issue is something the user should know about and may need to act on.
+type Issue struct {
+	Time    time.Time
+	Kind    string // "conflict" (both copies kept) or "skipped" (not applied)
+	Path    string
+	Message string
+}
+
+func (e *Engine) reportIssue(i Issue) {
+	if i.Time.IsZero() {
+		i.Time = time.Now()
+	}
+	if e.OnIssue != nil {
+		e.OnIssue(i)
+	}
+}
+
+// maxApplyAttempts is how many cycles in a row one journal entry may fail
+// before it is skipped and reported. Three cycles is about a minute and a
+// half at the default poll interval.
+const maxApplyAttempts = 3
+
+// transient reports a failure that waiting can fix -- the server or the
+// network having a bad minute. Those are retried indefinitely and never
+// count towards skipping: skipping a change because the server was down
+// would leave the folder quietly different from the server.
+func transient(err error) bool {
+	var apiErr *APIError
+	if errors.As(err, &apiErr) {
+		return apiErr.Retryable()
+	}
+	var netErr net.Error
+	return errors.As(err, &netErr) || errors.Is(err, io.ErrUnexpectedEOF) ||
+		errors.Is(err, context.DeadlineExceeded) || errors.Is(err, vfs.ErrNotHydrated)
+}
+
 // Progress is one snapshot of work within a sync cycle.
 type Progress struct {
 	Phase     string // walking or syncing
@@ -125,7 +172,7 @@ func NewEngine(c *Client, m Mount, v vfs.Volume, store Store, log *slog.Logger) 
 	if log == nil {
 		log = slog.Default()
 	}
-	return &Engine{
+	e := &Engine{
 		client:       c,
 		volume:       v,
 		store:        store,
@@ -133,7 +180,15 @@ func NewEngine(c *Client, m Mount, v vfs.Volume, store Store, log *slog.Logger) 
 		mount:        m,
 		PollInterval: 30 * time.Second,
 		kick:         make(chan struct{}, 1),
-	}, nil
+	}
+	// A backend that acts on its own -- moving a local file aside so the
+	// server's can take its name -- reports it here, so the user hears of it.
+	if n, ok := v.(vfs.Notifier); ok {
+		n.SetNotify(func(n vfs.Notice) {
+			e.reportIssue(Issue{Kind: n.Kind, Path: n.Path, Message: n.Message})
+		})
+	}
+	return e, nil
 }
 
 // Mount returns the current mount state, including the cursor.
@@ -416,7 +471,30 @@ func (e *Engine) pollOnce(ctx context.Context) (bool, error) {
 			// next pass retries from here, which repeats a few already-applied
 			// changes -- harmless, because every Volume operation is required
 			// to be idempotent -- rather than skipping one.
-			return false, fmt.Errorf("apply %s of %q: %w", c.Kind, c.Path, err)
+			//
+			// Except for an entry that keeps failing for a reason waiting will
+			// not fix. Left alone it holds every later change hostage, so after
+			// maxApplyAttempts cycles it is skipped and shown to the user, who
+			// can resync the folder from the server.
+			wrapped := fmt.Errorf("apply %s of %q: %w", c.Kind, c.Path, err)
+			if ctx.Err() != nil || IsUnauthorized(err) || transient(err) {
+				return false, wrapped
+			}
+			key := fmt.Sprintf("%d/%d/%s/%s", since, i, c.Kind, c.Path)
+			if key == e.failKey {
+				e.failCount++
+			} else {
+				e.failKey, e.failCount = key, 1
+			}
+			if e.failCount < maxApplyAttempts {
+				return false, wrapped
+			}
+			e.log.Warn("skipping a server change that keeps failing",
+				"mount", e.mount.ID, "kind", c.Kind, "path", c.Path, "error", err)
+			e.reportIssue(Issue{Kind: "skipped", Path: c.Path, Message: fmt.Sprintf(
+				"The server's %s of this item could not be applied here: %v. "+
+					"Resync the folder to rebuild it from the server.", c.Kind, err)})
+			e.failKey, e.failCount = "", 0
 		}
 		e.reportProgress(Progress{Phase: "syncing", ItemsDone: i + 1,
 			Total: len(feed.Changes), Current: c.Path})
@@ -497,7 +575,16 @@ func (e *Engine) apply(ctx context.Context, c Change) error {
 			// The ordinary case, and the reason the journal reports renames at
 			// all: the file keeps its identity and whatever contents are
 			// already local, instead of being downloaded again.
-			return e.volume.RenamePlaceholder(ctx, c.FileID, oldLocal, local)
+			err := e.volume.RenamePlaceholder(ctx, c.FileID, oldLocal, local)
+			if !errors.Is(err, vfs.ErrNotFound) {
+				return err
+			}
+			// Nothing local under either name: create it fresh, which is
+			// what this change amounts to here.
+			return e.volume.CreatePlaceholder(ctx, vfs.Item{
+				ID: c.FileID, Path: local, Size: c.Size,
+				ModTime: c.ModTime, IsDir: c.IsDir, ETag: c.ETag,
+			})
 		default:
 			// Moved into this mount from outside its prefix. There is nothing
 			// local to rename, so it is a create here.
