@@ -271,6 +271,9 @@ func (d *daemon) startRunner(ctx context.Context, m core.Mount, client *core.Cli
 		return r
 	}
 	r.engine = engine
+	// Read under runMu, which SetPaused takes after storing: either this
+	// sees the new value, or SetPaused sees this runner.
+	engine.SetPaused(d.paused.Load())
 	engine.OnCycle = func(err error) {
 		switch {
 		case err == nil:

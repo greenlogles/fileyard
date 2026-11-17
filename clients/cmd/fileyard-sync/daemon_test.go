@@ -324,3 +324,42 @@ func TestLogsReportsAMissingFileWithoutFailing(t *testing.T) {
 		t.Error("the page would show an empty box with no explanation")
 	}
 }
+
+// A pause survives a restart, and folders that would otherwise read as idle
+// or busy say they are paused; an error is still shown as one.
+func TestPauseIsRememberedAndShown(t *testing.T) {
+	dir := t.TempDir()
+	log := slog.New(slog.NewTextHandler(io.Discard, nil))
+	d, err := newDaemon(dir, log)
+	if err != nil {
+		t.Fatal(err)
+	}
+	d.cfg.Mounts = []core.Mount{{ID: "a", Synced: true}, {ID: "b", Synced: true}}
+	busy := stoppedRunner("a", nil)
+	busy.state = "syncing"
+	broken := stoppedRunner("b", nil)
+	broken.state = "error"
+	d.runners["a"], d.runners["b"] = busy, broken
+
+	if err := d.SetPaused(context.Background(), true); err != nil {
+		t.Fatal(err)
+	}
+	st, _ := d.Status(context.Background())
+	if !st.Paused {
+		t.Error("Status.Paused = false after pausing")
+	}
+	if got := st.Mounts[0].State; got != "paused" {
+		t.Errorf("syncing folder state = %q, want paused", got)
+	}
+	if got := st.Mounts[1].State; got != "error" {
+		t.Errorf("failed folder state = %q, want error", got)
+	}
+
+	again, err := newDaemon(dir, log)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !again.cfg.Paused || !again.paused.Load() {
+		t.Error("the pause was not remembered across a restart")
+	}
+}

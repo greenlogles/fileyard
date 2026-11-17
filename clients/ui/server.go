@@ -116,6 +116,9 @@ type State interface {
 	// nothing to kick (not yet started, or stopped) is skipped, not an
 	// error.
 	SyncNow(ctx context.Context) error
+	// SetPaused stops or resumes syncing every folder, and is remembered
+	// across restarts. Online-only files still open while paused.
+	SetPaused(ctx context.Context, paused bool) error
 	// Logs returns the tail of the client's log, oldest line first. The Windows
 	// build has no console, so this page is the only place a user can see why
 	// something is not working -- and the only thing they can paste into a bug
@@ -135,6 +138,7 @@ type StatusReport struct {
 	// a client that is quietly doing nothing.
 	LastError    string `json:"lastError,omitempty"`
 	DebugLogging bool   `json:"debugLogging"`
+	Paused       bool   `json:"paused"`
 
 	// SigningIn is true while a browser sign-in waits for the browser;
 	// SignInURL is the page it opened, to offer again if no browser appeared.
@@ -157,7 +161,7 @@ type MountView struct {
 	Prefix    string `json:"prefix,omitempty"`
 	LocalPath string `json:"localPath"`
 	Mode      string `json:"mode"`
-	// State is idle, walking, syncing, or error.
+	// State is idle, walking, syncing, paused, or error.
 	State   string `json:"state"`
 	Detail  string `json:"detail,omitempty"`
 	Cursor  int64  `json:"cursor"`
@@ -318,6 +322,7 @@ func (s *Server) handler() http.Handler {
 	mux.HandleFunc("POST /api/mounts/{id}/resync", s.guard(s.handleResync))
 	mux.HandleFunc("DELETE /api/mounts/{id}/issues", s.guard(s.handleDismissIssues))
 	mux.HandleFunc("POST /api/sync-now", s.guard(s.handleSyncNow))
+	mux.HandleFunc("PUT /api/paused", s.guard(s.handlePaused))
 	mux.HandleFunc("GET /api/logs", s.guard(s.handleLogs))
 	mux.HandleFunc("PUT /api/debug-logging", s.guard(s.handleDebugLogging))
 
@@ -560,6 +565,21 @@ func (s *Server) handleDismissIssues(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleSyncNow(w http.ResponseWriter, r *http.Request) {
 	if err := s.state.SyncNow(r.Context()); err != nil {
 		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
+}
+
+func (s *Server) handlePaused(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Paused bool `json:"paused"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeErr(w, http.StatusBadRequest, "invalid request")
+		return
+	}
+	if err := s.state.SetPaused(r.Context(), req.Paused); err != nil {
+		writeErr(w, http.StatusInternalServerError, err.Error())
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})

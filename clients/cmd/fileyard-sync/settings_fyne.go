@@ -81,6 +81,7 @@ type settingsApp struct {
 	modeSelect    *widget.Select
 	localPath     *widget.Entry
 	prefix        *widget.Entry
+	pauseButton   *widget.Button
 
 	// Activity tab.
 	debug        *widget.Check
@@ -274,8 +275,10 @@ func (s *settingsApp) foldersPage() fyne.CanvasObject {
 	s.progressLabel = widget.NewLabel("Choose a folder to see its progress.")
 	s.progressLabel.Truncation = fyne.TextTruncateEllipsis
 
+	s.pauseButton = widget.NewButton("Pause syncing", s.togglePause)
 	actions := container.NewHBox(
 		widget.NewButton("Sync now", s.syncNow),
+		s.pauseButton,
 		widget.NewButton("Show problems", s.showIssues),
 		widget.NewButton("Free up space", s.freeUpSpace),
 		widget.NewButton("Resync", s.resyncMount),
@@ -391,6 +394,7 @@ func (s *settingsApp) poll() {
 				return
 			}
 			s.last = st
+			s.applyPaused(st)
 			s.applyMounts(st.Mounts)
 		})
 	}()
@@ -452,6 +456,7 @@ func (s *settingsApp) applyStatus(st ui.StatusReport, spaces []ui.SpaceView) {
 		s.spaceSelect.SetSelectedIndex(0)
 	}
 
+	s.applyPaused(st)
 	s.applyMounts(st.Mounts)
 	if st.LastError != "" && st.LastError != s.lastErr {
 		s.lastErr = st.LastError
@@ -461,6 +466,17 @@ func (s *settingsApp) applyStatus(st ui.StatusReport, spaces []ui.SpaceView) {
 		s.setupShown = true
 		s.setupDialog(st, spaces)
 	}
+}
+
+func (s *settingsApp) applyPaused(st ui.StatusReport) {
+	if st.Paused {
+		s.pauseButton.SetText("Resume syncing")
+		s.pauseButton.Importance = widget.HighImportance
+	} else {
+		s.pauseButton.SetText("Pause syncing")
+		s.pauseButton.Importance = widget.MediumImportance
+	}
+	s.pauseButton.Refresh()
 }
 
 func mountStateText(m ui.MountView) string {
@@ -828,6 +844,14 @@ func (s *settingsApp) resyncMount() {
 
 func (s *settingsApp) syncNow() {
 	s.background(s.client.SyncNow, s.showError)
+}
+
+func (s *settingsApp) togglePause() {
+	want := !s.last.Paused
+	s.background(func(ctx context.Context) error { return s.client.SetPaused(ctx, want) }, func(err error) {
+		s.showError(err)
+		s.poll()
+	})
 }
 
 func (s *settingsApp) setDebugLogging(enabled bool) {

@@ -142,7 +142,10 @@
         <div id="account"></div>
         <div class="path" id="server-url"></div>
       </div>
-      <button id="signout-btn">Sign out</button>
+      <div>
+        <button id="pause-btn">Pause syncing</button>
+        <button id="signout-btn">Sign out</button>
+      </div>
     </div>
 
     <div id="setup" hidden>
@@ -268,7 +271,7 @@ async function api(method, path, body) {
 }
 
 function badge(state) {
-  const cls = state === "error" ? "error" : state === "idle" ? "idle" : "syncing";
+  const cls = state === "error" ? "error" : (state === "idle" || state === "paused") ? "idle" : "syncing";
   return `<span class="badge ${cls}">${state}</span>`;
 }
 
@@ -410,6 +413,8 @@ async function refresh() {
   $("account").textContent = st.account || "Signed in";
   $("server-url").textContent = st.serverUrl || "";
   $("debug-logging").checked = !!st.debugLogging;
+  $("pause-btn").textContent = st.paused ? "Resume syncing" : "Pause syncing";
+  $("pause-btn").className = st.paused ? "primary" : "";
   $("mode").querySelector('option[value="virtual"]').disabled = !st.virtualSupported;
   renderMounts(st.mounts || []);
   if (st.lastError) show("err", st.lastError);
@@ -438,6 +443,19 @@ async function loadLogs(force) {
 }
 
 $("log-refresh").onclick = () => loadLogs(true);
+
+$("pause-btn").onclick = async () => {
+  const btn = $("pause-btn");
+  btn.disabled = true;
+  try {
+    await api("PUT", "/api/paused", {paused: !(lastStatus && lastStatus.paused)});
+    await refresh();
+  } catch (e) {
+    show("err", e.message);
+  } finally {
+    btn.disabled = false;
+  }
+};
 
 $("debug-logging").onchange = async () => {
   const input = $("debug-logging");

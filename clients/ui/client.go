@@ -177,6 +177,10 @@ func (c *LocalClient) SyncNow(ctx context.Context) error {
 	return c.call(ctx, http.MethodPost, "/api/sync-now", nil, nil)
 }
 
+func (c *LocalClient) SetPaused(ctx context.Context, paused bool) error {
+	return c.call(ctx, http.MethodPut, "/api/paused", map[string]bool{"paused": paused}, nil)
+}
+
 func (c *LocalClient) Logs(ctx context.Context, lines int) (LogView, error) {
 	var out LogView
 	err := c.call(ctx, http.MethodGet, "/api/logs?lines="+strconv.Itoa(lines), nil, &out)

@@ -12,6 +12,7 @@ import (
 	"runtime"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/greenlogles/fileyard/clients/core"
@@ -44,6 +45,9 @@ type daemon struct {
 	// is the order every other path has to follow.
 	runMu   sync.Mutex
 	runners map[string]*runner
+	// paused mirrors cfg.Paused for startRunner, which runs under runMu and
+	// so cannot take mu to read the config.
+	paused atomic.Bool
 
 	// runCtx is the daemon's own lifetime, held here because the engines are
 	// started from HTTP handlers whose request context ends with the response.
@@ -66,6 +70,7 @@ type config struct {
 	Account      string       `json:"account,omitempty"`
 	Mounts       []core.Mount `json:"mounts,omitempty"`
 	DebugLogging bool         `json:"debugLogging,omitempty"`
+	Paused       bool         `json:"paused,omitempty"`
 }
 
 func newDaemon(dir string, log *slog.Logger, levels ...*slog.LevelVar) (*daemon, error) {
@@ -78,6 +83,7 @@ func newDaemon(dir string, log *slog.Logger, levels ...*slog.LevelVar) (*daemon,
 	if err := d.load(); err != nil {
 		return nil, err
 	}
+	d.paused.Store(d.cfg.Paused)
 	if len(levels) > 0 {
 		d.logLevel = levels[0]
 		d.normalLogLevel = d.logLevel.Level()
@@ -163,6 +169,7 @@ func (d *daemon) Status(ctx context.Context) (ui.StatusReport, error) {
 		Account:      d.cfg.Account,
 		Mounts:       d.mountViewsLocked(),
 		DebugLogging: d.cfg.DebugLogging,
+		Paused:       d.cfg.Paused,
 
 		SigningIn:        d.login != nil,
 		SignInURL:        d.loginURL,
@@ -211,6 +218,14 @@ func (d *daemon) mountViewsLocked() []ui.MountView {
 		// rather than claiming to be up to date with a fraction of the files.
 		if state == "idle" && !m.Synced {
 			state = "walking"
+		}
+		// Overridden here rather than set on the runner: a cycle being
+		// cancelled may report one more progress after the pause.
+		if d.cfg.Paused {
+			switch state {
+			case "idle", "walking", "syncing", "starting":
+				state, detail = "paused", "Paused"
+			}
 		}
 
 		// Computed from the running runner, not from Mode: a virtual mount
@@ -797,6 +812,27 @@ func (d *daemon) SyncNow(ctx context.Context) error {
 		e.Kick()
 	}
 	return nil
+}
+
+// SetPaused pauses or resumes every running engine. Engines keep running
+// and volumes stay connected (see core.Engine.SetPaused), so an online-only
+// file still opens while paused. Remembered in the config: a pause the user
+// chose should not end because the computer restarted.
+func (d *daemon) SetPaused(ctx context.Context, paused bool) error {
+	d.mu.Lock()
+	d.cfg.Paused = paused
+	err := d.save()
+	d.paused.Store(paused)
+	d.runMu.Lock()
+	for _, r := range d.runners {
+		if r.engine != nil {
+			r.engine.SetPaused(paused)
+		}
+	}
+	d.runMu.Unlock()
+	d.mu.Unlock()
+	d.log.Info("sync paused changed", "paused", paused)
+	return err
 }
 
 // Save persists a mount's advancing cursor. Implements core.Store.

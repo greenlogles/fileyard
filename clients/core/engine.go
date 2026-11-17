@@ -113,6 +113,68 @@ type Engine struct {
 	// before the first is consumed collapses to the same one wake-up, which
 	// is correct -- there is only ever "a sync was requested," never a count.
 	kick chan struct{}
+
+	// pauseMu guards paused and cycleCancel. Pausing cancels the cycle in
+	// flight rather than letting it finish, because a first walk or a large
+	// upload can run for an hour and a pause that waits for it is not one.
+	pauseMu     sync.Mutex
+	paused      bool
+	cycleCancel context.CancelFunc
+}
+
+// errPaused is what an interrupted cycle returns; Run neither logs it nor
+// reports it through OnCycle, since nothing failed.
+var errPaused = errors.New("sync paused")
+
+// SetPaused stops or resumes syncing without stopping the engine or its
+// volume. The volume stays connected on purpose: an online-only file must
+// still open while sync is paused, and stopping a placeholder backend would
+// make every unhydrated file unreadable. Safe from any goroutine.
+func (e *Engine) SetPaused(paused bool) {
+	e.pauseMu.Lock()
+	e.paused = paused
+	if paused && e.cycleCancel != nil {
+		e.cycleCancel()
+	}
+	e.pauseMu.Unlock()
+	if !paused {
+		e.Kick()
+	}
+}
+
+// Paused reports whether SetPaused(true) is in effect.
+func (e *Engine) Paused() bool {
+	e.pauseMu.Lock()
+	defer e.pauseMu.Unlock()
+	return e.paused
+}
+
+// cycle runs one syncOnce that SetPaused can interrupt.
+func (e *Engine) cycle(ctx context.Context) error {
+	cctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	e.pauseMu.Lock()
+	if e.paused {
+		e.pauseMu.Unlock()
+		return errPaused
+	}
+	e.cycleCancel = cancel
+	e.pauseMu.Unlock()
+
+	err := e.syncOnce(cctx)
+
+	e.pauseMu.Lock()
+	e.cycleCancel = nil
+	interrupted := e.paused && cctx.Err() != nil && ctx.Err() == nil
+	e.pauseMu.Unlock()
+	if interrupted {
+		// The interrupted cycle may have taken local changes off the
+		// backend's channel and dropped them unapplied. A reconcile on the
+		// first cycle after resuming finds them again from disk.
+		e.lastReconcile = time.Time{}
+		return errPaused
+	}
+	return err
 }
 
 // Issue is something the user should know about and may need to act on.
@@ -204,14 +266,14 @@ func (e *Engine) Mount() Mount { return e.mount }
 // user is never told. That one stops.
 func (e *Engine) Run(ctx context.Context) error {
 	for {
-		err := e.syncOnce(ctx)
-		if e.OnCycle != nil && ctx.Err() == nil {
+		err := e.cycle(ctx)
+		if e.OnCycle != nil && ctx.Err() == nil && !errors.Is(err, errPaused) {
 			e.OnCycle(err)
 		}
 		switch {
 		case ctx.Err() != nil:
 			return ctx.Err()
-		case err == nil:
+		case err == nil, errors.Is(err, errPaused):
 		case IsUnauthorized(err):
 			return fmt.Errorf("the server rejected this client's credential: %w", err)
 		default:
@@ -219,10 +281,16 @@ func (e *Engine) Run(ctx context.Context) error {
 				"mount", e.mount.ID, "space", e.mount.SpaceID, "error", err)
 		}
 
+		// While paused there is no poll tick: only a resume (which kicks) or
+		// the end of ctx wakes this. Local changes are still collected.
+		var tick <-chan time.Time
+		if !e.Paused() {
+			tick = time.After(e.PollInterval)
+		}
 		select {
 		case <-ctx.Done():
 			return ctx.Err()
-		case <-time.After(e.PollInterval):
+		case <-tick:
 		case <-e.kick:
 		case c, open := <-e.localChanges:
 			if open {

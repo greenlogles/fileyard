@@ -88,6 +88,10 @@ func (f *fakeState) SyncNow(context.Context) error {
 	f.lastCall = "sync-now"
 	return nil
 }
+func (f *fakeState) SetPaused(_ context.Context, paused bool) error {
+	f.lastCall = "paused:" + strconv.FormatBool(paused)
+	return nil
+}
 func (f *fakeState) Logs(_ context.Context, lines int) (LogView, error) {
 	f.lastCall = "logs:" + strconv.Itoa(lines)
 	return LogView{Path: "/tmp/fileyard-sync.log", Lines: []string{"started"}}, nil
@@ -150,6 +154,7 @@ func TestTheAPIRequiresTheLocalToken(t *testing.T) {
 		{"DELETE", "/api/mounts/m1"},
 		{"GET", "/api/logs"},
 		{"PUT", "/api/debug-logging"},
+		{"PUT", "/api/paused"},
 	} {
 		w := req(t, h, c.method, c.path, "", "127.0.0.1:1234", "{}")
 		if w.Code != http.StatusUnauthorized {
@@ -166,6 +171,17 @@ func TestDebugLoggingCanBeChanged(t *testing.T) {
 	}
 	if st.lastCall != "debug:true" {
 		t.Errorf("call = %q, want debug:true", st.lastCall)
+	}
+}
+
+func TestSyncCanBePaused(t *testing.T) {
+	s, st, h := newTestServer(t)
+	w := req(t, h, "PUT", "/api/paused", s.Token(), "127.0.0.1:1234", `{"paused":true}`)
+	if w.Code != http.StatusOK {
+		t.Fatalf("pause = %d: %s", w.Code, w.Body.String())
+	}
+	if st.lastCall != "paused:true" {
+		t.Errorf("call = %q, want paused:true", st.lastCall)
 	}
 }
 

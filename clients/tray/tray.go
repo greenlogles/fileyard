@@ -88,6 +88,7 @@ func Run(ctx context.Context, opts Options) {
 		systray.AddSeparator()
 		openFolder := systray.AddMenuItem("Open folder", "Open the synced folder")
 		syncNow := systray.AddMenuItem("Sync now", "Check for changes immediately")
+		pause := systray.AddMenuItem("Pause syncing", "Stop transferring until you resume")
 		settings := systray.AddMenuItem("Settings…", "Open FileYard Sync settings")
 		systray.AddSeparator()
 		quit := systray.AddMenuItem("Quit", "Stop syncing and exit")
@@ -96,6 +97,7 @@ func Run(ctx context.Context, opts Options) {
 			status:     status,
 			openFolder: openFolder,
 			syncNow:    syncNow,
+			pause:      pause,
 			settings:   settings,
 			quit:       quit,
 		})
@@ -114,6 +116,7 @@ type menu struct {
 	status     *systray.MenuItem
 	openFolder *systray.MenuItem
 	syncNow    *systray.MenuItem
+	pause      *systray.MenuItem
 	settings   *systray.MenuItem
 	quit       *systray.MenuItem
 }
@@ -122,6 +125,9 @@ func loop(ctx context.Context, opts Options, m menu) {
 	// The path Open folder uses, kept from the last status read so a click does
 	// not have to wait for a request.
 	var folder string
+	// paused is the daemon's state as of the last refresh; a click asks for
+	// the opposite.
+	var paused bool
 
 	refresh := func() {
 		reqCtx, cancel := context.WithTimeout(ctx, 4*time.Second)
@@ -137,9 +143,24 @@ func loop(ctx context.Context, opts Options, m menu) {
 			systray.SetTooltip("FileYard Sync — not running")
 			m.openFolder.Disable()
 			m.syncNow.Disable()
+			m.pause.Disable()
 			return
 		}
-		m.syncNow.Enable()
+		paused = st.Paused
+		if paused {
+			m.pause.SetTitle("Resume syncing")
+			m.pause.SetTooltip("Start transferring again")
+			m.syncNow.Disable()
+		} else {
+			m.pause.SetTitle("Pause syncing")
+			m.pause.SetTooltip("Stop transferring until you resume")
+			m.syncNow.Enable()
+		}
+		if st.SignedIn {
+			m.pause.Enable()
+		} else {
+			m.pause.Disable()
+		}
 
 		title, tooltip := describe(st)
 		m.status.SetTitle(title)
@@ -204,6 +225,16 @@ func loop(ctx context.Context, opts Options, m menu) {
 			// default 3s) picks it up -- soon enough to feel immediate
 			// without adding a second timer here.
 
+		case <-m.pause.ClickedCh:
+			reqCtx, cancel := context.WithTimeout(ctx, 4*time.Second)
+			err := opts.Client.SetPaused(reqCtx, !paused)
+			cancel()
+			if err != nil {
+				opts.Log.Warn("could not change pause", "error", err)
+				continue
+			}
+			refresh()
+
 		case <-m.settings.ClickedCh:
 			var err error
 			if opts.OpenSettings != nil {
@@ -239,6 +270,9 @@ func describe(st ui.StatusReport) (title, tooltip string) {
 	}
 	if len(st.Mounts) == 0 {
 		return "No folders", "Open Settings to add a folder to sync"
+	}
+	if st.Paused {
+		return "Paused", "Nothing is transferred until you resume. Online-only files still open."
 	}
 
 	var syncing, errored, walking, pendingFiles int
