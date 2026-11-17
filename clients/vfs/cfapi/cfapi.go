@@ -89,6 +89,10 @@ type Volume struct {
 
 	mu    sync.Mutex
 	items map[string]vfs.Item // mount-relative slash path -> last known item
+	// dirty is set when items holds additions the state file does not; see
+	// saveSoonLocked.
+	dirty   bool
+	savedAt time.Time
 
 	fetchMu       sync.Mutex
 	activeFetches map[int64]context.CancelFunc
@@ -251,9 +255,8 @@ func (v *Volume) Stop(ctx context.Context) error {
 	if v.cancelMount != nil {
 		v.cancelMount()
 	}
-	// Belt and braces: every v.items mutation already saves (see
-	// saveStateLocked's callers), so this is only insurance against a save
-	// that failed earlier and never got retried.
+	// Flushes additions saveSoonLocked deferred, and retries any save that
+	// failed earlier.
 	v.mu.Lock()
 	saveErr := v.saveStateLocked()
 	v.mu.Unlock()
@@ -301,11 +304,28 @@ func (v *Volume) loadState() error {
 	return nil
 }
 
-// saveStateLocked writes v.items atomically. Called with v.mu held, from
-// every place that mutates v.items, on the same reasoning as diskfs's own
-// saveStateLocked: this file is the only thing standing between a restart
-// and every already-synced placeholder looking newly created, so it is
-// written on every change rather than periodically.
+// saveSoonLocked is for additions and updates; removals and renames call
+// saveStateLocked at once. Same asymmetry as diskfs: an addition lost to a
+// crash is a placeholder the state does not know, which Reconcile offers as
+// new and the engine settles by hash, while a lost removal would be reported
+// as the user deleting the file. Rewriting the whole file per placeholder
+// made the initial walk of an online-only mount quadratic. Called with mu held.
+func (v *Volume) saveSoonLocked() error {
+	v.dirty = true
+	if time.Since(v.savedAt) < stateSaveInterval {
+		return nil
+	}
+	return v.saveStateLocked()
+}
+
+// stateSaveInterval bounds how often saveSoonLocked rewrites the state file.
+const stateSaveInterval = 2 * time.Second
+
+// saveStateLocked writes v.items atomically. Called with v.mu held. Removals
+// and renames write it at once, additions at most every stateSaveInterval,
+// and Reconcile and Stop flush what is left: this file is the only thing
+// standing between a restart and every already-synced placeholder looking
+// newly created.
 func (v *Volume) saveStateLocked() error {
 	if v.state == "" {
 		return nil
@@ -321,7 +341,12 @@ func (v *Volume) saveStateLocked() error {
 	if err := os.WriteFile(tmp, payload, 0o600); err != nil {
 		return err
 	}
-	return os.Rename(tmp, v.state)
+	if err := os.Rename(tmp, v.state); err != nil {
+		return err
+	}
+	v.dirty = false
+	v.savedAt = time.Now()
+	return nil
 }
 
 var _ vfs.Uninstaller = (*Volume)(nil)
@@ -394,7 +419,7 @@ func (v *Volume) upsert(item vfs.Item) error {
 		}
 		v.mu.Lock()
 		v.items[rel] = item
-		saveErr := v.saveStateLocked()
+		saveErr := v.saveSoonLocked()
 		v.mu.Unlock()
 		if saveErr != nil {
 			v.log.Warn("could not save the sync state", "path", v.state, "error", saveErr)
@@ -410,7 +435,7 @@ func (v *Volume) upsert(item vfs.Item) error {
 	if wasTracked && alreadyExists && prev.ETag == item.ETag {
 		v.mu.Lock()
 		v.items[rel] = item
-		saveErr := v.saveStateLocked()
+		saveErr := v.saveSoonLocked()
 		v.mu.Unlock()
 		if saveErr != nil {
 			v.log.Warn("could not save the sync state", "path", v.state, "error", saveErr)
@@ -438,7 +463,7 @@ func (v *Volume) upsert(item vfs.Item) error {
 		} else {
 			v.mu.Lock()
 			v.items[rel] = item
-			if err := v.saveStateLocked(); err != nil {
+			if err := v.saveSoonLocked(); err != nil {
 				v.log.Warn("could not save the sync state", "path", v.state, "error", err)
 			}
 			v.mu.Unlock()
@@ -490,7 +515,7 @@ func (v *Volume) refreshPlaceholder(rel string, item vfs.Item) error {
 
 	v.mu.Lock()
 	v.items[rel] = item
-	if err := v.saveStateLocked(); err != nil {
+	if err := v.saveSoonLocked(); err != nil {
 		v.log.Warn("could not save the sync state", "path", v.state, "error", err)
 	}
 	v.mu.Unlock()
@@ -914,7 +939,7 @@ func (v *Volume) MarkSynced(ctx context.Context, item vfs.Item) error {
 		if fi, err := os.Stat(v.native(rel)); err == nil && fi.IsDir() {
 			v.mu.Lock()
 			v.items[rel] = item
-			saveErr := v.saveStateLocked()
+			saveErr := v.saveSoonLocked()
 			v.mu.Unlock()
 			if saveErr != nil {
 				v.log.Warn("could not save the sync state", "path", v.state, "error", saveErr)
@@ -954,7 +979,7 @@ func (v *Volume) adoptLocal(rel string, item vfs.Item) bool {
 	}
 	v.mu.Lock()
 	v.items[rel] = recorded
-	saveErr := v.saveStateLocked()
+	saveErr := v.saveSoonLocked()
 	v.mu.Unlock()
 	if saveErr != nil {
 		v.log.Warn("could not save the sync state", "path", v.state, "error", saveErr)
@@ -1004,7 +1029,7 @@ func (v *Volume) Overwrite(ctx context.Context, item vfs.Item) error {
 	if err := v.updateAndDehydrate(rel, item); err == nil {
 		v.mu.Lock()
 		v.items[rel] = item
-		if err := v.saveStateLocked(); err != nil {
+		if err := v.saveSoonLocked(); err != nil {
 			v.log.Warn("could not save the sync state", "path", v.state, "error", err)
 		}
 		v.mu.Unlock()
@@ -1046,6 +1071,11 @@ func (v *Volume) Overwrite(ctx context.Context, item vfs.Item) error {
 // Unverified: never run on real Windows. See doc.go.
 func (v *Volume) Reconcile(ctx context.Context) ([]vfs.LocalChange, error) {
 	v.mu.Lock()
+	if v.dirty {
+		if err := v.saveStateLocked(); err != nil {
+			v.log.Warn("could not save the sync state", "path", v.state, "error", err)
+		}
+	}
 	known := make(map[string]vfs.Item, len(v.items))
 	for p, it := range v.items {
 		known[p] = it
