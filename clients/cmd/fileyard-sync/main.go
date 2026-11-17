@@ -99,6 +99,7 @@ func run(args []string) error {
 	if err != nil {
 		return err
 	}
+	installDesktopIntegration(log)
 
 	control, err := ui.New(d, log)
 	if err != nil {

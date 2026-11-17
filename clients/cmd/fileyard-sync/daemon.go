@@ -735,6 +735,7 @@ func (d *daemon) RemoveMount(ctx context.Context, id string) error {
 			// Stops the engine for it. The files stay: removing a folder means
 			// stop managing this, and the UI says so before asking.
 			d.reconcile(d.lifetime())
+			unmarkFolder(m.LocalPath, d.log)
 
 			// A virtual mount reserves OS state beyond an ordinary directory --
 			// a registered Cloud Filter sync root -- that Stop deliberately

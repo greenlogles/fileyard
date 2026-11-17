@@ -298,6 +298,8 @@ func (d *daemon) startRunner(ctx context.Context, m core.Mount, client *core.Cli
 		return r
 	}
 
+	markFolder(m.LocalPath, d.log)
+
 	d.log.Info("syncing", "mount", m.ID, "space", m.SpaceID, "folder", m.LocalPath,
 		"mode", string(m.Mode))
 
