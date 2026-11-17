@@ -1,9 +1,10 @@
 # Build pipeline for Gitea Actions.
 #
-# Eight jobs. Three test the code -- against SQLite, against Postgres, and
+# Nine jobs. Three test the code -- against SQLite, against Postgres, and
 # against a real S3 server (SeaweedFS) -- and five build it: server binaries,
 # desktop clients, an Android debug APK, the container image, and a release
-# when a tag is pushed.
+# when a tag is pushed. A ninth, `changes`, lets a push to main skip the
+# Android build when clients/android is untouched.
 #
 # All three test jobs gate the image push, because publishing a `latest` that
 # fails its own suite is worse than publishing nothing. The binaries job is
@@ -337,15 +338,50 @@ jobs:
           path: dist/
           retention-days: 30
 
+  # Decides whether the android job runs. A push to main that touched nothing
+  # under clients/android skips it: it is the most expensive job here (an SDK
+  # download and a cold Gradle build) and nothing else depends on it. Tags,
+  # pull requests and manual runs always build, so the Play upload on a tag is
+  # unaffected. When the previous commit is unknown -- a new branch, a force
+  # push -- it builds rather than guess.
+  changes:
+    runs-on: ubuntu-latest
+    outputs:
+      android: ${{ steps.diff.outputs.android }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Detect Android changes
+        id: diff
+        env:
+          EVENT: ${{ github.event_name }}
+          BEFORE: ${{ github.event.before }}
+        run: |
+          set -eu
+          run=true
+          if [ "$EVENT" = push ] && [ "$GITHUB_REF_TYPE" = branch ] \
+             && ! printf '%s' "$BEFORE" | grep -q '^0*$' \
+             && git cat-file -e "${BEFORE}^{commit}" 2>/dev/null; then
+            if git diff --quiet "$BEFORE" "$GITHUB_SHA" -- \
+                 clients/android .gitea/workflows/build.yaml; then
+              run=false
+            fi
+          fi
+          echo "android=${run}" >>"$GITHUB_OUTPUT"
+          echo "android build: ${run}"
+
   # A debug APK to sideload, and the app's unit tests.
   #
-  # Not gated on anything and gating nothing: it fails for its own reasons -- a
+  # Gates nothing, and waits only on `changes`: it fails for its own reasons -- a
   # Kotlin compile error, a server field it reads changing shape -- and should
   # report those as early as it can. Nothing else in the pipeline waits for it,
   # and the release job does not publish it: this is a build to test with, not
   # one to hand to anyone else. Signing it for that is a separate decision.
   android:
-    needs: []
+    needs: [changes]
+    if: needs.changes.outputs.android == 'true'
     runs-on: ubuntu-latest
     env:
       # Inside the workspace because it is the one path guaranteed to exist and
