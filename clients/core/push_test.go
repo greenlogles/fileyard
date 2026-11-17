@@ -12,7 +12,9 @@ import (
 	"net/http/httptest"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/greenlogles/fileyard/clients/vfs"
 )
@@ -134,6 +136,40 @@ type spaceServer struct {
 	deleted []string
 	// unauthorized makes every call fail the way a revoked token does.
 	unauthorized bool
+	// downloads counts file downloads; peak is the most served at once, each
+	// held for downloadDelay so that overlapping ones can be seen.
+	downloads     atomic.Int32
+	inflight      atomic.Int32
+	peak          atomic.Int32
+	downloadDelay time.Duration
+	// gone lists files that are listed but whose download is refused.
+	gone map[string]bool
+}
+
+// download is served without holding mu for the whole request, unlike every
+// other route, so concurrent downloads actually overlap.
+func (s *spaceServer) download(w http.ResponseWriter, r *http.Request) {
+	s.mu.Lock()
+	p := r.URL.Query().Get("path")
+	body, ok := s.files[p]
+	ok = ok && !s.gone[p]
+	s.mu.Unlock()
+	if !ok {
+		w.WriteHeader(http.StatusNotFound)
+		json.NewEncoder(w).Encode(map[string]string{"error": "not found"})
+		return
+	}
+	s.downloads.Add(1)
+	n := s.inflight.Add(1)
+	defer s.inflight.Add(-1)
+	for {
+		old := s.peak.Load()
+		if n <= old || s.peak.CompareAndSwap(old, n) {
+			break
+		}
+	}
+	time.Sleep(s.downloadDelay)
+	io.WriteString(w, body)
 }
 
 type write struct {
@@ -157,6 +193,10 @@ func (s *spaceServer) entry(p string) Entry {
 func (s *spaceServer) start(t *testing.T) *Client {
 	t.Helper()
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodGet && strings.HasSuffix(r.URL.Path, "/file") {
+			s.download(w, r)
+			return
+		}
 		s.mu.Lock()
 		defer s.mu.Unlock()
 		if s.unauthorized {

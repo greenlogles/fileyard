@@ -67,6 +67,12 @@ const tmpDir = ".fileyard-tmp"
 // for downloaders and editors that do not use a recognized temporary suffix.
 const settledScans = 3
 
+// stateSaveInterval bounds how often recording a newly synced item rewrites
+// the state file, which is one JSON document of every tracked path. Rewriting
+// it per item made a first sync quadratic: 10,000 files spent 36s in state
+// writes alone, a 30,000-file space several minutes.
+const stateSaveInterval = 2 * time.Second
+
 // The engine only pushes through vfs.LocalTree. A missing method here would
 // not fail to compile anywhere else -- it would leave a client that downloads
 // and never uploads, quietly.
@@ -95,6 +101,10 @@ type Volume struct {
 	pending map[string]pendingRecord
 	// notify passes notices to the engine; see vfs.Notifier.
 	notify func(vfs.Notice)
+	// dirty is set when known holds additions the state file does not; see
+	// saveSoonLocked.
+	dirty   bool
+	savedAt time.Time
 }
 
 // record is one tracked item. The local size and mtime are read back from the
@@ -443,6 +453,14 @@ func (v *Volume) ScanLocal(ctx context.Context) ([]vfs.LocalChange, error) {
 	if err != nil || !info.IsDir() {
 		return nil, fmt.Errorf("%w: %s", ErrRootMissing, v.root)
 	}
+	v.mu.Lock()
+	if v.dirty {
+		if err := v.saveStateLocked(); err != nil {
+			v.mu.Unlock()
+			return nil, err
+		}
+	}
+	v.mu.Unlock()
 
 	found := map[string]os.FileInfo{}
 	walkErr := filepath.WalkDir(v.root, func(p string, d os.DirEntry, err error) error {
@@ -677,8 +695,12 @@ func (v *Volume) ensureParents(rel string) error {
 			break
 		}
 		v.known[p] = record{IsDir: true}
+		v.dirty = true
 	}
-	return v.saveStateLocked()
+	if !v.dirty {
+		return nil
+	}
+	return v.saveSoonLocked()
 }
 
 // forgetSubtreeLocked drops a path and everything beneath it. Called with mu
@@ -705,6 +727,20 @@ func (v *Volume) remember(rel string, item vfs.Item, info os.FileInfo) error {
 	v.mu.Lock()
 	defer v.mu.Unlock()
 	v.known[rel] = rec
+	return v.saveSoonLocked()
+}
+
+// saveSoonLocked is for additions and updates only; removals and renames save
+// at once. The asymmetry is the point: an addition lost to a crash is a file
+// on disk the state does not know, which the scan offers as new and the
+// engine settles by hash with no transfer, while a lost removal leaves a
+// record of a file that is gone, which the scan reports as the user deleting
+// it -- and that delete would reach the server. Called with mu held.
+func (v *Volume) saveSoonLocked() error {
+	v.dirty = true
+	if time.Since(v.savedAt) < stateSaveInterval {
+		return nil
+	}
 	return v.saveStateLocked()
 }
 
@@ -736,10 +772,10 @@ func (v *Volume) loadState() error {
 
 // saveStateLocked writes the state atomically. Called with mu held.
 //
-// Written on every change rather than periodically: this file is the only thing
-// standing between a restart and the client concluding that everything on disk
-// is a new local file, and a state file lost to a crash is worse than the write
-// it saves.
+// Removals and renames write it at once, additions at most every
+// stateSaveInterval (see saveSoonLocked), and the scan and Stop flush what is
+// left: this file is the only thing standing between a restart and the client
+// concluding that everything on disk is a new local file.
 func (v *Volume) saveStateLocked() error {
 	if v.state == "" {
 		return nil
@@ -759,6 +795,8 @@ func (v *Volume) saveStateLocked() error {
 		os.Remove(tmp)
 		return fmt.Errorf("publish sync state: %w", err)
 	}
+	v.dirty = false
+	v.savedAt = time.Now()
 	return nil
 }
 

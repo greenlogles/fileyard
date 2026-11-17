@@ -2,6 +2,7 @@ package diskfs
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"io"
 	"log/slog"
@@ -709,5 +710,63 @@ func TestRenameOntoATrackedFileIsRefused(t *testing.T) {
 		if got, _ := os.ReadFile(filepath.Join(root, p)); string(got) != want {
 			t.Errorf("%s = %q, want %q untouched", p, got, want)
 		}
+	}
+}
+
+// onDisk reads the state file as a restart would.
+func onDisk(t *testing.T, v *Volume) map[string]record {
+	t.Helper()
+	payload, err := os.ReadFile(v.state)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var known map[string]record
+	if err := json.Unmarshal(payload, &known); err != nil {
+		t.Fatal(err)
+	}
+	return known
+}
+
+// Recording each new file is batched, because rewriting the whole state per
+// file made a first sync quadratic, but nothing the scan relies on may be
+// left unwritten when it runs.
+func TestNewItemsAreBatchedAndFlushedBeforeAScan(t *testing.T) {
+	v, _, _ := newVolume(t, map[string]string{"a.txt": "a", "b.txt": "b"})
+	ctx := context.Background()
+	for _, p := range []string{"a.txt", "b.txt"} {
+		if err := v.CreatePlaceholder(ctx, item(p, "e-"+p, 1)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, saved := onDisk(t, v)["b.txt"]; saved {
+		t.Error("the second file was written at once; recording is not batched")
+	}
+	if _, err := v.ScanLocal(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if known := onDisk(t, v); len(known) != 2 {
+		t.Errorf("after a scan the state holds %v, want both files", known)
+	}
+}
+
+// A removal is never batched: a lost one would leave a record of a file
+// that is gone, and the scan would carry that to the server as a delete.
+func TestARemovalIsSavedAtOnce(t *testing.T) {
+	v, _, _ := newVolume(t, map[string]string{"a.txt": "a", "b.txt": "b"})
+	ctx := context.Background()
+	for _, p := range []string{"a.txt", "b.txt"} {
+		if err := v.CreatePlaceholder(ctx, item(p, "e-"+p, 1)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := v.RemovePlaceholder(ctx, "a.txt"); err != nil {
+		t.Fatal(err)
+	}
+	known := onDisk(t, v)
+	if _, ok := known["a.txt"]; ok {
+		t.Error("the removal is not in the state file")
+	}
+	if _, ok := known["b.txt"]; !ok {
+		t.Error("the pending addition was not written with the removal")
 	}
 }

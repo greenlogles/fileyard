@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"net"
 	"path"
+	"sync"
 	"time"
 
 	"github.com/greenlogles/fileyard/clients/vfs"
@@ -620,9 +621,22 @@ func (e *Engine) walk(ctx context.Context) error {
 	}
 	startCursor := feed.Cursor
 
-	done := 0
+	workers := 1
+	if e.mount.Mode == ModeSync {
+		workers = walkWorkers
+	}
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	pool := &walkPool{slots: make(chan struct{}, workers), cancel: cancel}
 	e.reportProgress(Progress{Phase: "walking"})
-	if err := e.walkDir(ctx, e.mount.Prefix, &done); err != nil {
+	err = e.walkDir(ctx, e.mount.Prefix, pool)
+	pool.wg.Wait()
+	// A worker's failure cancels ctx, so the walk itself then reports only
+	// that it was cancelled; the worker's error is the one worth showing.
+	if perr := pool.firstErr(); perr != nil {
+		return perr
+	}
+	if err != nil {
 		return err
 	}
 
@@ -633,8 +647,87 @@ func (e *Engine) walk(ctx context.Context) error {
 	return e.persist(ctx)
 }
 
+// walkWorkers is how many files the initial walk creates at once in sync
+// mode, where creating one means downloading it. One at a time, every file
+// cost a full round trip, mostly the server reading a small file off a hard
+// disk, and a 30,000-file space took most of an hour. A placeholder backend
+// transfers nothing on create, and the Windows one has never been driven
+// concurrently, so it stays at one.
+const walkWorkers = 4
+
+// walkPool bounds the files the walk creates concurrently. Folders are always
+// created inline, before anything inside them is queued.
+type walkPool struct {
+	slots  chan struct{}
+	cancel context.CancelFunc
+	wg     sync.WaitGroup
+	mu     sync.Mutex
+	err    error
+	done   int
+}
+
+func (p *walkPool) firstErr() error {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.err
+}
+
+// count records one finished item and returns the running total.
+func (p *walkPool) count() int {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.done++
+	return p.done
+}
+
+// run runs f on a free slot, or inline with a single slot so a one-worker
+// walk keeps the exact order it always had.
+func (p *walkPool) run(ctx context.Context, f func() error) error {
+	if cap(p.slots) == 1 {
+		return f()
+	}
+	select {
+	case p.slots <- struct{}{}:
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+	p.wg.Add(1)
+	go func() {
+		defer p.wg.Done()
+		defer func() { <-p.slots }()
+		if err := f(); err != nil {
+			p.mu.Lock()
+			if p.err == nil {
+				p.err = err
+			}
+			p.mu.Unlock()
+			p.cancel()
+		}
+	}()
+	return nil
+}
+
+// createWalked creates one listed item locally.
+//
+// A file already there that this client never wrote is what adding a folder
+// that holds a copy of the space looks like. The pull refuses to overwrite
+// it, and before this was handled the refusal failed the whole walk, which
+// restarted from the top every cycle and never finished. It is settled the
+// same way as in the journal: identical bytes are adopted with no transfer,
+// different ones are kept as a conflicted copy.
+func (e *Engine) createWalked(ctx context.Context, item vfs.Item) error {
+	err := e.volume.CreatePlaceholder(ctx, item)
+	if errors.Is(err, vfs.ErrLocallyModified) {
+		err = e.resolveLocalEdit(ctx, item)
+	}
+	if err != nil {
+		return fmt.Errorf("create placeholder %q: %w", item.Path, err)
+	}
+	return nil
+}
+
 // walkDir lists one directory and recurses, creating placeholders as it goes.
-func (e *Engine) walkDir(ctx context.Context, dir string, done *int) error {
+func (e *Engine) walkDir(ctx context.Context, dir string, pool *walkPool) error {
 	cursor := ""
 	for {
 		if err := ctx.Err(); err != nil {
@@ -672,15 +765,24 @@ func (e *Engine) walkDir(ctx context.Context, dir string, done *int) error {
 				Path: local, Size: entry.Size, ModTime: entry.ModTime,
 				IsDir: entry.IsDir, ETag: entry.ETag,
 			}
-			if err := e.volume.CreatePlaceholder(ctx, item); err != nil {
-				return fmt.Errorf("create placeholder %q: %w", local, err)
-			}
-			*done++
-			e.reportProgress(Progress{Phase: "walking", ItemsDone: *done, Current: local})
-			if entry.IsDir {
-				if err := e.walkDir(ctx, entry.Path, done); err != nil {
+			if !entry.IsDir {
+				if err := pool.run(ctx, func() error {
+					if err := e.createWalked(ctx, item); err != nil {
+						return err
+					}
+					e.reportProgress(Progress{Phase: "walking", ItemsDone: pool.count(), Current: local})
+					return nil
+				}); err != nil {
 					return err
 				}
+				continue
+			}
+			if err := e.createWalked(ctx, item); err != nil {
+				return err
+			}
+			e.reportProgress(Progress{Phase: "walking", ItemsDone: pool.count(), Current: local})
+			if err := e.walkDir(ctx, entry.Path, pool); err != nil {
+				return err
 			}
 		}
 
