@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/greenlogles/fileyard/internal/audit"
 	"github.com/greenlogles/fileyard/internal/auth"
@@ -401,7 +402,7 @@ func (s *Server) handleAdminStats(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleAdminScanAll(w http.ResponseWriter, r *http.Request) {
 	// Discovery first, as in the periodic rescan: a folder added on the host
-	// should not wait an hour for its first appearance.
+	// should not wait for the next periodic rescan for its first appearance.
 	if _, err := s.spaces.Discover(r.Context()); err != nil {
 		s.writeServiceErr(w, r, err)
 		return
@@ -412,6 +413,23 @@ func (s *Server) handleAdminScanAll(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"results": results})
+}
+
+// handleAdminScanStatus is polled by the admin panel while it is open, so it
+// stays cheap: in-memory state only, no disk measurement like the stats call.
+func (s *Server) handleAdminScanStatus(w http.ResponseWriter, r *http.Request) {
+	running, lastFull := s.idx.Progress()
+	if running == nil {
+		running = []index.ScanProgress{}
+	}
+	var last *time.Time
+	if !lastFull.IsZero() {
+		last = &lastFull
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"running":        running,
+		"lastFullScanAt": last,
+	})
 }
 
 func (s *Server) handleAdminContentIndex(w http.ResponseWriter, r *http.Request) {

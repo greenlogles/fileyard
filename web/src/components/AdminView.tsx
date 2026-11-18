@@ -316,6 +316,7 @@ export function AdminView() {
             </div>
           </div>
         )}
+        {stats && <ScanStatus spaces={stats.spaces} onFinished={load} />}
         <div style={{ marginBottom: 10 }}>
           <button className="btn" onClick={() => act(() => api.adminScanAll(), "Rescan complete.")}>
             Rescan all spaces
@@ -386,6 +387,60 @@ export function AdminView() {
 
         <AuditLog />
       </div>
+    </div>
+  );
+}
+
+// Polled rather than loaded with the rest of the page: a first scan of a large
+// tree runs for minutes, and the file it is on is the only sign it is moving.
+// The endpoint reads in-memory state, so a short interval costs nothing.
+function ScanStatus({ spaces, onFinished }: {
+  spaces: Stats["spaces"];
+  onFinished: () => Promise<void> | void;
+}) {
+  const [status, setStatus] = useState<Awaited<ReturnType<typeof api.adminScanStatus>> | null>(null);
+
+  useEffect(() => {
+    let cancelled = false;
+    let wasRunning = false;
+    let timer: ReturnType<typeof setTimeout>;
+    const tick = async () => {
+      try {
+        const s = await api.adminScanStatus();
+        if (cancelled) return;
+        setStatus(s);
+        const running = s.running.length > 0;
+        // The space table's "Last scan" column comes from the stats call.
+        if (wasRunning && !running) void onFinished();
+        wasRunning = running;
+      } catch {
+        // Leave the last known state on screen; the next tick retries.
+      }
+      if (!cancelled) timer = setTimeout(tick, wasRunning ? 1000 : 5000);
+    };
+    void tick();
+    return () => { cancelled = true; clearTimeout(timer); };
+  }, [onFinished]);
+
+  if (!status) return null;
+  const name = (id: string) => spaces.find((sp) => sp.id === id)?.name ?? id;
+
+  return (
+    <div className="card" style={{ marginBottom: 14 }}>
+      <div className="hint">
+        Last full rescan:{" "}
+        <strong>{status.lastFullScanAt ? formatDate(status.lastFullScanAt) : "not since the server started"}</strong>
+      </div>
+      {status.running.map((r) => (
+        <div key={r.spaceId} style={{ marginTop: 6 }}>
+          Scanning <strong>{name(r.spaceId)}</strong> — {r.items.toLocaleString()}{" "}
+          {r.items === 1 ? "item" : "items"} so far, started {formatDate(r.startedAt)}
+          <div className="hint" style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}
+               title={r.current}>
+            {r.current || "starting…"}
+          </div>
+        </div>
+      ))}
     </div>
   );
 }

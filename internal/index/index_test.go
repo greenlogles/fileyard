@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"github.com/greenlogles/fileyard/internal/auth"
 	"github.com/greenlogles/fileyard/internal/dbtest"
@@ -372,7 +373,7 @@ func TestConcurrentScansOfOneSpaceAreRefused(t *testing.T) {
 	f := newFixture(t)
 
 	f.scanner.mu.Lock()
-	f.scanner.running[f.spaceID] = true
+	f.scanner.running[f.spaceID] = &scanProgress{}
 	f.scanner.mu.Unlock()
 
 	// Two concurrent scans would each delete rows the other just wrote.
@@ -461,5 +462,50 @@ func TestScanAppliesAcrossBatchBoundaries(t *testing.T) {
 	if res.Removed != 5 || len(f.paths(t)) != 0 || countChanges(ChangeDelete) != 5 {
 		t.Fatalf("third scan: removed=%d left=%d journalled=%d, want 5, 0, 5",
 			res.Removed, len(f.paths(t)), countChanges(ChangeDelete))
+	}
+}
+
+func TestProgressReportsTheLastFullScan(t *testing.T) {
+	ctx := context.Background()
+	f := newFixture(t)
+	f.write(t, "a/b.txt", "x")
+
+	if running, last := f.scanner.Progress(); len(running) != 0 || !last.IsZero() {
+		t.Fatalf("before any scan: running=%v last=%v", running, last)
+	}
+	// A single-space scan (the watcher's kind) is not a full pass.
+	if _, err := f.scanner.ScanSpace(ctx, f.spaceID); err != nil {
+		t.Fatal(err)
+	}
+	if _, last := f.scanner.Progress(); !last.IsZero() {
+		t.Errorf("a single-space scan set the full-scan time: %v", last)
+	}
+
+	before := time.Now()
+	if _, err := f.scanner.ScanAll(ctx); err != nil {
+		t.Fatal(err)
+	}
+	running, last := f.scanner.Progress()
+	if len(running) != 0 {
+		t.Errorf("a finished scan is still reported running: %v", running)
+	}
+	if last.Before(before) {
+		t.Errorf("last full scan = %v, want after %v", last, before)
+	}
+}
+
+func TestProgressShowsTheFileBeingScanned(t *testing.T) {
+	f := newFixture(t)
+	p := &scanProgress{startedAt: time.Now()}
+	cur := "photos/2024/img.jpg"
+	p.current.Store(&cur)
+	p.items.Store(42)
+	f.scanner.mu.Lock()
+	f.scanner.running[f.spaceID] = p
+	f.scanner.mu.Unlock()
+
+	running, _ := f.scanner.Progress()
+	if len(running) != 1 || running[0].Current != cur || running[0].Items != 42 || running[0].SpaceID != f.spaceID {
+		t.Errorf("progress = %+v", running)
 	}
 }

@@ -87,7 +87,7 @@ services:
       # Administration is read-only and says so: a value pinned here has to win,
       # or an edit made in the UI would silently revert at the next restart.
       # Uncomment it to pin the interval; leave it out to set it from the UI.
-      # FILEYARD_RESCAN_INTERVAL: 1h
+      # FILEYARD_RESCAN_INTERVAL: 24h
       #
       # Both are visible in Administration, together with whether the watcher
       # actually started. To force a reconcile right now, use the Rescan button

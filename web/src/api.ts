@@ -515,6 +515,11 @@ export const api = {
       rescanInterval: string;
     }>("GET", "/api/admin/stats"),
   adminScanAll: () => request<{ results: unknown[] }>("POST", "/api/admin/scan"),
+  adminScanStatus: () =>
+    request<{
+      running: { spaceId: string; startedAt: string; current: string; items: number }[];
+      lastFullScanAt: string | null;
+    }>("GET", "/api/admin/scan/status"),
   adminContentIndex: () => request<ContentIndexStats>("GET", "/api/admin/content-index"),
   adminClearContentIndex: () => request<{ removed: number }>("DELETE", "/api/admin/content-index"),
   adminDiscovery: () => request<DiscoveryStatus>("GET", "/api/admin/discovery"),

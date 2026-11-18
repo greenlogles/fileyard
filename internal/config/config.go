@@ -281,7 +281,7 @@ func Default() Config {
 		PublicUploadMaxBytes: 256 << 20,
 		ScanOnStart:          true,
 		Watch:                WatchAuto,
-		RescanInterval:       time.Hour,
+		RescanInterval:       24 * time.Hour,
 		APIDocs:              "auth",
 		MCP:                  false,
 		MCPWorkers:           min(runtime.GOMAXPROCS(0), 2),

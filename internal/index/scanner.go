@@ -13,6 +13,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/greenlogles/fileyard/internal/auth"
@@ -44,8 +45,42 @@ type Scanner struct {
 	// each delete rows the other just wrote. backfilling guards the hash sweep
 	// the same way, for the same reason: two of them read every file twice.
 	mu          sync.Mutex
-	running     map[string]bool
+	running     map[string]*scanProgress
 	backfilling bool
+	lastFullAt  time.Time
+}
+
+// scanProgress is what the admin panel shows of a scan in flight. The walk
+// updates it once per file, so it uses atomics rather than s.mu: a mutex
+// there would serialize every walk against every status poll.
+type scanProgress struct {
+	startedAt time.Time
+	current   atomic.Pointer[string]
+	items     atomic.Int64
+}
+
+// ScanProgress is a snapshot of one running scan.
+type ScanProgress struct {
+	SpaceID   string    `json:"spaceId"`
+	StartedAt time.Time `json:"startedAt"`
+	Current   string    `json:"current"`
+	Items     int64     `json:"items"`
+}
+
+// Progress reports the scans running right now and when the last full pass
+// over every space finished. The time is zero until one has finished since
+// the process started; per-space scan times are stored on the spaces rows.
+func (s *Scanner) Progress() (running []ScanProgress, lastFull time.Time) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for id, p := range s.running {
+		sp := ScanProgress{SpaceID: id, StartedAt: p.startedAt, Items: p.items.Load()}
+		if c := p.current.Load(); c != nil {
+			sp.Current = *c
+		}
+		running = append(running, sp)
+	}
+	return running, s.lastFullAt
 }
 
 func NewScanner(database *db.DB, spaces *space.Service, log *slog.Logger) *Scanner {
@@ -53,7 +88,7 @@ func NewScanner(database *db.DB, spaces *space.Service, log *slog.Logger) *Scann
 		db:      database,
 		spaces:  spaces,
 		log:     log,
-		running: map[string]bool{},
+		running: map[string]*scanProgress{},
 	}
 }
 
@@ -87,6 +122,9 @@ func (s *Scanner) ScanAll(ctx context.Context) ([]ScanResult, error) {
 		}
 		out = append(out, *res)
 	}
+	s.mu.Lock()
+	s.lastFullAt = time.Now()
+	s.mu.Unlock()
 	return out, nil
 }
 
@@ -102,11 +140,12 @@ var scanBatchSize = 1000
 // an acceptable trade for a scan that finishes.
 func (s *Scanner) ScanSpace(ctx context.Context, spaceID string) (*ScanResult, error) {
 	s.mu.Lock()
-	if s.running[spaceID] {
+	if s.running[spaceID] != nil {
 		s.mu.Unlock()
 		return nil, fmt.Errorf("a scan of space %s is already running", spaceID)
 	}
-	s.running[spaceID] = true
+	progress := &scanProgress{startedAt: time.Now()}
+	s.running[spaceID] = progress
 	s.mu.Unlock()
 	defer func() {
 		s.mu.Lock()
@@ -139,6 +178,9 @@ func (s *Scanner) ScanSpace(ctx context.Context, spaceID string) (*ScanResult, e
 			return nil
 		}
 		seen[fi.Path] = true
+		p := fi.Path
+		progress.current.Store(&p)
+		progress.items.Add(1)
 
 		e := Entry{
 			SpaceID: spaceID,
