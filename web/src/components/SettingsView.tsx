@@ -28,6 +28,17 @@ export function SettingsView({ user, onSignOut }: { user: User; onSignOut: () =>
   const [busy, setBusy] = useState(false);
 
   const [quota, setQuota] = useState<{ quotaBytes: number; usageBytes: number } | null>(null);
+  const [sso, setSso] = useState<{ enabled: boolean; name?: string } | undefined>(undefined);
+
+  // The single sign-on connect flow comes back here with its outcome.
+  useEffect(() => {
+    const q = new URLSearchParams(window.location.search);
+    if (q.get("ssoLinked")) setNotice("Single sign-on is connected. You can now sign in with it.");
+    const err = q.get("ssoError");
+    if (err) setError(err);
+    if (q.has("ssoLinked") || q.has("ssoError")) window.history.replaceState(null, "", "/settings");
+    api.setupStatus().then((st) => setSso(st.sso)).catch(() => setSso(undefined));
+  }, []);
 
   const load = useCallback(async () => {
     try {
@@ -165,6 +176,21 @@ export function SettingsView({ user, onSignOut }: { user: User; onSignOut: () =>
         </form>
 
         <TwoFactorSettings />
+
+        {sso?.enabled && (
+          <>
+            <h2>Single sign-on</h2>
+            <p className="hint" style={{ marginBottom: 10 }}>
+              Connect your {sso.name || "single sign-on"} account to sign in with it. Administrators
+              and accounts with two-factor authentication are only connected from here, never
+              automatically by email, because signing in through single sign-on skips this
+              server&rsquo;s own second factor.
+            </p>
+            <a className="btn" href="/api/auth/oidc/start?link=1">
+              Connect {sso.name || "single sign-on"}
+            </a>
+          </>
+        )}
 
         <h2>Connect a device</h2>
         <p className="hint" style={{ marginBottom: 10 }}>

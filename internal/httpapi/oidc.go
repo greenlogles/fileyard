@@ -26,6 +26,10 @@ const (
 	oidcNonceCookie    = "fileyard_oidc_nonce"
 	oidcVerifierCookie = "fileyard_oidc_verifier"
 	oidcReturnCookie   = "fileyard_oidc_return"
+	// oidcLinkCookie marks a flow started from Settings to connect an
+	// identity to the signed-in account. It holds that account's ID, and the
+	// callback links only if the same account is still signed in.
+	oidcLinkCookie = "fileyard_oidc_link"
 	// oidcFlowTTL bounds an abandoned sign-in.
 	oidcFlowTTL = 10 * time.Minute
 )
@@ -65,6 +69,16 @@ func (s *Server) handleOIDCStart(w http.ResponseWriter, r *http.Request) {
 	} else {
 		s.takeFlowCookie(w, r, oidcReturnCookie)
 	}
+	if r.URL.Query().Get("link") == "1" {
+		user, _, err := s.browserSession(r)
+		if err != nil {
+			s.oidcFail(w, r, "Sign in before connecting single sign-on.")
+			return
+		}
+		s.setFlowCookie(w, r, oidcLinkCookie, user.ID)
+	} else {
+		s.takeFlowCookie(w, r, oidcLinkCookie)
+	}
 	http.Redirect(w, r, authURL, http.StatusFound)
 }
 
@@ -80,6 +94,7 @@ func (s *Server) handleOIDCCallback(w http.ResponseWriter, r *http.Request) {
 	nonce := s.takeFlowCookie(w, r, oidcNonceCookie)
 	verifier := s.takeFlowCookie(w, r, oidcVerifierCookie)
 	returnTo := s.takeFlowCookie(w, r, oidcReturnCookie)
+	linkUser := s.takeFlowCookie(w, r, oidcLinkCookie)
 
 	if e := r.URL.Query().Get("error"); e != "" {
 		desc := r.URL.Query().Get("error_description")
@@ -111,6 +126,11 @@ func (s *Server) handleOIDCCallback(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	if linkUser != "" {
+		s.finishOIDCLink(w, r, identity, linkUser)
+		return
+	}
+
 	user, created, err := s.oidcLink.Resolve(r.Context(), identity, s.oidc.AllowsSignup())
 	if err != nil {
 		s.audit.Record(r.Context(), audit.Entry{
@@ -120,7 +140,8 @@ func (s *Server) handleOIDCCallback(w http.ResponseWriter, r *http.Request) {
 		switch {
 		case errors.Is(err, oidc.ErrNoAccount),
 			errors.Is(err, oidc.ErrEmailUnverified),
-			errors.Is(err, oidc.ErrAccountDisabled):
+			errors.Is(err, oidc.ErrAccountDisabled),
+			errors.Is(err, oidc.ErrLinkNeedsSignIn):
 			s.oidcFail(w, r, err.Error())
 		default:
 			s.log.Error("could not resolve the single sign-on identity", "error", err)
@@ -168,6 +189,34 @@ func (s *Server) handleOIDCCallback(w http.ResponseWriter, r *http.Request) {
 		returnTo = "/"
 	}
 	http.Redirect(w, r, returnTo, http.StatusFound)
+}
+
+// finishOIDCLink completes a connect-from-Settings flow. It creates no
+// session: the browser already has one, and it must be the account that
+// started the flow, so a flow begun in one account cannot finish in another.
+func (s *Server) finishOIDCLink(w http.ResponseWriter, r *http.Request, identity *oidc.Identity, linkUser string) {
+	fail := func(msg string) {
+		http.Redirect(w, r, "/settings?ssoError="+url.QueryEscape(msg), http.StatusFound)
+	}
+	user, _, err := s.browserSession(r)
+	if err != nil || user.ID != linkUser {
+		fail("Sign in again before connecting single sign-on.")
+		return
+	}
+	if err := s.oidcLink.LinkTo(r.Context(), identity, user.ID); err != nil {
+		if errors.Is(err, oidc.ErrIdentityTaken) {
+			fail(err.Error())
+			return
+		}
+		s.log.Error("could not link the single sign-on identity", "user", user.ID, "error", err)
+		fail("Could not connect single sign-on.")
+		return
+	}
+	s.audit.Record(r.Context(), audit.Entry{
+		UserID: user.ID, Action: audit.ActionSSOLinked, IP: s.clientIP(r),
+		Detail: identity.Email,
+	})
+	http.Redirect(w, r, "/settings?ssoLinked=1", http.StatusFound)
 }
 
 // oidcFail returns the browser to the login page carrying a message, since the

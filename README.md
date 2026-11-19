@@ -393,7 +393,10 @@ By default SSO signs in **existing** accounts only. An identity is matched to an
 account by the provider's stable subject, or on first use by email address —
 and only when the provider says that address is verified, since otherwise
 anyone able to set their own email at the provider could claim someone else's
-account here. Set `--oidc-allow-signup` to create accounts automatically, which
+account here. Administrators and accounts with two-factor authentication are
+never matched by email: their owner signs in with the password and connects SSO
+from Settings, because an SSO sign-in skips this server's second factor. Set
+`--oidc-allow-signup` to create accounts automatically, which
 is right when the provider is dedicated to this server and wrong when it is
 shared with other applications.
 

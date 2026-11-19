@@ -17,6 +17,14 @@ var (
 	// ErrAccountDisabled mirrors the password path: a disabled account must not
 	// become reachable through a second door.
 	ErrAccountDisabled = errors.New("this account is disabled")
+	// ErrLinkNeedsSignIn refuses to attach a new identity by email alone to an
+	// account that is protected by more than its password.
+	ErrLinkNeedsSignIn = errors.New("an account with this address already exists and is protected by " +
+		"administrator rights or two-factor authentication. Sign in with your password, " +
+		"then connect single sign-on from Settings")
+	// ErrIdentityTaken is returned when an explicit link names an identity that
+	// already belongs to another account.
+	ErrIdentityTaken = errors.New("that single sign-on identity is already connected to another account")
 )
 
 // Users is the subset of the auth service this package needs.
@@ -27,14 +35,18 @@ type Users interface {
 	SetAdmin(ctx context.Context, userID string, isAdmin bool) error
 }
 
+// SecondFactor reports whether an account has a confirmed second factor.
+type SecondFactor func(ctx context.Context, userID string) (bool, error)
+
 // Linker resolves a provider identity to a local account.
 type Linker struct {
-	db    *db.DB
-	users Users
+	db           *db.DB
+	users        Users
+	secondFactor SecondFactor
 }
 
-func NewLinker(database *db.DB, users Users) *Linker {
-	return &Linker{db: database, users: users}
+func NewLinker(database *db.DB, users Users, secondFactor SecondFactor) *Linker {
+	return &Linker{db: database, users: users, secondFactor: secondFactor}
 }
 
 // Resolve maps an identity to a local user, creating the account when the
@@ -46,7 +58,8 @@ func NewLinker(database *db.DB, users Users) *Linker {
 //     the only one that does not depend on the email address at all.
 //  2. An account exists with that email. It is linked, but *only* when the
 //     provider says the email is verified -- otherwise anyone who can set their
-//     own email at the provider could claim someone else's account here.
+//     own email at the provider could claim someone else's account here -- and
+//     never for an admin or an account with a second factor (see below).
 //  3. No account. Created when signup is allowed.
 //
 // created reports whether a new account was made, so the caller can set up a
@@ -86,6 +99,19 @@ func (l *Linker) Resolve(ctx context.Context, id *Identity, allowSignup bool) (u
 		if existing.Disabled {
 			return nil, false, ErrAccountDisabled
 		}
+		// SSO sign-in skips the local second factor, so linking by email would
+		// replace "password and code" with "whoever the provider says owns
+		// this address". For an admin or a 2FA account that is a downgrade the
+		// owner must choose, by connecting from Settings while signed in.
+		protected := existing.IsAdmin
+		if !protected && l.secondFactor != nil {
+			if protected, err = l.secondFactor(ctx, existing.ID); err != nil {
+				return nil, false, fmt.Errorf("check second factor: %w", err)
+			}
+		}
+		if protected {
+			return nil, false, ErrLinkNeedsSignIn
+		}
 		if err := l.link(ctx, id, existing.ID); err != nil {
 			return nil, false, err
 		}
@@ -118,6 +144,23 @@ func (l *Linker) Resolve(ctx context.Context, id *Identity, allowSignup bool) (u
 		return nil, false, err
 	}
 	return u, true, nil
+}
+
+// LinkTo connects an identity to an account whose owner is signed in and
+// asked for it. The email need not match: the owner proved who they are here,
+// and the provider proved who they are there.
+func (l *Linker) LinkTo(ctx context.Context, id *Identity, userID string) error {
+	var current string
+	err := l.db.QueryRowContext(ctx,
+		`SELECT user_id FROM oidc_identities WHERE issuer = ? AND subject = ?`,
+		id.Issuer, id.Subject).Scan(&current)
+	switch {
+	case err == nil && current != userID:
+		return ErrIdentityTaken
+	case err != nil && !errors.Is(err, sql.ErrNoRows):
+		return fmt.Errorf("look up linked identity: %w", err)
+	}
+	return l.link(ctx, id, userID)
 }
 
 // SyncAdmin applies group-derived admin rights.

@@ -60,6 +60,7 @@ const (
 	ActionSettingChanged   Action = "settings.changed"
 	ActionMCPConnected     Action = "mcp.connected"
 	ActionMCPRevoked       Action = "mcp.revoked"
+	ActionSSOLinked        Action = "sso.linked"
 	ActionContentCleared   Action = "content_index.cleared"
 )
 

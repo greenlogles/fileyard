@@ -183,7 +183,10 @@ func run(args []string) error {
 			AdminGroups:  splitAndTrim(cfg.OIDCAdminGroups),
 			GroupsClaim:  cfg.OIDCGroupsClaim,
 		})
-		oidcLinker = oidc.NewLinker(database, authSvc)
+		oidcLinker = oidc.NewLinker(database, authSvc, func(ctx context.Context, userID string) (bool, error) {
+			_, enrolled, err := twoFA.Required(ctx, userID)
+			return enrolled, err
+		})
 		log.Info("single sign-on enabled",
 			"issuer", cfg.OIDCIssuer, "redirect", redirect,
 			"allow_signup", cfg.OIDCAllowSignup)
