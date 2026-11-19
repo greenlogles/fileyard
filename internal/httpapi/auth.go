@@ -168,7 +168,13 @@ func (s *Server) trustDevice(w http.ResponseWriter, r *http.Request, userID stri
 
 func (s *Server) handleLogout(w http.ResponseWriter, r *http.Request) {
 	if c, err := r.Cookie(sessionCookie); err == nil && c.Value != "" {
-		if u, _, err := s.auth.ValidateSession(r.Context(), c.Value); err == nil {
+		if u, sess, err := s.auth.ValidateSession(r.Context(), c.Value); err == nil {
+			// A live session is ended only with its CSRF token, or any site
+			// can sign the visitor out. A dead one is merely cleared below.
+			if r.Header.Get(csrfHeader) != sess.CSRFToken {
+				writeErr(w, http.StatusForbidden, "invalid CSRF token")
+				return
+			}
 			s.audit.Record(r.Context(), audit.Entry{UserID: u.ID, Action: audit.ActionLogout, IP: s.clientIP(r)})
 		}
 		s.auth.DeleteSession(r.Context(), c.Value)
@@ -475,14 +481,8 @@ func (s *Server) resendVerification(w http.ResponseWriter, r *http.Request, emai
 // handleVerifyEmail follows an emailed confirmation link: activate the
 // account, give it what an invite acceptance normally gives, and sign it in.
 func (s *Server) handleVerifyEmail(w http.ResponseWriter, r *http.Request) {
-	// This signs the caller in, so it must not be triggerable cross-site with
-	// an attacker's token (login CSRF). A JSON content type cannot be sent by
-	// a plain form, and a cross-origin fetch with one needs a preflight this
-	// server never grants.
-	if !strings.HasPrefix(r.Header.Get("Content-Type"), "application/json") {
-		writeErr(w, http.StatusUnsupportedMediaType, "send this request as JSON")
-		return
-	}
+	// This signs the caller in, so the route is wrapped in sameOriginJSON
+	// against login CSRF with an attacker's token.
 	var req struct{}
 	if err := decodeOptionalJSON(r, &req); err != nil {
 		writeErr(w, http.StatusBadRequest, "invalid request body")

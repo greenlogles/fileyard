@@ -37,6 +37,7 @@ func TestBlockedIPsAreListedAndCanBeUnblocked(t *testing.T) {
 	}
 	r := httptest.NewRequest(http.MethodPost, "/api/auth/login",
 		strings.NewReader(`{"email":"nobody@example.com","password":"wrong"}`))
+	r.Header.Set("Content-Type", "application/json")
 	w := httptest.NewRecorder()
 	f.h.ServeHTTP(w, r)
 	if w.Code != http.StatusTooManyRequests {
@@ -67,6 +68,7 @@ func TestBlockedIPsAreListedAndCanBeUnblocked(t *testing.T) {
 
 	r = httptest.NewRequest(http.MethodPost, "/api/auth/login",
 		strings.NewReader(`{"email":"nobody@example.com","password":"wrong"}`))
+	r.Header.Set("Content-Type", "application/json")
 	w = httptest.NewRecorder()
 	f.h.ServeHTTP(w, r)
 	if w.Code != http.StatusUnauthorized {

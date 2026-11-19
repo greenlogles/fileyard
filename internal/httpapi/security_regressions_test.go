@@ -56,6 +56,7 @@ func TestForgotPasswordNeverBuildsLinksFromHost(t *testing.T) {
 
 			r := httptest.NewRequest(http.MethodPost, "/api/auth/forgot-password",
 				strings.NewReader(`{"email":"victim@example.com"}`))
+			r.Header.Set("Content-Type", "application/json")
 			r.Host = "evil.example"
 			w := httptest.NewRecorder()
 			srv.Handler().ServeHTTP(w, r)
@@ -290,6 +291,7 @@ func TestSignedInBrowserSurvivesAccountLock(t *testing.T) {
 	login := func(password, ip string, device *http.Cookie) *httptest.ResponseRecorder {
 		r := httptest.NewRequest(http.MethodPost, "/api/auth/login",
 			strings.NewReader(`{"email":"alice@example.com","password":"`+password+`"}`))
+		r.Header.Set("Content-Type", "application/json")
 		r.RemoteAddr = ip + ":1234"
 		if device != nil {
 			r.AddCookie(device)
@@ -340,6 +342,7 @@ func TestForgotPasswordIsCappedPerAddress(t *testing.T) {
 		r := httptest.NewRequest(http.MethodPost, "/api/auth/forgot-password",
 			strings.NewReader(`{"email":"user`+string(rune('a'+i))+`@example.com"}`))
 		r.RemoteAddr = "203.0.113.7:1234"
+		r.Header.Set("Content-Type", "application/json")
 		w := httptest.NewRecorder()
 		srv.ServeHTTP(w, r)
 		last = w.Code
@@ -349,5 +352,81 @@ func TestForgotPasswordIsCappedPerAddress(t *testing.T) {
 	}
 	if last != http.StatusTooManyRequests {
 		t.Errorf("request past the hourly cap = %d, want 429", last)
+	}
+}
+
+// A hostile page can submit a text/plain form whose body happens to be valid
+// JSON. Accepting it signs the visitor into the attacker's account, and their
+// next upload lands where the attacker can read it.
+func TestSignInEndpointsRefuseCrossSiteForms(t *testing.T) {
+	ctx := context.Background()
+	d := dbtest.Open(t)
+	log := slog.New(slog.NewTextHandler(io.Discard, nil))
+	as := auth.NewService(d)
+	if _, err := as.CreateUser(ctx, "attacker@example.com", "password123", "A", false); err != nil {
+		t.Fatal(err)
+	}
+	box, err := secret.Load(t.TempDir(), "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv := New(Deps{Log: log, Auth: as, TwoFA: twofa.NewService(d, box, nil, "FileYard"),
+		Audit: audit.New(d, log), UI: http.NotFoundHandler()}).Handler()
+	login := func(contentType, fetchSite string) *httptest.ResponseRecorder {
+		r := httptest.NewRequest(http.MethodPost, "/api/auth/login",
+			strings.NewReader(`{"email":"attacker@example.com","password":"password123"}`))
+		r.Header.Set("Content-Type", contentType)
+		if fetchSite != "" {
+			r.Header.Set("Sec-Fetch-Site", fetchSite)
+		}
+		w := httptest.NewRecorder()
+		srv.ServeHTTP(w, r)
+		return w
+	}
+
+	for _, tc := range []struct {
+		name, contentType, site string
+		want                    int
+	}{
+		{"text/plain form", "text/plain", "", http.StatusUnsupportedMediaType},
+		{"urlencoded form", "application/x-www-form-urlencoded", "", http.StatusUnsupportedMediaType},
+		{"JSON from another site", "application/json", "cross-site", http.StatusForbidden},
+		{"JSON from a sibling subdomain", "application/json", "same-site", http.StatusForbidden},
+		{"the web UI", "application/json", "same-origin", http.StatusOK},
+		{"a native client", "application/json; charset=utf-8", "", http.StatusOK},
+	} {
+		w := login(tc.contentType, tc.site)
+		if w.Code != tc.want {
+			t.Errorf("%s: status %d, want %d (%s)", tc.name, w.Code, tc.want, w.Body.String())
+		}
+		if tc.want != http.StatusOK && strings.Contains(w.Header().Get("Set-Cookie"), sessionCookie) {
+			t.Errorf("%s: a session cookie was set", tc.name)
+		}
+	}
+}
+
+func TestLogoutNeedsTheSessionCSRFToken(t *testing.T) {
+	f := newAPIFixture(t)
+	logout := func(csrf string) int {
+		r := httptest.NewRequest(http.MethodPost, "/api/auth/logout", nil)
+		r.AddCookie(&http.Cookie{Name: sessionCookie, Value: f.session})
+		if csrf != "" {
+			r.Header.Set(csrfHeader, csrf)
+		}
+		w := httptest.NewRecorder()
+		f.h.ServeHTTP(w, r)
+		return w.Code
+	}
+	if code := logout(""); code != http.StatusForbidden {
+		t.Fatalf("logout without CSRF = %d, want 403", code)
+	}
+	if code := f.sessionDo(t, http.MethodGet, "/api/me", "").Code; code != http.StatusOK {
+		t.Fatalf("session after refused logout = %d, want it still valid", code)
+	}
+	if code := logout(f.csrf); code != http.StatusOK {
+		t.Fatalf("logout with CSRF = %d", code)
+	}
+	if code := f.sessionDo(t, http.MethodGet, "/api/me", "").Code; code != http.StatusUnauthorized {
+		t.Fatalf("session after logout = %d, want 401", code)
 	}
 }

@@ -9,6 +9,7 @@ import (
 	"errors"
 	"io"
 	"log/slog"
+	"mime"
 	"net"
 	"net/http"
 	"strings"
@@ -136,18 +137,18 @@ func (s *Server) Handler() http.Handler {
 	})
 
 	// --- public: no session required -------------------------------------
-	mux.HandleFunc("POST /api/auth/login", s.handleLogin)
-	mux.HandleFunc("POST /api/auth/login/2fa", s.handleLoginTwoFactor)
+	mux.HandleFunc("POST /api/auth/login", sameOriginJSON(s.handleLogin))
+	mux.HandleFunc("POST /api/auth/login/2fa", sameOriginJSON(s.handleLoginTwoFactor))
 	mux.HandleFunc("POST /api/auth/logout", s.handleLogout)
-	mux.HandleFunc("POST /api/auth/forgot-password", s.handleForgotPassword)
-	mux.HandleFunc("POST /api/auth/reset/{token}", s.handleResetPassword)
+	mux.HandleFunc("POST /api/auth/forgot-password", sameOriginJSON(s.handleForgotPassword))
+	mux.HandleFunc("POST /api/auth/reset/{token}", sameOriginJSON(s.handleResetPassword))
 	mux.HandleFunc("GET /api/auth/oidc/start", s.handleOIDCStart)
 	mux.HandleFunc("GET /api/auth/oidc/callback", s.handleOIDCCallback)
 	mux.HandleFunc("GET /api/auth/invite/{token}", s.handleLookupInvite)
-	mux.HandleFunc("POST /api/auth/invite/{token}", s.handleAcceptInvite)
-	mux.HandleFunc("POST /api/auth/verify-email/{token}", s.handleVerifyEmail)
+	mux.HandleFunc("POST /api/auth/invite/{token}", sameOriginJSON(s.handleAcceptInvite))
+	mux.HandleFunc("POST /api/auth/verify-email/{token}", sameOriginJSON(s.handleVerifyEmail))
 	mux.HandleFunc("GET /api/auth/setup", s.handleSetupStatus)
-	mux.HandleFunc("POST /api/auth/setup", s.handleSetup)
+	mux.HandleFunc("POST /api/auth/setup", sameOriginJSON(s.handleSetup))
 	// Desktop client sign-in through the system browser. Independent of MCP:
 	// it issues ordinary app tokens, not MCP connections.
 	mux.HandleFunc("GET /oauth/desktop/authorize", s.handleDesktopAuthorize)
@@ -493,6 +494,31 @@ func (s *Server) requireAPIDocs(next http.HandlerFunc) http.HandlerFunc {
 				writeErr(w, http.StatusNotFound, "not found")
 				return
 			}
+		}
+		next(w, r)
+	}
+}
+
+// sameOriginJSON guards the unauthenticated POSTs that sign someone in or
+// change an account. requireSession's CSRF check cannot cover them, because
+// the caller has no session yet, and without a guard a hostile page can submit
+// a text/plain form that signs the visitor into the attacker's account (login
+// CSRF): everything they upload afterwards lands where the attacker reads it.
+//
+// A JSON content type is the defence: a form cannot send one, and a
+// cross-origin fetch with one needs a preflight this server never grants.
+// Sec-Fetch-Site is checked as well where the browser sends it.
+func sameOriginJSON(next http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		switch r.Header.Get("Sec-Fetch-Site") {
+		case "", "same-origin", "none":
+		default:
+			writeErr(w, http.StatusForbidden, "cross-site request refused")
+			return
+		}
+		if mt, _, err := mime.ParseMediaType(r.Header.Get("Content-Type")); err != nil || mt != "application/json" {
+			writeErr(w, http.StatusUnsupportedMediaType, "send this request as JSON")
+			return
 		}
 		next(w, r)
 	}

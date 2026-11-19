@@ -101,6 +101,7 @@ func newRecoveryFixture(t *testing.T, mailEnabled bool) *recoveryFixture {
 func (f *recoveryFixture) post(t *testing.T, path, body string) *httptest.ResponseRecorder {
 	t.Helper()
 	r := httptest.NewRequest(http.MethodPost, path, strings.NewReader(body))
+	r.Header.Set("Content-Type", "application/json")
 	w := httptest.NewRecorder()
 	f.h.ServeHTTP(w, r)
 	return w

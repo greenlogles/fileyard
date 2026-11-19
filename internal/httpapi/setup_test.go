@@ -64,6 +64,7 @@ func TestBrowserSetupIsDisabledWithoutAToken(t *testing.T) {
 	}).Handler()
 	req := httptest.NewRequest(http.MethodPost, "/api/auth/setup", strings.NewReader(
 		`{"email":"attacker@example.com","password":"password123"}`))
+	req.Header.Set("Content-Type", "application/json")
 	res := httptest.NewRecorder()
 	server.ServeHTTP(res, req)
 	if res.Code != http.StatusForbidden {
