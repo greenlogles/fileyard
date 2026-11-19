@@ -30,6 +30,10 @@ const (
 	// identity to the signed-in account. It holds that account's ID, and the
 	// callback links only if the same account is still signed in.
 	oidcLinkCookie = "fileyard_oidc_link"
+	// oidcReauthCookie marks a flow started to renew the session's proof of
+	// credentials for the admin section, for an account that signs in only
+	// through the provider and so has no password to re-enter.
+	oidcReauthCookie = "fileyard_oidc_reauth"
 	// oidcFlowTTL bounds an abandoned sign-in.
 	oidcFlowTTL = 10 * time.Minute
 )
@@ -79,6 +83,16 @@ func (s *Server) handleOIDCStart(w http.ResponseWriter, r *http.Request) {
 	} else {
 		s.takeFlowCookie(w, r, oidcLinkCookie)
 	}
+	if r.URL.Query().Get("reauth") == "1" {
+		user, _, err := s.browserSession(r)
+		if err != nil {
+			s.oidcFail(w, r, "Sign in first.")
+			return
+		}
+		s.setFlowCookie(w, r, oidcReauthCookie, user.ID)
+	} else {
+		s.takeFlowCookie(w, r, oidcReauthCookie)
+	}
 	http.Redirect(w, r, authURL, http.StatusFound)
 }
 
@@ -95,6 +109,7 @@ func (s *Server) handleOIDCCallback(w http.ResponseWriter, r *http.Request) {
 	verifier := s.takeFlowCookie(w, r, oidcVerifierCookie)
 	returnTo := s.takeFlowCookie(w, r, oidcReturnCookie)
 	linkUser := s.takeFlowCookie(w, r, oidcLinkCookie)
+	reauthUser := s.takeFlowCookie(w, r, oidcReauthCookie)
 
 	if e := r.URL.Query().Get("error"); e != "" {
 		desc := r.URL.Query().Get("error_description")
@@ -128,6 +143,10 @@ func (s *Server) handleOIDCCallback(w http.ResponseWriter, r *http.Request) {
 
 	if linkUser != "" {
 		s.finishOIDCLink(w, r, identity, linkUser)
+		return
+	}
+	if reauthUser != "" {
+		s.finishOIDCReauth(w, r, identity, reauthUser)
 		return
 	}
 
@@ -217,6 +236,43 @@ func (s *Server) finishOIDCLink(w http.ResponseWriter, r *http.Request, identity
 		Detail: identity.Email,
 	})
 	http.Redirect(w, r, "/settings?ssoLinked=1", http.StatusFound)
+}
+
+// finishOIDCReauth renews the browser's session after the provider confirms
+// the identity already linked to it. Only an existing link counts: this flow
+// must never link, or it would be a way to attach a new identity unasked.
+func (s *Server) finishOIDCReauth(w http.ResponseWriter, r *http.Request, identity *oidc.Identity, reauthUser string) {
+	fail := func(msg string) {
+		http.Redirect(w, r, "/admin?ssoError="+url.QueryEscape(msg), http.StatusFound)
+	}
+	user, sess, err := s.browserSession(r)
+	if err != nil || user.ID != reauthUser {
+		fail("Sign in again to continue.")
+		return
+	}
+	linked, err := s.oidcLink.LinkedUser(r.Context(), identity)
+	if err != nil {
+		s.log.Error("could not check the single sign-on identity", "user", user.ID, "error", err)
+		fail("Could not confirm it is you.")
+		return
+	}
+	if linked != user.ID {
+		s.audit.Record(r.Context(), audit.Entry{
+			UserID: user.ID, Action: audit.ActionTwoFactorFail, IP: s.clientIP(r),
+			Detail: "sso reauthentication with another identity: " + identity.Email,
+		})
+		fail("That single sign-on account is not the one connected to you.")
+		return
+	}
+	if err := s.auth.MarkReauthenticated(r.Context(), sess.ID); err != nil {
+		s.log.Error("could not renew the session", "user", user.ID, "error", err)
+		fail("Could not confirm it is you.")
+		return
+	}
+	s.audit.Record(r.Context(), audit.Entry{
+		UserID: user.ID, Action: audit.ActionReauthenticated, IP: s.clientIP(r), Detail: "single sign-on",
+	})
+	http.Redirect(w, r, "/admin", http.StatusFound)
 }
 
 // oidcFail returns the browser to the login page carrying a message, since the

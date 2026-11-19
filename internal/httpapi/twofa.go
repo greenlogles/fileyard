@@ -216,6 +216,32 @@ func (s *Server) stepUp(w http.ResponseWriter, r *http.Request, u *auth.User, pa
 	return true
 }
 
+// handleReauth renews the session's proof of credentials for the admin
+// section. Same proof as removing a second factor: the password, and a code
+// when two-factor is on.
+func (s *Server) handleReauth(w http.ResponseWriter, r *http.Request) {
+	u := userFrom(r.Context())
+	sess := sessionFrom(r.Context())
+	if sess == nil {
+		writeErr(w, http.StatusBadRequest, "no current session")
+		return
+	}
+	var req stepUpRequest
+	if err := decodeJSON(r, &req); err != nil {
+		writeErr(w, http.StatusBadRequest, "invalid request body")
+		return
+	}
+	if !s.stepUp(w, r, u, req.Password, req.Challenge, req.Code) {
+		return
+	}
+	if err := s.auth.MarkReauthenticated(r.Context(), sess.ID); err != nil {
+		s.writeServiceErr(w, r, err)
+		return
+	}
+	s.audit.Record(r.Context(), audit.Entry{UserID: u.ID, Action: audit.ActionReauthenticated, IP: s.clientIP(r)})
+	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
+}
+
 type stepUpRequest struct {
 	Password  string `json:"password"`
 	Challenge string `json:"challenge,omitempty"`

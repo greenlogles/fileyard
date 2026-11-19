@@ -272,7 +272,31 @@ export class ApiError extends Error {
   }
 }
 
+// The admin section answers reauthRequired once the session's last proof of
+// credentials is too old. The app registers a prompt here; the request that
+// hit it waits for the prompt and is retried once. Concurrent requests share
+// one prompt.
+let reauthHandler: (() => Promise<boolean>) | null = null;
+let reauthPending: Promise<boolean> | null = null;
+
+export function setReauthHandler(fn: (() => Promise<boolean>) | null) {
+  reauthHandler = fn;
+}
+
 async function request<T>(method: string, url: string, body?: unknown, extraHeaders?: Record<string, string>): Promise<T> {
+  try {
+    return await requestOnce<T>(method, url, body, extraHeaders);
+  } catch (err) {
+    if (!(err instanceof ApiError) || err.status !== 403 || !err.body?.reauthRequired || !reauthHandler) throw err;
+    if (!reauthPending) {
+      reauthPending = reauthHandler().finally(() => { reauthPending = null; });
+    }
+    if (!(await reauthPending)) throw err;
+    return requestOnce<T>(method, url, body, extraHeaders);
+  }
+}
+
+async function requestOnce<T>(method: string, url: string, body?: unknown, extraHeaders?: Record<string, string>): Promise<T> {
   const headers: Record<string, string> = { ...extraHeaders };
   if (body !== undefined && !(body instanceof Blob) && !(body instanceof ArrayBuffer)) {
     headers["Content-Type"] = "application/json";
@@ -371,6 +395,7 @@ export const api = {
   // is the enrolled method. The challenge goes back with the code.
   twoFAConfirmation: () =>
     request<{ challenge: string; method: "totp" | "email"; sentTo?: string }>("POST", "/api/me/2fa/confirmation"),
+  reauth: (proof: StepUp) => request<{ ok: boolean }>("POST", "/api/me/reauth", proof),
   twoFADisable: (proof: StepUp) =>
     request<{ ok: boolean }>("POST", "/api/me/2fa/disable", proof),
   twoFARegenerateRecovery: (proof: StepUp) =>

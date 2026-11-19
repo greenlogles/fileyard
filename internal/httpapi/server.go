@@ -206,6 +206,7 @@ func (s *Server) Handler() http.Handler {
 	authed.HandleFunc("POST /api/me/2fa/disable", s.handleTwoFADisable)
 	authed.HandleFunc("POST /api/me/2fa/recovery", s.handleTwoFARegenerateRecovery)
 
+	authed.HandleFunc("POST /api/me/reauth", s.handleReauth)
 	authed.HandleFunc("GET /api/me/sessions", s.handleListSessions)
 	authed.HandleFunc("DELETE /api/me/sessions", s.handleRevokeOtherSessions)
 	authed.HandleFunc("DELETE /api/me/sessions/{sessionId}", s.handleRevokeSession)
@@ -534,6 +535,15 @@ func (s *Server) requireAdmin(next http.HandlerFunc) http.HandlerFunc {
 			// 404 rather than 403: a non-admin has no business learning which
 			// admin endpoints exist.
 			writeErr(w, http.StatusNotFound, "not found")
+			return
+		}
+		// Admin rights ride on a cookie that lives for weeks. Ask for the
+		// credentials again once the last proof is older than the window, so
+		// a cookie lifted from a browser does not carry them that long.
+		if sess := sessionFrom(r.Context()); sess == nil || !sess.RecentlyAuthenticated(time.Now()) {
+			writeJSON(w, http.StatusForbidden, map[string]any{
+				"error": "confirm it is you to continue", "reauthRequired": true,
+			})
 			return
 		}
 		next(w, r)

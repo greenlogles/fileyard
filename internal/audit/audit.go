@@ -62,6 +62,7 @@ const (
 	ActionMCPRevoked       Action = "mcp.revoked"
 	ActionSSOLinked        Action = "sso.linked"
 	ActionSessionRevoked   Action = "session.revoked"
+	ActionReauthenticated  Action = "session.reauthenticated"
 	ActionContentCleared   Action = "content_index.cleared"
 )
 

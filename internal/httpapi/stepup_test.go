@@ -14,6 +14,7 @@ import (
 	"github.com/greenlogles/fileyard/internal/audit"
 	"github.com/greenlogles/fileyard/internal/auth"
 	"github.com/greenlogles/fileyard/internal/config"
+	"github.com/greenlogles/fileyard/internal/db"
 	"github.com/greenlogles/fileyard/internal/dbtest"
 	"github.com/greenlogles/fileyard/internal/secret"
 	"github.com/greenlogles/fileyard/internal/twofa"
@@ -22,6 +23,7 @@ import (
 // stepUpFixture is an admin with an authenticator app enrolled, signed in.
 type stepUpFixture struct {
 	h        http.Handler
+	db       *db.DB
 	auth     *auth.Service
 	user     *auth.User
 	session  string
@@ -47,7 +49,7 @@ func newStepUpFixture(t *testing.T, enroll bool) *stepUpFixture {
 		t.Fatal(err)
 	}
 	tf := twofa.NewService(d, box, nil, "FileYard")
-	f := &stepUpFixture{auth: as, user: u, counter: uint64(time.Now().Unix() / 30)}
+	f := &stepUpFixture{db: d, auth: as, user: u, counter: uint64(time.Now().Unix() / 30)}
 	if enroll {
 		enr, err := tf.BeginEnrollment(ctx, u.ID, u.Email, twofa.MethodTOTP)
 		if err != nil {
@@ -146,5 +148,64 @@ func TestTurningOffTwoFactorNeedsTheSecondFactor(t *testing.T) {
 	w = f.do(t, http.MethodPost, "/api/me/2fa/disable", stepUpBody("password123", f.challenge(t), regen.RecoveryCodes[0]))
 	if w.Code != http.StatusOK {
 		t.Fatalf("disable with a recovery code = %d %s", w.Code, w.Body.String())
+	}
+}
+
+// ageSession makes the signed-in session's last proof of credentials older
+// than the admin window.
+func (f *stepUpFixture) ageSession(t *testing.T) {
+	t.Helper()
+	old := time.Now().Add(-auth.AdminReauthWindow - time.Minute).UnixMilli()
+	if _, err := f.db.ExecContext(context.Background(),
+		`UPDATE sessions SET reauth_at = ? WHERE id = ?`, old, auth.HashToken(f.session)); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// A session cookie lives for weeks. Admin rights it carries must be renewed
+// with the credentials, password and second factor, once the last proof is
+// older than the window.
+func TestAdminSectionAsksForCredentialsAgain(t *testing.T) {
+	f := newStepUpFixture(t, true)
+
+	if w := f.do(t, http.MethodGet, "/api/admin/users", ""); w.Code != http.StatusOK {
+		t.Fatalf("admin right after sign-in = %d %s", w.Code, w.Body.String())
+	}
+
+	f.ageSession(t)
+	w := f.do(t, http.MethodGet, "/api/admin/users", "")
+	if w.Code != http.StatusForbidden || !strings.Contains(w.Body.String(), `"reauthRequired":true`) {
+		t.Fatalf("admin with an old session = %d %s, want 403 reauthRequired", w.Code, w.Body.String())
+	}
+	w = f.do(t, http.MethodPost, "/api/admin/invites", `{"email":"x@example.com"}`)
+	if w.Code != http.StatusForbidden {
+		t.Fatalf("admin write with an old session = %d, want 403", w.Code)
+	}
+
+	if w := f.do(t, http.MethodPost, "/api/me/reauth", stepUpBody("password123", "", "")); w.Code != http.StatusForbidden {
+		t.Fatalf("reauth with the password alone = %d, want 403", w.Code)
+	}
+	if w := f.do(t, http.MethodGet, "/api/admin/users", ""); w.Code != http.StatusForbidden {
+		t.Fatalf("a refused reauth still renewed the session: %d", w.Code)
+	}
+	if w := f.do(t, http.MethodPost, "/api/me/reauth", stepUpBody("password123", f.challenge(t), f.nextCode(t))); w.Code != http.StatusOK {
+		t.Fatalf("reauth with password and code = %d %s", w.Code, w.Body.String())
+	}
+	if w := f.do(t, http.MethodGet, "/api/admin/users", ""); w.Code != http.StatusOK {
+		t.Fatalf("admin after reauth = %d %s", w.Code, w.Body.String())
+	}
+}
+
+func TestAdminReauthWithoutTwoFactorTakesThePassword(t *testing.T) {
+	f := newStepUpFixture(t, false)
+	f.ageSession(t)
+	if w := f.do(t, http.MethodPost, "/api/me/reauth", stepUpBody("wrong", "", "")); w.Code != http.StatusForbidden {
+		t.Fatalf("reauth with a wrong password = %d", w.Code)
+	}
+	if w := f.do(t, http.MethodPost, "/api/me/reauth", stepUpBody("password123", "", "")); w.Code != http.StatusOK {
+		t.Fatalf("reauth with the password = %d %s", w.Code, w.Body.String())
+	}
+	if w := f.do(t, http.MethodGet, "/api/admin/users", ""); w.Code != http.StatusOK {
+		t.Fatalf("admin after reauth = %d", w.Code)
 	}
 }

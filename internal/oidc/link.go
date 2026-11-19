@@ -163,6 +163,22 @@ func (l *Linker) LinkTo(ctx context.Context, id *Identity, userID string) error 
 	return l.link(ctx, id, userID)
 }
 
+// LinkedUser returns the account an identity is already linked to, or "" if
+// none. Unlike Resolve it never links or creates anything.
+func (l *Linker) LinkedUser(ctx context.Context, id *Identity) (string, error) {
+	var userID string
+	err := l.db.QueryRowContext(ctx,
+		`SELECT user_id FROM oidc_identities WHERE issuer = ? AND subject = ?`,
+		id.Issuer, id.Subject).Scan(&userID)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", nil
+	}
+	if err != nil {
+		return "", fmt.Errorf("look up linked identity: %w", err)
+	}
+	return userID, nil
+}
+
 // SyncAdmin applies group-derived admin rights.
 //
 // Only ever called when the provider is configured with admin groups, so an

@@ -9,6 +9,7 @@ import { VerifyEmail } from "./components/VerifyEmail";
 import { ChangePasswordRequired } from "./components/ChangePasswordRequired";
 import { PublicShare } from "./components/PublicShare";
 import { Workspace } from "./components/Workspace";
+import { ReauthPrompt } from "./components/ReauthPrompt";
 
 type Route =
   | { kind: "app" }
@@ -195,6 +196,7 @@ export function App() {
     <div className="app-shell">
       <OriginBanner hint={originHint} />
       <Workspace user={user} onSignOut={onSignOut} />
+      <ReauthPrompt sso={sso} />
     </div>
   );
 }

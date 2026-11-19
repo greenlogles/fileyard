@@ -79,6 +79,20 @@ type Session struct {
 	UserID    string
 	CSRFToken string
 	ExpiresAt time.Time
+	// ReauthAt is when this session last proved its credentials: at sign-in,
+	// or by re-entering them for the admin section.
+	ReauthAt time.Time
+}
+
+// AdminReauthWindow is how long a proof of credentials covers the admin
+// section. A session cookie lives for weeks; a cookie lifted from a browser
+// should not carry admin rights for all of them.
+const AdminReauthWindow = 15 * time.Minute
+
+// RecentlyAuthenticated reports whether the session proved its credentials
+// within AdminReauthWindow of now.
+func (s *Session) RecentlyAuthenticated(now time.Time) bool {
+	return now.Sub(s.ReauthAt) < AdminReauthWindow
 }
 
 type Service struct {
@@ -588,13 +602,13 @@ func (s *Service) CreateSession(ctx context.Context, userID, userAgent, ip strin
 	id := HashToken(token)
 
 	_, err = s.db.ExecContext(ctx, `
-		INSERT INTO sessions (id, user_id, csrf_token, user_agent, ip, last_ip, created_at, expires_at, last_seen_at)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-		id, userID, csrf, truncate(userAgent, 255), ip, ip, now, expires, now)
+		INSERT INTO sessions (id, user_id, csrf_token, user_agent, ip, last_ip, created_at, expires_at, last_seen_at, reauth_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		id, userID, csrf, truncate(userAgent, 255), ip, ip, now, expires, now, now)
 	if err != nil {
 		return "", nil, fmt.Errorf("create session: %w", err)
 	}
-	return token, &Session{ID: id, UserID: userID, CSRFToken: csrf, ExpiresAt: db.ToTime(expires)}, nil
+	return token, &Session{ID: id, UserID: userID, CSRFToken: csrf, ExpiresAt: db.ToTime(expires), ReauthAt: db.ToTime(now)}, nil
 }
 
 // ValidateSession resolves a cookie value to its user, rejecting expired
@@ -635,13 +649,14 @@ func (s *Service) ValidateSessionFrom(ctx context.Context, token, ip string) (*U
 		quotaBytes   int64
 		lastIP       string
 		mustChange   int
+		reauthAt     int64
 	)
 	err := s.db.QueryRowContext(ctx, `
-		SELECT s.user_id, s.csrf_token, s.expires_at, s.last_seen_at, s.last_ip,
+		SELECT s.user_id, s.csrf_token, s.expires_at, s.last_seen_at, s.last_ip, s.reauth_at,
 		       u.email, u.display_name, u.is_admin, u.disabled, u.created_at, u.quota_bytes, u.must_change_password
 		FROM sessions s JOIN users u ON u.id = s.user_id
 		WHERE s.id = ?`, id).
-		Scan(&userID, &csrf, &expiresAt, &lastSeenAt, &lastIP, &email, &name, &isAdmin, &disabled, &createdAt, &quotaBytes, &mustChange)
+		Scan(&userID, &csrf, &expiresAt, &lastSeenAt, &lastIP, &reauthAt, &email, &name, &isAdmin, &disabled, &createdAt, &quotaBytes, &mustChange)
 
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil, ErrSessionInvalid
@@ -684,7 +699,18 @@ func (s *Service) ValidateSessionFrom(ctx context.Context, token, ip string) (*U
 			UserID:    userID,
 			CSRFToken: csrf,
 			ExpiresAt: db.ToTime(expiresAt),
+			ReauthAt:  db.ToTime(reauthAt),
 		}, nil
+}
+
+// MarkReauthenticated records that a session has just proved its credentials
+// again. A plain write, not best effort: the caller is waiting on it.
+func (s *Service) MarkReauthenticated(ctx context.Context, sessionID string) error {
+	if _, err := s.db.ExecContext(ctx,
+		`UPDATE sessions SET reauth_at = ? WHERE id = ?`, db.Now(), sessionID); err != nil {
+		return fmt.Errorf("mark session reauthenticated: %w", err)
+	}
+	return nil
 }
 
 func (s *Service) DeleteSession(ctx context.Context, token string) error {
