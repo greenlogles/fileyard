@@ -210,6 +210,9 @@ jobs:
             exit 1
           fi
           go test ./internal/s3/ ./internal/storage/ -count=1 -v 2>&1 | tee out.log
+          # Only the bucket-backed tests from internal/space: the package has
+          # an unrelated skip when run as root, which the check below rejects.
+          go test ./internal/space/ -run '^TestS3' -count=1 -v 2>&1 | tee -a out.log
           # A pass with the S3 cases skipped is not a pass. Nothing in these two
           # packages should skip when an endpoint is configured, so any SKIP at
           # all means the job proved less than it appears to.

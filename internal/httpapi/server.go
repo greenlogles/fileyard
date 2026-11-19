@@ -856,7 +856,7 @@ func (s *Server) writeServiceErr(w http.ResponseWriter, r *http.Request, err err
 	case errors.Is(err, auth.ErrWeakPassword), errors.Is(err, auth.ErrInvalidEmail),
 		errors.Is(err, space.ErrInvalidName), errors.Is(err, space.ErrInvalidSlug), errors.Is(err, auth.ErrInvalidCIDR):
 		writeErr(w, http.StatusBadRequest, err.Error())
-	case errors.Is(err, space.ErrSlugTaken):
+	case errors.Is(err, space.ErrSlugTaken), errors.Is(err, space.ErrStorageOverlap):
 		writeErr(w, http.StatusConflict, err.Error())
 	case errors.Is(err, auth.ErrEmailTaken):
 		writeErr(w, http.StatusConflict, "that email is already registered")

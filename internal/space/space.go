@@ -129,6 +129,9 @@ type Service struct {
 	disc     *discovery
 	attached map[string]attachState
 	discMu   sync.Mutex
+
+	// s3CreateMu serializes S3 space creation across its overlap checks.
+	s3CreateMu sync.Mutex
 }
 
 func NewService(database *db.DB, spacesDir string) *Service {
@@ -342,6 +345,15 @@ func (s *Service) Rename(ctx context.Context, spaceID, name string) error {
 // database row is not recoverable, and the mirrored layout means the data is
 // still perfectly usable where it sits.
 func (s *Service) Delete(ctx context.Context, spaceID string) error {
+	// An S3 space's marker would otherwise refuse a new space at the same
+	// location forever. Best effort: the objects themselves stay, as on disk.
+	if r, err := s.storageFor(ctx, spaceID); err == nil && r.kind == BackendS3 {
+		if b, err := s.Backend(ctx, spaceID); err == nil {
+			if sc, ok := b.(storage.SidecarStore); ok {
+				_ = sc.SidecarRemoveAll(ctx, spaceMarkerRel)
+			}
+		}
+	}
 	res, err := s.db.ExecContext(ctx, `DELETE FROM spaces WHERE id = ?`, spaceID)
 	if err != nil {
 		return fmt.Errorf("delete space: %w", err)

@@ -185,14 +185,7 @@ func ValidateS3(ctx context.Context, set S3Settings, scratchDir string) error {
 		return errors.New("an access key and secret key are required")
 	}
 
-	client, err := s3.New(s3.Config{
-		Endpoint:  set.Endpoint,
-		Region:    set.Region,
-		Bucket:    set.Bucket,
-		AccessKey: set.AccessKey,
-		SecretKey: set.SecretKey,
-		PathStyle: set.PathStyle,
-	}, nil)
+	client, err := newS3Client(set)
 	if err != nil {
 		return err
 	}
@@ -231,6 +224,17 @@ func ValidateS3(ctx context.Context, set S3Settings, scratchDir string) error {
 	return nil
 }
 
+func newS3Client(set S3Settings) (*s3.Client, error) {
+	return s3.New(s3.Config{
+		Endpoint:  set.Endpoint,
+		Region:    set.Region,
+		Bucket:    set.Bucket,
+		AccessKey: set.AccessKey,
+		SecretKey: set.SecretKey,
+		PathStyle: set.PathStyle,
+	}, nil)
+}
+
 // CreateWithStorage makes a space backed by something other than local disk.
 //
 // The configuration is proved against the bucket before any row is written, so
@@ -246,8 +250,27 @@ func (s *Service) CreateWithStorage(ctx context.Context, name, ownerID string, i
 		return nil, err
 	}
 
+	// Held from the overlap checks until the marker is written, so two
+	// concurrent creations cannot both find the location free.
+	s.s3CreateMu.Lock()
+	defer s.s3CreateMu.Unlock()
+	if err := s.checkLocalOverlap(ctx, cfg.S3); err != nil {
+		return nil, err
+	}
+	client, err := newS3Client(cfg.S3)
+	if err != nil {
+		return nil, err
+	}
+	if err := checkRemoteOverlap(ctx, client, cfg.S3.Prefix); err != nil {
+		return nil, err
+	}
+
 	sp, err := s.CreateWith(ctx, name, ownerID, isPersonal, opt)
 	if err != nil {
+		return nil, err
+	}
+	if err := writeSpaceMarker(ctx, client, cfg.S3.Prefix, sp.ID); err != nil {
+		_ = s.Delete(ctx, sp.ID)
 		return nil, err
 	}
 
