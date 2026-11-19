@@ -147,6 +147,40 @@ func TestClientIPUsesTheProxyObservedAddress(t *testing.T) {
 	}
 }
 
+func TestClientIPWarnsOnceAboutAnUntrustedProxy(t *testing.T) {
+	var buf strings.Builder
+	s := &Server{
+		cfg: config.Config{LoginAllowPrivate: true},
+		log: slog.New(slog.NewTextHandler(&buf, nil)),
+	}
+
+	direct := httptest.NewRequest(http.MethodGet, "/", nil)
+	direct.RemoteAddr = "172.18.0.2:4321"
+	s.clientIP(direct)
+	if buf.Len() != 0 {
+		t.Fatalf("warned without forwarding headers: %s", buf.String())
+	}
+
+	public := httptest.NewRequest(http.MethodGet, "/", nil)
+	public.RemoteAddr = "203.0.113.5:4321"
+	public.Header.Set("X-Forwarded-For", "198.51.100.1")
+	s.clientIP(public)
+	if buf.Len() != 0 {
+		t.Fatalf("warned for a public peer that sent the header itself: %s", buf.String())
+	}
+
+	proxied := httptest.NewRequest(http.MethodGet, "/", nil)
+	proxied.RemoteAddr = "172.18.0.2:4321"
+	proxied.Header.Set("X-Forwarded-For", "198.51.100.1")
+	for range 3 {
+		s.clientIP(proxied)
+	}
+	out := buf.String()
+	if strings.Count(out, "level=WARN") != 1 || !strings.Contains(out, "login throttle") {
+		t.Fatalf("want exactly one warning naming the throttle, got:\n%s", out)
+	}
+}
+
 func TestMCPAuthorizationResponsesIdentifyIssuer(t *testing.T) {
 	s := &Server{mcpAuth: mcpauth.New(nil, nil, nil, "https://files.example.test")}
 

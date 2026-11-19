@@ -13,6 +13,7 @@ import (
 	"net/http"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/greenlogles/fileyard/internal/apidocs"
@@ -75,6 +76,8 @@ type Server struct {
 	// mint an administrator.
 	setupMu       sync.Mutex
 	shareGrantKey [32]byte
+	// proxyWarned keeps the untrusted-proxy warning to one line per process.
+	proxyWarned atomic.Bool
 }
 
 type Deps struct {
@@ -645,9 +648,39 @@ func (s *Server) clientIP(r *http.Request) string {
 		return r.RemoteAddr
 	}
 	if ip := net.ParseIP(host); ip != nil {
+		if !s.cfg.TrustProxy {
+			s.warnUntrustedProxy(r, ip)
+		}
 		return ip.String()
 	}
 	return host
+}
+
+// warnUntrustedProxy logs once when requests look proxied but the proxy is not
+// trusted. Every client then shares the proxy's private address, which the
+// default login allowlist exempts from the per-IP throttle -- so internet-wide
+// password spraying meets only the per-account limit, and audit logs record the
+// proxy instead of the caller. Nothing can fix this automatically: trusting the
+// header unasked would let any direct client spoof its address.
+func (s *Server) warnUntrustedProxy(r *http.Request, remote net.IP) {
+	if r.Header.Get("X-Forwarded-For") == "" && r.Header.Get("X-Real-IP") == "" {
+		return
+	}
+	if !remote.IsLoopback() && !remote.IsPrivate() {
+		return
+	}
+	if !s.proxyWarned.CompareAndSwap(false, true) {
+		return
+	}
+	msg := "requests arrive through a reverse proxy but FILEYARD_TRUST_PROXY is off: " +
+		"every client is seen as the proxy's address"
+	if s.cfg.LoginAllowPrivate {
+		msg += ", and that private address is exempt from the per-IP login throttle " +
+			"(FILEYARD_LOGIN_ALLOW_PRIVATE=true)"
+	}
+	s.log.Warn(msg+". Set FILEYARD_TRUST_PROXY=true if the server is reachable only through the proxy, "+
+		"otherwise set FILEYARD_LOGIN_ALLOW_PRIVATE=false",
+		"proxy", remote.String())
 }
 
 // ---------------------------------------------------------------- helpers
