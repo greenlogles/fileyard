@@ -17,6 +17,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/rand"
+	"crypto/sha256"
 	"encoding/hex"
 	"errors"
 	"fmt"
@@ -88,18 +89,19 @@ func NewGenerator(workers, maxPixels int, log *slog.Logger) *Generator {
 	}
 }
 
-// CachePath is where a thumbnail for a given etag and size lives inside the
-// space sidecar. Keyed by etag so a modified file gets a new thumbnail without
-// any explicit invalidation.
-func CachePath(scratchDir, etag string, size Size) string {
+// CachePath is where a thumbnail for a given file, etag and size lives inside
+// the space sidecar. The etag makes a modified file get a new thumbnail without
+// any explicit invalidation. The path is in the key because an etag is only
+// size+mtime: two different pictures can share one (a burst of uncompressed
+// RAW shots copied from FAT media), and an etag-only key would show one file's
+// picture for the other -- across folder grants, to someone who may not read it.
+func CachePath(scratchDir, filePath, etag string, size Size) string {
+	sum := sha256.Sum256([]byte(filePath + "\x00" + etag))
+	key := hex.EncodeToString(sum[:])
 	// Two-level fanout: a flat directory with 100k thumbnails is slow to list
 	// and unpleasant on some filesystems.
-	prefix := etag
-	if len(prefix) > 2 {
-		prefix = prefix[:2]
-	}
-	return filepath.Join(scratchDir, "thumbs", prefix,
-		fmt.Sprintf("%s-%d.jpg", etag, int(size)))
+	return filepath.Join(scratchDir, "thumbs", key[:2],
+		fmt.Sprintf("%s-%d.jpg", key, int(size)))
 }
 
 // Get returns a cached thumbnail if present, generating it otherwise.

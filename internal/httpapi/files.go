@@ -424,10 +424,10 @@ func (s *Server) handleThumb(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		defer root.Close()
-		cachePath := thumb.CachePath(vfs.SidecarDir, entry.ETag, size)
+		cachePath := thumb.CachePath(vfs.SidecarDir, entry.Path, entry.ETag, size)
 		rc, err = s.thumbs.GetRooted(r.Context(), root, filepath.FromSlash(cachePath), size, entry.Size, openSource)
 	} else {
-		cachePath := thumb.CachePath(backend.LocalScratch(), entry.ETag, size)
+		cachePath := thumb.CachePath(backend.LocalScratch(), entry.Path, entry.ETag, size)
 		rc, err = s.thumbs.Get(r.Context(), cachePath, size, entry.Size, openSource)
 	}
 	if err != nil {

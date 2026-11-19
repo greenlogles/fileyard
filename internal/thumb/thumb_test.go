@@ -224,20 +224,25 @@ func TestConcurrentRequestsCollapse(t *testing.T) {
 
 func TestCachePathIsStableAndFannedOut(t *testing.T) {
 	root := "/data/spaces/alice"
-	a := CachePath(root, "abc123", SizeSmall)
-	b := CachePath(root, "abc123", SizeSmall)
+	a := CachePath(root, "photos/a.jpg", "abc123", SizeSmall)
+	b := CachePath(root, "photos/a.jpg", "abc123", SizeSmall)
 	if a != b {
 		t.Error("CachePath is not deterministic")
 	}
-	if CachePath(root, "abc123", SizeLarge) == a {
+	if CachePath(root, "photos/a.jpg", "abc123", SizeLarge) == a {
 		t.Error("different sizes share a cache path")
 	}
-	if CachePath(root, "def456", SizeSmall) == a {
+	if CachePath(root, "photos/a.jpg", "def456", SizeSmall) == a {
 		t.Error("different etags share a cache path")
 	}
+	// An etag is size+mtime, so two different files can carry the same one.
+	if CachePath(root, "private/b.jpg", "abc123", SizeSmall) == a {
+		t.Error("different files with the same etag share a cache path")
+	}
 	// Fanned out so one directory does not accumulate 100k entries.
-	if filepath.Base(filepath.Dir(a)) != "ab" {
-		t.Errorf("cache path %q is not fanned out by etag prefix", a)
+	name := filepath.Base(a)
+	if dir := filepath.Base(filepath.Dir(a)); dir != name[:2] {
+		t.Errorf("cache path %q is not fanned out by key prefix", a)
 	}
 }
 
@@ -255,12 +260,13 @@ func TestGetRootedDoesNotReadAThumbnailCacheSymlinkOutsideTheSpace(t *testing.T)
 	if err := os.Mkdir(filepath.Join(spaceRoot, ".yf"), 0o750); err != nil {
 		t.Fatal(err)
 	}
+	cachePath := CachePath(".yf", "a.jpg", "abc123", SizeSmall)
+	fanout, name := filepath.Base(filepath.Dir(cachePath)), filepath.Base(cachePath)
 	outside := t.TempDir()
-	if err := os.Mkdir(filepath.Join(outside, "ab"), 0o750); err != nil {
+	if err := os.Mkdir(filepath.Join(outside, fanout), 0o750); err != nil {
 		t.Fatal(err)
 	}
-	name := "abc123-320.jpg"
-	if err := os.WriteFile(filepath.Join(outside, "ab", name), []byte("host secret"), 0o600); err != nil {
+	if err := os.WriteFile(filepath.Join(outside, fanout, name), []byte("host secret"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.Symlink(outside, filepath.Join(spaceRoot, ".yf", "thumbs")); err != nil {
@@ -276,7 +282,7 @@ func TestGetRootedDoesNotReadAThumbnailCacheSymlinkOutsideTheSpace(t *testing.T)
 	openedSource := false
 	g := NewGenerator(1, 100<<20, testLogger())
 	rc, err := g.GetRooted(context.Background(), root,
-		CachePath(".yf", "abc123", SizeSmall), SizeSmall, 0,
+		cachePath, SizeSmall, 0,
 		func(int64, int64) (io.ReadCloser, error) {
 			openedSource = true
 			return nil, errors.New("source unavailable")

@@ -72,6 +72,15 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			}
 		},
 	}
+	if r.Method == http.MethodGet || r.Method == http.MethodHead {
+		// webdav leaves the type to http.ServeContent, which picks it from the
+		// extension: an uploaded .html or .svg would render in this origin,
+		// and an uploaded .js would satisfy the CSP's script-src 'self'.
+		// ServeContent keeps a type that is already set. WebDAV clients do
+		// not need the real one.
+		w.Header().Set("Content-Type", "application/octet-stream")
+		w.Header().Set("Content-Disposition", "attachment")
+	}
 	dav.ServeHTTP(w, r)
 }
 
