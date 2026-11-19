@@ -55,6 +55,9 @@ func (s *Server) handleDesktopAuthorize(w http.ResponseWriter, r *http.Request) 
 		writeErr(w, http.StatusUnauthorized, "sign in again before approving this device")
 		return
 	}
+	if refuseMustChangePassword(w, r, user) {
+		return
+	}
 
 	if r.Method == http.MethodPost {
 		if r.Form.Get("csrf") != sess.CSRFToken {

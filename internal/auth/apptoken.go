@@ -150,6 +150,7 @@ func (s *Service) VerifyAppTokenScoped(ctx context.Context, token string) (*User
 	}
 
 	u.IsAdmin = isAdmin == 1
+	u.MustChangePassword = mustChange == 1
 	u.CreatedAt = db.ToTime(createdAt)
 	return &u, scopeSet(strings.Split(scopeText, ",")), nil
 }

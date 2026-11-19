@@ -44,6 +44,9 @@ type fixtureConfig struct {
 	admin   bool
 	// allowCIDRs is the FILEYARD_LOGIN_ALLOW_CIDRS setting.
 	allowCIDRs string
+	// mustChange flags the account after its token and session exist, as an
+	// admin setting a temporary password would.
+	mustChange bool
 }
 
 func newAPIFixture(t *testing.T) *apiFixture {
@@ -83,6 +86,12 @@ func newAPIFixtureWith(t *testing.T, opts ...func(*fixtureConfig)) *apiFixture {
 	sessTok, sess, err := as.CreateSession(ctx, u.ID, "test", "127.0.0.1")
 	if err != nil {
 		t.Fatal(err)
+	}
+
+	if fc.mustChange {
+		if err := as.MarkMustChangePassword(ctx, u.ID); err != nil {
+			t.Fatal(err)
+		}
 	}
 
 	srv := New(Deps{

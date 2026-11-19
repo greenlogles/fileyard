@@ -108,6 +108,22 @@ func (s *Server) browserSession(r *http.Request) (*auth.User, *auth.Session, err
 	return s.auth.ValidateSession(r.Context(), cookie.Value)
 }
 
+// refuseMustChangePassword stops an authorize page from minting a long-lived
+// credential for an account still on a temporary password: whoever was handed
+// that password could otherwise keep a token after the owner replaces it. A
+// GET goes back to the web UI, which shows the change-password screen.
+func refuseMustChangePassword(w http.ResponseWriter, r *http.Request, u *auth.User) bool {
+	if !u.MustChangePassword {
+		return false
+	}
+	if r.Method == http.MethodGet {
+		http.Redirect(w, r, "/?oauth_return="+url.QueryEscape(r.URL.RequestURI()), http.StatusFound)
+		return true
+	}
+	writeErr(w, http.StatusForbidden, "password change required")
+	return true
+}
+
 func (s *Server) handleMCPAuthorize(w http.ResponseWriter, r *http.Request) {
 	if r.Method == http.MethodPost {
 		r.Body = http.MaxBytesReader(w, r.Body, 1<<20)
@@ -137,6 +153,9 @@ func (s *Server) handleMCPAuthorize(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		writeErr(w, http.StatusUnauthorized, "sign in again before approving this connection")
+		return
+	}
+	if refuseMustChangePassword(w, r, user) {
 		return
 	}
 

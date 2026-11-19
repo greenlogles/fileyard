@@ -128,3 +128,35 @@ func TestDesktopApprovalNeedsTheSessionCSRFToken(t *testing.T) {
 		t.Fatalf("= %d, want 403", w.Code)
 	}
 }
+
+// An account on a temporary password may only change it. Neither a token it
+// already holds nor a desktop sign-in may get past that, or whoever was handed
+// the temporary password keeps a credential after the owner replaces it.
+func TestMustChangePasswordHoldsForTokensAndDesktopSignIn(t *testing.T) {
+	f := newAPIFixtureWith(t, func(c *fixtureConfig) { c.mustChange = true })
+
+	if w := f.do(t, http.MethodGet, "/api/spaces", f.token, nil); w.Code != http.StatusForbidden {
+		t.Errorf("token on a must-change account = %d, want 403", w.Code)
+	}
+	if w := f.do(t, http.MethodGet, "/api/me", f.token, nil); w.Code != http.StatusOK {
+		t.Errorf("token GET /api/me = %d, want 200", w.Code)
+	}
+
+	sum := sha256.Sum256([]byte(strings.Repeat("a", 64)))
+	q := desktopAuthorizeQuery(base64.RawURLEncoding.EncodeToString(sum[:]))
+	w := f.browser(t, http.MethodGet, "/oauth/desktop/authorize?"+q.Encode(), nil)
+	if w.Code != http.StatusFound || !strings.HasPrefix(w.Header().Get("Location"), "/?oauth_return=") {
+		t.Errorf("consent page = %d to %q, want a redirect to the web UI", w.Code, w.Header().Get("Location"))
+	}
+
+	approve := url.Values{}
+	for k, v := range q {
+		approve[k] = v
+	}
+	approve.Set("csrf", f.csrf)
+	approve.Set("decision", "approve")
+	w = f.browser(t, http.MethodPost, "/oauth/desktop/authorize", approve)
+	if w.Code != http.StatusForbidden || w.Header().Get("Location") != "" {
+		t.Errorf("approval = %d to %q, want 403 and no code", w.Code, w.Header().Get("Location"))
+	}
+}

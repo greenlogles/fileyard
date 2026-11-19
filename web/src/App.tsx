@@ -92,7 +92,9 @@ export function App() {
       setCSRF(me.csrfToken);
       setUser(me.user);
       const oauthReturn = new URLSearchParams(window.location.search).get("oauth_return");
-      if (isOAuthReturn(oauthReturn)) {
+      // The authorize pages send a must-change account back here, so
+      // following the return now would loop until the password is changed.
+      if (!me.user.mustChangePassword && isOAuthReturn(oauthReturn)) {
         window.location.replace(oauthReturn);
         return;
       }
@@ -121,7 +123,7 @@ export function App() {
     setUser(u);
     setNeedsSetup(false);
     const oauthReturn = new URLSearchParams(window.location.search).get("oauth_return");
-    if (isOAuthReturn(oauthReturn)) {
+    if (!u.mustChangePassword && isOAuthReturn(oauthReturn)) {
       window.location.replace(oauthReturn);
       return;
     }
