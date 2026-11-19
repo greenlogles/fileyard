@@ -39,7 +39,7 @@ inside an arm64 image — it runs fine on the build host and fails only on a Pi.
 `internal/webui/dist`**, which is the path `embed.FS` reads. Building the Go
 binary without that copy embeds a stale or empty UI.
 
-Go 1.26.10+ is required. `golang.org/x/image` already requires Go 1.25, and the
+Go 1.26.11+ is required. `golang.org/x/image` already requires Go 1.25, and the
 higher patch floor includes the `os.Root` security fixes used to confine every
 local filesystem operation. The toolchain auto-downloads it via `GOTOOLCHAIN`;
 the Docker image pins the version explicitly.

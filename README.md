@@ -743,7 +743,7 @@ Ingress, an existing Secret, and publishing the chart to a registry.
 
 ## Building
 
-Needs Go 1.26.10+ (the patch floor includes security fixes used by the rooted
+Needs Go 1.26.11+ (the patch floor includes security fixes used by the rooted
 filesystem boundary) and Node 20+.
 
 ```bash
