@@ -1,13 +1,54 @@
+<p align="center">
+  <img src="web/public/favicon.svg" alt="FileYard logo" width="96" height="96">
+</p>
+
 # FileYard
 
 A fast, self-hosted file server for homelabs. One Go binary, an embedded web UI,
 SQLite by default (Postgres optional) — no PHP, no Redis, no separate worker
 process.
 
-Your files are stored as **plain files in a mirrored directory tree**. If FileYard
-disappears tomorrow, `/data` is still an ordinary folder you can open with `ls`,
-back up with `restic`, or serve over SMB. The database is an index over that
-tree and can be rebuilt from it.
+**Why it exists.** I got tired of waiting on Nextcloud for what is mostly
+browsing, uploading and sharing files. FileYard does that one job and leaves
+the rest out: no calendar, no office suite, no app store. It aims to do one
+thing well rather than twenty things passably.
+
+**What you see is what is on disk.** FileYard serves your existing folders as
+they are. The tree in the web UI is the tree in the data directory: same
+names, same nesting, ordinary files. Nothing is chunked, renamed or hidden in
+a blob store. That makes it easy to share the same folders over SMB, NFS, SFTP
+or anything else that reads a filesystem directly, and changes made that way
+show up in the app. The database is only an index, and it can be rebuilt from
+the folders.
+
+### Highlights
+
+- **Point it at folders you already have.** `FILEYARD_ATTACH=/tank/photos/*`
+  turns each subfolder into a space. Nothing is copied or imported.
+- **Fast on large trees.** Listings are one directory read, paged; search runs
+  against a SQLite index; the filesystem watcher picks up outside changes
+  within seconds; thumbnails are generated in the background, never inside a
+  listing.
+- **Large uploads work behind Cloudflare.** The browser uploads in 8 MB
+  resumable chunks, well under the 100 MB per-request limit on Cloudflare's
+  free plan, so a multi-gigabyte file goes through a tunnel.
+- **Sharing that is easy to follow.** Viewer, editor and manager roles per
+  space or folder, plus public links with a password, expiry and download
+  limit, or upload-only file requests.
+- **Local disk or S3, chosen per space.** Keep photos on local disk and an
+  archive in a MinIO or B2 bucket on the same install.
+- **File history.** Built-in versioning (when enabled) keeps the old copy each
+  time a file is replaced, and on most filesystems costs almost no extra space.
+- **Clients beyond the browser.** WebDAV, a two-way desktop sync client, an
+  Android photo-backup app, and an MCP endpoint for Claude and ChatGPT.
+
+<p align="center">
+  <img src="docs/screenshots/grid.png" alt="A photo folder in grid view, with thumbnails" width="49%">
+  <img src="docs/screenshots/list.png" alt="A personal space in list view" width="49%">
+</p>
+<p align="center">
+  <img src="docs/screenshots/share.png" alt="Sharing a folder with people or by public link" width="70%">
+</p>
 
 ```bash
 docker compose up -d
@@ -29,7 +70,14 @@ rename, move, copy, create folders, list or grid view, sortable columns.
 
 **Large uploads** — chunked and resumable. A dropped connection continues from
 where the server actually got to, so a multi-gigabyte transfer survives home
-Wi-Fi and a server restart.
+Wi-Fi and a server restart. The browser sends 8 MB chunks, so uploads work
+through Cloudflare's free plan, which caps each request at 100 MB. (WebDAV
+`PUT` is a single request and is still subject to that cap.)
+
+**Storage backends** — each space keeps its files on local disk (the default,
+plain files in a mirrored tree) or in an S3-compatible bucket such as MinIO,
+Garage, Ceph, Backblaze B2 or AWS. Chosen per space when it is created; see
+[Storing a space on S3](#storing-a-space-on-s3).
 
 **Bulk download** — select anything and get a ZIP built on the fly. Nothing is
 staged on disk, so downloading a 200 GB folder needs no free space.
@@ -75,6 +123,8 @@ Back/Forward work within FileYard and refreshing restores the same location.
 restorable from the file's history. On most filesystems a version is a *second
 name* for the old file rather than a second copy, so keeping history costs
 almost nothing. Off by default; a space can opt in or out independently.
+Browsing ZFS snapshots as file history is designed but not built yet (see
+[What does not work yet](#what-does-not-work-yet)).
 
 **Single sign-on** — OpenID Connect against Authelia, Authentik, Keycloak,
 Pocket ID, or a hosted provider. Password sign-in always stays available, so a
@@ -159,6 +209,7 @@ Stated plainly so nothing here is a surprise:
 | **A virtual "online only" drive** | Implemented for Windows (Cloud Filter API, `clients/vfs/cfapi`) but not yet proven on real hardware beyond the sync-root registration and placeholder-creation round trip — local-edit detection, dehydration, and pinning are written but unverified. macOS File Provider and Linux FUSE mounts are still design notes, not code. `ModeSync` (a real folder kept in sync both directions) works on all three platforms today. |
 | **WebDAV for a folder grant, or for an S3 space** | WebDAV exposes whole spaces you're a member of; a folder shared with you shows up in the web UI, not `/dav/`. S3 spaces don't mount over WebDAV at all — see [Storing a space on S3](#storing-a-space-on-s3). |
 | **Converting a space between local and S3** | A space is created as one or the other and stays that way; no in-place migration. |
+| **ZFS snapshots in file history** | Designed, not built: snapshot versions of a file would appear beside built-in ones, found through `.zfs/snapshot` without the `zfs` command. Until then, browse `.zfs/snapshot` over SMB or the shell. |
 
 Two more worth knowing, both narrower than they sound:
 
