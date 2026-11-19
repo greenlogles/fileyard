@@ -5,6 +5,7 @@ import (
 	"net/http"
 
 	"github.com/greenlogles/fileyard/internal/audit"
+	"github.com/greenlogles/fileyard/internal/auth"
 	"github.com/greenlogles/fileyard/internal/twofa"
 )
 
@@ -147,20 +148,91 @@ func (s *Server) handleTwoFAConfirm(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+// handleTwoFAConfirmation starts a second-factor check for a signed-in user,
+// emailing a code when that is the enrolled method. The returned challenge
+// goes back with the code to whatever needs confirming.
+func (s *Server) handleTwoFAConfirmation(w http.ResponseWriter, r *http.Request) {
+	u := userFrom(r.Context())
+	ch, err := s.twofa.StartConfirmation(r.Context(), u.ID, u.Email)
+	switch {
+	case errors.Is(err, twofa.ErrNotEnrolled):
+		writeErr(w, http.StatusBadRequest, err.Error())
+	case errors.Is(err, twofa.ErrTooManyAttempts):
+		writeErr(w, http.StatusTooManyRequests, err.Error())
+	case errors.Is(err, twofa.ErrEmailUnavailable):
+		writeErr(w, http.StatusPreconditionFailed, err.Error())
+	case err != nil:
+		s.writeServiceErr(w, r, err)
+	default:
+		writeJSON(w, http.StatusOK, map[string]any{
+			"challenge": ch.Token, "method": ch.Method, "sentTo": ch.SentTo,
+		})
+	}
+}
+
+// stepUp is the proof asked for before a change a hijacked session must not
+// be able to make on its own: the password, and a current second-factor code
+// (or a recovery code) when one is enrolled. It writes the refusal itself.
+func (s *Server) stepUp(w http.ResponseWriter, r *http.Request, u *auth.User, password, challenge, code string) bool {
+	if _, err := s.auth.Authenticate(r.Context(), u.Email, password, s.clientIP(r)); err != nil {
+		writeErr(w, http.StatusForbidden, "your password is incorrect")
+		return false
+	}
+	_, required, err := s.twofa.Required(r.Context(), u.ID)
+	if err != nil {
+		s.writeServiceErr(w, r, err)
+		return false
+	}
+	if !required {
+		return true
+	}
+	if challenge == "" || code == "" {
+		writeJSON(w, http.StatusForbidden, map[string]any{
+			"error": "enter a code from your second factor", "twoFactorRequired": true,
+		})
+		return false
+	}
+	userID, err := s.twofa.VerifyChallenge(r.Context(), challenge, code)
+	if err == nil && userID != u.ID {
+		// A challenge from another account's sign-in proves nothing here.
+		err = twofa.ErrChallengeExpired
+	}
+	if err != nil {
+		s.audit.Record(r.Context(), audit.Entry{
+			UserID: u.ID, Action: audit.ActionTwoFactorFail, IP: s.clientIP(r), Detail: "confirmation: " + err.Error(),
+		})
+		switch {
+		case errors.Is(err, twofa.ErrTooManyAttempts):
+			writeErr(w, http.StatusTooManyRequests, err.Error())
+		case errors.Is(err, twofa.ErrChallengeExpired), errors.Is(err, twofa.ErrCodeReused):
+			writeJSON(w, http.StatusForbidden, map[string]any{"error": err.Error(), "twoFactorRequired": true})
+		case errors.Is(err, twofa.ErrBadCode):
+			writeJSON(w, http.StatusForbidden, map[string]any{"error": "that code is not correct", "twoFactorRequired": true})
+		default:
+			s.writeServiceErr(w, r, err)
+		}
+		return false
+	}
+	return true
+}
+
+type stepUpRequest struct {
+	Password  string `json:"password"`
+	Challenge string `json:"challenge,omitempty"`
+	Code      string `json:"code,omitempty"`
+}
+
 func (s *Server) handleTwoFADisable(w http.ResponseWriter, r *http.Request) {
 	u := userFrom(r.Context())
-	var req struct {
-		Password string `json:"password"`
-	}
+	var req stepUpRequest
 	if err := decodeJSON(r, &req); err != nil {
 		writeErr(w, http.StatusBadRequest, "invalid request body")
 		return
 	}
 
 	// Removing a factor is exactly what an attacker with a hijacked session
-	// would try first.
-	if _, err := s.auth.Authenticate(r.Context(), u.Email, req.Password, s.clientIP(r)); err != nil {
-		writeErr(w, http.StatusForbidden, "your password is incorrect")
+	// would try first, and the password alone may be what they stole.
+	if !s.stepUp(w, r, u, req.Password, req.Challenge, req.Code) {
 		return
 	}
 	if err := s.twofa.Disable(r.Context(), u.ID); err != nil {
@@ -175,15 +247,13 @@ func (s *Server) handleTwoFADisable(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleTwoFARegenerateRecovery(w http.ResponseWriter, r *http.Request) {
 	u := userFrom(r.Context())
-	var req struct {
-		Password string `json:"password"`
-	}
+	var req stepUpRequest
 	if err := decodeJSON(r, &req); err != nil {
 		writeErr(w, http.StatusBadRequest, "invalid request body")
 		return
 	}
-	if _, err := s.auth.Authenticate(r.Context(), u.Email, req.Password, s.clientIP(r)); err != nil {
-		writeErr(w, http.StatusForbidden, "your password is incorrect")
+	// New recovery codes are a second factor of their own.
+	if !s.stepUp(w, r, u, req.Password, req.Challenge, req.Code) {
 		return
 	}
 

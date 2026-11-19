@@ -202,6 +202,7 @@ func (s *Server) Handler() http.Handler {
 	authed.HandleFunc("GET /api/me/2fa", s.handleTwoFAStatus)
 	authed.HandleFunc("POST /api/me/2fa/begin", s.handleTwoFABegin)
 	authed.HandleFunc("POST /api/me/2fa/confirm", s.handleTwoFAConfirm)
+	authed.HandleFunc("POST /api/me/2fa/confirmation", s.handleTwoFAConfirmation)
 	authed.HandleFunc("POST /api/me/2fa/disable", s.handleTwoFADisable)
 	authed.HandleFunc("POST /api/me/2fa/recovery", s.handleTwoFARegenerateRecovery)
 

@@ -166,6 +166,14 @@ export interface ContentIndexStats {
   bytesExact: boolean;
 }
 
+// StepUp is the proof a sensitive change asks for: the password, and with
+// two-factor on, a challenge from twoFAConfirmation plus its code.
+export interface StepUp {
+  password: string;
+  challenge?: string;
+  code?: string;
+}
+
 export interface SessionInfo {
   id: string;
   userAgent: string;
@@ -359,10 +367,14 @@ export const api = {
     }>("POST", "/api/me/2fa/begin", { method, password }),
   twoFAConfirm: (code: string) =>
     request<{ recoveryCodes: string[]; note: string }>("POST", "/api/me/2fa/confirm", { code }),
-  twoFADisable: (password: string) =>
-    request<{ ok: boolean }>("POST", "/api/me/2fa/disable", { password }),
-  twoFARegenerateRecovery: (password: string) =>
-    request<{ recoveryCodes: string[]; note: string }>("POST", "/api/me/2fa/recovery", { password }),
+  // Starts a second-factor check for a signed-in user; emails a code when that
+  // is the enrolled method. The challenge goes back with the code.
+  twoFAConfirmation: () =>
+    request<{ challenge: string; method: "totp" | "email"; sentTo?: string }>("POST", "/api/me/2fa/confirmation"),
+  twoFADisable: (proof: StepUp) =>
+    request<{ ok: boolean }>("POST", "/api/me/2fa/disable", proof),
+  twoFARegenerateRecovery: (proof: StepUp) =>
+    request<{ recoveryCodes: string[]; note: string }>("POST", "/api/me/2fa/recovery", proof),
   logout: () => request<void>("POST", "/api/auth/logout"),
   me: () => request<{ user: User; csrfToken: string }>("GET", "/api/me"),
   meQuota: () => request<{

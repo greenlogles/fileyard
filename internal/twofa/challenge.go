@@ -49,6 +49,32 @@ func (s *Service) Required(ctx context.Context, userID string) (Method, bool, er
 // The half-authenticated state lives on the server, not in a client-held claim,
 // so it cannot be forged or extended, and it disappears on its own.
 func (s *Service) StartChallenge(ctx context.Context, userID, email string, method Method) (*Challenge, error) {
+	return s.startChallenge(ctx, userID, email, method,
+		"Your "+s.issuer+" sign-in code",
+		"Your sign-in code is %s\n\nIt expires in 10 minutes.\n"+
+			"If you did not try to sign in, change your password.\n")
+}
+
+// StartConfirmation issues a challenge for a signed-in user to prove the
+// second factor again before a sensitive change. It is the same challenge as
+// at sign-in, with the same lockouts; only the email wording differs, so a
+// code that arrives unasked reads as what it is.
+func (s *Service) StartConfirmation(ctx context.Context, userID, email string) (*Challenge, error) {
+	method, required, err := s.Required(ctx, userID)
+	if err != nil {
+		return nil, err
+	}
+	if !required {
+		return nil, ErrNotEnrolled
+	}
+	return s.startChallenge(ctx, userID, email, method,
+		"Your "+s.issuer+" confirmation code",
+		"Your confirmation code is %s\n\nIt expires in 10 minutes.\n"+
+			"Someone signed in to your account asked to change its security settings. "+
+			"If that was not you, change your password.\n")
+}
+
+func (s *Service) startChallenge(ctx context.Context, userID, email string, method Method, subject, bodyFormat string) (*Challenge, error) {
 	locked, err := s.accountChallengeLocked(ctx, userID)
 	if err != nil {
 		return nil, err
@@ -78,10 +104,7 @@ func (s *Service) StartChallenge(ctx context.Context, userID, email string, meth
 			return nil, err
 		}
 		emailHash = auth.HashToken(code)
-		if err := s.mailer.Send(ctx, email,
-			"Your "+s.issuer+" sign-in code",
-			"Your sign-in code is "+code+"\n\nIt expires in 10 minutes.\n"+
-				"If you did not try to sign in, change your password.\n"); err != nil {
+		if err := s.mailer.Send(ctx, email, subject, fmt.Sprintf(bodyFormat, code)); err != nil {
 			return nil, fmt.Errorf("send sign-in code: %w", err)
 		}
 		ch.SentTo = maskEmail(email)

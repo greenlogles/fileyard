@@ -23,6 +23,7 @@ export function TwoFactorSettings() {
   const [code, setCode] = useState("");
   const [recovery, setRecovery] = useState<string[] | null>(null);
   const [disabling, setDisabling] = useState(false);
+  const [confirmation, setConfirmation] = useState<{ challenge: string; method: string; sentTo?: string } | null>(null);
 
   const load = useCallback(async () => {
     try {
@@ -63,13 +64,39 @@ export function TwoFactorSettings() {
     }
   }
 
+  // Asked for when the panel opens rather than per action, so an emailed code
+  // is sent once and the person has it in hand before choosing what to do.
+  async function startManaging() {
+    setBusy(true);
+    setError("");
+    try {
+      setConfirmation(await api.twoFAConfirmation());
+      setCode("");
+      setDisabling(true);
+    } catch (err: any) {
+      setError(err.message || "Could not start the check");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  function stopManaging() {
+    setDisabling(false);
+    setConfirmation(null);
+    setPassword("");
+    setCode("");
+  }
+
+  function proof() {
+    return { password, challenge: confirmation?.challenge, code: code.trim() };
+  }
+
   async function disable() {
     setBusy(true);
     setError("");
     try {
-      await api.twoFADisable(password);
-      setPassword("");
-      setDisabling(false);
+      await api.twoFADisable(proof());
+      stopManaging();
       setRecovery(null);
       await load();
     } catch (err: any) {
@@ -83,9 +110,9 @@ export function TwoFactorSettings() {
     setBusy(true);
     setError("");
     try {
-      const res = await api.twoFARegenerateRecovery(password);
+      const res = await api.twoFARegenerateRecovery(proof());
       setRecovery(res.recoveryCodes);
-      setPassword("");
+      stopManaging();
       await load();
     } catch (err: any) {
       setError(err.message || "Could not create new codes");
@@ -115,26 +142,45 @@ export function TwoFactorSettings() {
             )}
           </p>
 
-          {disabling || status.recoveryRemaining <= 2 ? (
-            <div style={{ display: "flex", gap: 6, flexWrap: "wrap", alignItems: "center" }}>
-              <input
-                className="input" type="password" autoComplete="current-password"
-                placeholder="Your password" style={{ maxWidth: 240 }}
-                value={password} onChange={(e) => setPassword(e.target.value)}
-              />
-              <button className="btn" onClick={() => void regenerate()} disabled={busy || !password}>
-                New recovery codes
-              </button>
-              <button className="btn danger" onClick={() => void disable()} disabled={busy || !password}>
-                Turn off
-              </button>
-            </div>
+          {disabling && confirmation ? (
+            <>
+              <p className="hint" style={{ marginBottom: 8 }}>
+                {confirmation.method === "email"
+                  ? <>A confirmation code was sent to {confirmation.sentTo}.</>
+                  : <>Enter the code your authenticator app shows.</>}
+                {" "}A recovery code works too.
+              </p>
+              <div style={{ display: "flex", gap: 6, flexWrap: "wrap", alignItems: "center" }}>
+                <input
+                  className="input" type="password" autoComplete="current-password"
+                  placeholder="Your password" style={{ maxWidth: 220 }}
+                  value={password} onChange={(e) => setPassword(e.target.value)}
+                />
+                <input
+                  className="input" style={{ maxWidth: 160 }} inputMode="numeric"
+                  autoComplete="one-time-code" placeholder="Code"
+                  value={code} onChange={(e) => setCode(e.target.value)}
+                />
+                <button className="btn" onClick={() => void regenerate()} disabled={busy || !password || !code.trim()}>
+                  New recovery codes
+                </button>
+                <button className="btn danger" onClick={() => void disable()} disabled={busy || !password || !code.trim()}>
+                  Turn off
+                </button>
+                <button className="btn ghost" onClick={stopManaging} disabled={busy}>Cancel</button>
+              </div>
+              {error && (
+                <button className="btn sm ghost" style={{ marginTop: 6 }} onClick={() => void startManaging()} disabled={busy}>
+                  {confirmation.method === "email" ? "Send a new code" : "Start again"}
+                </button>
+              )}
+            </>
           ) : (
-            <button className="btn" onClick={() => setDisabling(true)}>Manage</button>
+            <button className="btn" onClick={() => void startManaging()} disabled={busy}>Manage</button>
           )}
           <p className="hint" style={{ marginTop: 8 }}>
-            Your password is asked for again because a borrowed unlocked laptop must
-            not be enough to remove the second factor.
+            Your password and a current code are asked for because a borrowed unlocked
+            laptop, or a stolen password, must not be enough to remove the second factor.
           </p>
         </>
       ) : enrollment ? (
