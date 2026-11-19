@@ -65,7 +65,7 @@ func NewLocal(root string) (*Local, error) {
 	return l, nil
 }
 
-// LocalOptions opens a folder FileYard did not create (SCOPE.md 11).
+// LocalOptions opens a folder FileYard did not create.
 type LocalOptions struct {
 	// ReadOnly refuses writes and leaves no sidecar in the tree.
 	ReadOnly bool

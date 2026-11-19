@@ -372,7 +372,7 @@ func (s *Server) handleZip(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "application/zip")
 	w.Header().Set("Content-Disposition", contentDisposition(filename, false))
 	// No Content-Length: the size is unknowable without building the archive
-	// first, so the browser shows no progress bar (SCOPE.md 3).
+	// first, so the browser shows no progress bar.
 	w.WriteHeader(http.StatusOK)
 
 	if err := s.files.StreamZip(r.Context(), w, spaceID, req.Paths); err != nil {

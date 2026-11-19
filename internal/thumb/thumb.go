@@ -1,6 +1,6 @@
 // Package thumb generates and caches image thumbnails.
 //
-// Every decision here follows from the measurements in SCOPE.md 3a:
+// Every decision here follows from the measurements in CLAUDE.md, Performance notes:
 //
 //   - Decode dominates (~195 ms for 12 MP); scaling is ~2 ms. Do not
 //     micro-optimize the scaler.
@@ -390,7 +390,7 @@ func (g *Generator) decode(r io.Reader) (image.Image, error) {
 // Two-step downscale: ApproxBiLinear to roughly 2x the target, then CatmullRom
 // for the final step. Measured at 11.5 ms versus 235 ms for single-step
 // CatmullRom on a 12 MP source, with output quality that single-step
-// ApproxBiLinear does not match at high reduction ratios (SCOPE.md 3a).
+// ApproxBiLinear does not match at high reduction ratios.
 func Resize(src image.Image, max int) image.Image {
 	b := src.Bounds()
 	sw, sh := b.Dx(), b.Dy()

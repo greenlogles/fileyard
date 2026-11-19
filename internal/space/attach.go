@@ -10,7 +10,7 @@ import (
 )
 
 // AttachEntry is one item of FILEYARD_ATTACH: a folder to serve as a space, or
-// a folder whose every subfolder is one (SCOPE.md 11).
+// a folder whose every subfolder is one.
 type AttachEntry struct {
 	// Raw is the entry as the operator wrote it. It is what a discovered space
 	// records as its origin, so the admin panel can name the line responsible.

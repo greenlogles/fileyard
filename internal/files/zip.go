@@ -27,7 +27,7 @@ var alreadyCompressed = map[string]bool{
 // StreamZip writes the given paths as a zip to w, generating it on the fly.
 //
 // Nothing is staged on disk, so downloading a 200 GB folder needs no free space
-// and starts immediately. The cost, accepted in SCOPE.md 3: the size cannot be
+// and starts immediately. The cost, accepted: the size cannot be
 // known in advance, so no Content-Length is sent and the browser shows no
 // progress bar.
 //

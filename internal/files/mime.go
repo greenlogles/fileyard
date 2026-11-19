@@ -74,7 +74,7 @@ func MimeType(ext string) string {
 }
 
 // thumbnailable are the formats a thumbnail can be produced from without cgo,
-// and so without giving up the static binary (SCOPE.md 3a).
+// and so without giving up the static binary.
 //
 // The three groups get there by different routes, which is worth knowing when
 // adding to this list:
@@ -112,7 +112,7 @@ func CanThumbnail(ext string) bool { return thumbnailable[ext] }
 
 // directPlayVideo are containers and codecs browsers play without transcoding.
 // Everything else lists and downloads but will not play inline; v1 does no
-// transcoding (SCOPE.md 4).
+// transcoding.
 var directPlayVideo = map[string]bool{
 	"mp4": true, "m4v": true, "webm": true, "ogv": true,
 }

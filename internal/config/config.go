@@ -17,7 +17,7 @@ import (
 )
 
 // AppName is the product name. It is referenced here rather than hardcoded across
-// the tree because the name is still provisional (see SCOPE.md 8).
+// the tree so the name lives in one place.
 const AppName = "FileYard"
 
 // Accepted values for Watch. The same spellings as SecureCookies, so a user
@@ -100,7 +100,7 @@ type Config struct {
 	SecureCookies string
 
 	// ThumbWorkers bounds the thumbnail pool. Peak allocation is 48-78 MB per
-	// PNG decode (SCOPE.md 3a), so an unbounded pool will OOM a small box.
+	// PNG decode (see CLAUDE.md, Performance notes), so an unbounded pool will OOM a small box.
 	ThumbWorkers int
 	// ThumbMaxPixels rejects images above this pixel count before decoding.
 	// A 30000x30000 PNG is a ~3.6 GB allocation and a trivial DoS.
@@ -248,7 +248,7 @@ type Config struct {
 	OIDCGroupsClaim string
 
 	// Attach lists folders on the host to serve as spaces, in addition to the
-	// ones under <data>/spaces (SCOPE.md 11). PATH-style list; "dir/*" makes
+	// ones under <data>/spaces (see CLAUDE.md, Discovered spaces). PATH-style list; "dir/*" makes
 	// every subfolder a space, and "?readonly=1" / "?thumbs=0" are options.
 	// Parsed by space.ParseAttach at startup, so a typo stops the server
 	// instead of leaving a backup target writable.

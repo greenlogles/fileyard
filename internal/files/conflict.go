@@ -15,7 +15,7 @@ import (
 
 // The conflict protocol.
 //
-// Researched before choosing (SCOPE.md). Syncthing renames the loser to
+// Researched before choosing. Syncthing renames the loser to
 // `.sync-conflict-<date>-<device>` automatically and propagates it, telling
 // nobody; Nextcloud keeps the conflicted copy local and never uploads it;
 // Dropbox uploads a conflicted copy so everyone sees it. The failure mode the

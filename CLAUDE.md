@@ -1,8 +1,8 @@
 # FileYard
 
 Self-hosted file server for homelabs. Single Go binary, embedded React UI, SQLite by
-default. See `SCOPE.md` for the full feature plan and the reasoning behind the
-architecture — read it before making design decisions.
+default. The reasoning behind the architecture lives in this file and in the
+README; read the relevant sections here before making design decisions.
 
 The name is **FileYard** (domain `fileyard.app`). Keep it in one place
 (`internal/config`) rather than hardcoding it across the tree. It replaced the
@@ -130,6 +130,51 @@ deploy/helm/fileyard/ the same deployment as a Helm chart; keep the two in step
 web/                 React + TypeScript + Vite
 ```
 
+## Spaces, roles and the filesystem hazards that shaped them
+
+A **space** is the one concept that is not a folder: a storage root with an
+owner and a membership list. Every user gets a personal space; a shared folder is
+a space with more than one member. Spaces rather than shared folders mounted into
+each user's tree, because a mirrored layout cannot have one directory live in two
+trees without symlinks or copies, so every byte has exactly one path.
+
+- Roles are `viewer`, `editor`, `manager` (`space.Role`), and the owner is a
+  manager who cannot be removed. A sub-folder grant shares a folder at a role and
+  is a DB row, never a symlink. **No per-file ACLs, no inheritance overrides, no
+  deny rules**: deliberately.
+- Admins are not implicit members of other users' spaces. Administering the
+  install is not entitlement to read everyone's documents.
+- A space's directory name (slug) is readable, chosen at creation and never
+  changed (`^[a-z0-9]+(-[a-z0-9]+)*$`), because the browsable-disk promise is
+  worth more than the cost of renaming a directory. A personal space is an
+  ordinary space, which keeps one code path.
+- The `.yf/` sidecar is the price of the mirrored layout and the only non-user
+  data on disk. Deleting it loses trash, versions and thumbnails, nothing else.
+  Trash is per space so a space stays self-contained and movable.
+- Names that are legal on Linux but not portable (Windows device names, trailing
+  space or dot, `:*?"<>|`) are allowed on disk and flagged by
+  `vfs.UnsyncableReason`; they are reported, never refused, because they may
+  already exist in a tree that arrived over rsync.
+- Concurrent writes to one path serialize on a keyed lock (`internal/files`
+  `keyedLocker`). Detecting a concurrent change is `If-Match`, not the lock.
+
+## Why these clients, and not others
+
+Built in order of value per unit of work: web, WebDAV, then the desktop and
+Android clients. What v1 had to do to leave all of them possible was a documented
+HTTP API with a change journal, a stable etag per file, and token auth for
+non-browser clients.
+
+- **WebDAV** has the broadest client support, but Windows' built-in redirector is
+  slow and limits files to ~50 MB without a registry edit, so `rclone mount` is
+  what to recommend there.
+- **Mimicking the Nextcloud client API was rejected.** The surface is large, not
+  a documented contract, and free to change under you. What those clients
+  actually require has not been audited; treat it as unverified.
+- **Background photo backup is app-level behavior, not a protocol**, so no
+  generic protocol provides it. That is why Android is a native client and why
+  there is no iOS app: iOS background upload is its own project.
+
 ## Two storage backends
 
 A space is `local` or `s3`, chosen per space and stored on the `spaces` row.
@@ -159,6 +204,12 @@ S3 credentials are encrypted with the same `secret.Box` as TOTP secrets, and the
 secret key is never returned by any read. Configuration is proved against the
 bucket before a space row is written, because a wrong endpoint or a read-only
 key otherwise produces a space that merely looks empty.
+
+On S3, renaming a folder copies every object beneath it and `Create` atomicity is
+emulated with multipart uploads, so folder moves on a large tree are slow. If
+that becomes the main use case, a content-addressed layout is the answer and it
+is a rewrite of this layer only. Rename is not versioning-specific: trash, moves,
+uploads, thumbnails and WebDAV all finish with it, so S3 emulates it regardless.
 
 Publishing a finished resumable upload keeps two branches deliberately: on a
 real tree the staging file is already on the destination filesystem, so
@@ -316,16 +367,27 @@ Dialect traps already hit once each, so they are worth knowing:
 - Authorize on every request against the space grant, not on the previous page's
   state. There is no "trusted" internal endpoint.
 
-## Performance notes (measured, see SCOPE.md §3a)
+## Performance notes (measured)
 
-- Thumbnail cost is dominated by *decode* (~195 ms for 12 MP), not scaling (~2 ms).
-  Don't micro-optimize the scaler.
+Benchmarked on a synthetic 4000x3000 (12 MP) image to a 320 px thumbnail. The
+image was random noise, the worst case for compression and aliasing, and the
+numbers come from one machine: timings and output sizes were compared, quality
+was not judged by eye.
+
+- Thumbnail cost is dominated by *decode* (~195 ms JPEG, ~200 ms PNG for 12 MP),
+  not scaling (~2 ms). Don't micro-optimize the scaler.
+- The stdlib has no scaler (`image/draw` copies without resizing), so
+  `golang.org/x/image/draw` is required. It also supplies the BMP, TIFF and WebP
+  decoders. The cost was +224 KB of binary for stdlib JPEG/PNG/GIF and +644 KB
+  with x/image, on a ~6 MB binary when measured.
 - Downscale in two steps: `ApproxBiLinear` to ~2x target, then `CatmullRom`. 20x
   faster than single-step CatmullRom at high reduction ratios, near-identical output.
 - Thumbnails encode to **JPEG**. `golang.org/x/image/webp` is decode-only; there is no
   pure-Go WebP encoder, and cgo libwebp would break the static binary.
-- Generate thumbnails asynchronously with a bounded worker pool. Peak allocation is
-  48-78 MB per PNG decode, so an unbounded pool will OOM a homelab box.
+- Generate thumbnails asynchronously with a bounded worker pool, never inline in a
+  directory listing (a 200-photo folder is ~40 s of CPU). Peak allocation is
+  48-78 MB per PNG decode (18-47 MB for JPEG), so an unbounded pool will OOM a
+  homelab box.
 - HEIC costs ~1.2s per 9 MP photo through the WASM decoder, against ~0.2s for
   the same picture as JPEG. It is the slowest thing this server does per file.
 - RAW costs almost nothing (43-180 ms measured), because no RAW is ever
@@ -670,8 +732,11 @@ checks routes, not request shapes, so nothing else would have.
 
 ## Discovered spaces fail closed
 
-`FILEYARD_ATTACH` serves existing host folders as spaces (`space.Discover`,
-SCOPE.md §11). A discovered space is an ordinary local space with a different
+`FILEYARD_ATTACH` serves existing host folders as spaces (`space.Discover`).
+The model in one sentence: **a space is a folder**. FileYard either created it
+under `<data>/spaces/<slug>` or discovered it from configuration, and both kinds
+share one code path (same local backend, `.yf` in the space root, role
+resolution). A discovered space is an ordinary local space with a different
 lifecycle, and five rules there look like fussy detail and are not:
 
 - **Hidden until the first discovery pass.** Read-only state is computed from
@@ -700,7 +765,97 @@ lifecycle, and five rules there look like fussy detail and are not:
 
 Discovery never grants access. New folders wait in `pending_spaces` until an
 admin assigns an owner; only an install with exactly one active user assigns
-automatically.
+automatically. Admins are not implicit members of other people's spaces
+(`space.Resolve`), and discovery keeps that rule. Pending folders live in their
+own table so `spaces.owner_id` stays `NOT NULL` and no role-resolution path ever
+meets an ownerless space. Deleting an owner cascades the space row away; the
+next discovery finds the folder and it returns as pending.
+
+Design choices behind the rest of the feature:
+
+- **The environment variable is the allowlist.** Discovery never looks outside
+  the listed paths, and there is deliberately no admin form that takes a host
+  path: it would let anyone with admin access read any file the container sees.
+  Options (`readonly`, `thumbs`) are added one at a time when a deployment needs
+  them. `dir/*` skips hidden folders, `lost+found` and symlinks.
+- **Overlapping roots are refused at startup** (`space.CheckAttach`), including
+  against `<data>/spaces`. Two spaces over the same files mean two index rows,
+  journals and thumbnails per file, with a share link on only one. Separate ZFS
+  datasets rule a parent space out anyway: `rename(2)` across datasets fails with
+  `EXDEV`, so atomic writes would be impossible.
+- **Identity is the path relative to its entry.** Renaming a folder on the host
+  is a disappearance plus a new discovery; accepted because device folders are
+  rarely renamed. The slug is assigned once from the folder name, made unique
+  with a numeric suffix, and never changes. Duplicate display names get the
+  shortest parent suffix that separates them (`laptop · devices`).
+- **`.yf` stays in the space root** for the same reason as created spaces:
+  staging, trash and versions must share a filesystem with the files for
+  `rename(2)` to be atomic. Only a read-only space is exempt (above).
+- **Read-only has three sources**, all decided on the host at each pass:
+  `readonly=1` on the entry, a read-only mount (`statfs`), and a folder this
+  process cannot write (`access(2)`, typically created by root). The last one
+  matters because opening such a backend otherwise fails at the sidecar `mkdir`
+  and every listing is a 500. A read-only mount is the hard limit under all of
+  these. An owner-controlled read-only toggle is deferred until someone asks.
+
+Operator hazards, none of which FileYard warns about:
+
+- Docker's default bind propagation is `rprivate`, so a dataset mounted on the
+  host *after* the container started is invisible to it. `rslave` may fix that
+  and needs the host side to be a shared mount (`findmnt -o TARGET,PROPAGATION`).
+  Untested.
+- Apps that scan their folder recursively (photo managers with an external
+  library) will ingest `.yf/thumbs/*.jpg`. Exclude `**/.yf/**` there, or use
+  `thumbs=0`.
+- `rsync --delete` into a writable space root deletes `.yf` on every run.
+  Exclude it, or use `readonly=1`.
+- An encrypted ZFS dataset that is not unlocked looks like an empty folder, which
+  FileYard cannot tell from a genuinely empty one.
+
+## Product and UI principles
+
+The interface should make four things obvious: **where am I** (always a space,
+folder or clearly named global view), **where will this go** (upload, move,
+restore, backup and share name their destination before committing), **what is
+happening to my bytes** (transfers, conflicts, offline state and destructive
+actions are explicit and recoverable), and **who can see or change this** (roles
+and public-link capabilities in plain language). The ordinary folder tree stays
+the central model and the UI must not obscure the real path on disk.
+
+- **Honest state.** Never imply work is complete because a request started.
+  Distinguish queued, uploading, processing, failed, paused and waiting for
+  network, and do not merge "uploaded" and "already on server" into one number.
+  State real limitations where they apply (out-of-band writes are not versioned,
+  a file moved outside the app breaks its links, AVIF has no grid tile, a storage
+  backend may not support versions). Success needs a completed operation, not an
+  absence of errors.
+- **Recoverable by default.** Trash is a move; confirm permanent deletion every
+  time and name what is lost. Restore never overwrites the current file without
+  an explicit conflict choice. Conflicts offer "keep both" (server-side fork),
+  never silent last-writer-wins. A capability the storage lacks gets one
+  explanation in space settings, not a disabled button on every file.
+- **Plain role language with consequences**: Viewer can view and download; Editor
+  can add, change, move and delete; Manager can also manage members; Owner
+  cannot be removed. Hidden or disabled controls are guidance, never
+  enforcement: authorization is rechecked on the server.
+- **Vocabulary**: Space (not library, drive or bucket), Personal space, Shared
+  with me, Share link, File request (an upload-only link), Move to trash versus
+  Delete permanently, Photo backup (one-way) versus Two-way photo sync, Details
+  (the metadata panel). Do not call one-way backup "sync".
+- **Familiar before novel, and progressive disclosure.** Conventional file-manager
+  behavior (click opens, checkboxes select, `...` is more actions, breadcrumbs,
+  list and grid). Technical detail (backends, hashes, scanner state) stays out of
+  the primary surface. Do not add Recent or Starred views until reliable data
+  backs them, and no feed that guesses what matters.
+- **Speed is part of the design.** Keep the shell stable while content loads, show
+  progress inline, and never cover a screen with a spinner for one refreshing
+  section.
+- Never expose `.yf`, storage credentials, internal roots or stack traces to
+  ordinary users. A dangerous action uses the danger color only at the final
+  decision.
+- Every data-bearing surface defines loading, empty, partial, offline, error and
+  success states, and must work at 320 CSS px, 200% zoom, with keyboard only,
+  under reduced motion and RTL.
 
 ## Known gaps
 
@@ -773,11 +928,47 @@ These are real and currently unfinished. Do not describe them as working.
   read-only apart from downloading, and each sign-in mints a token that is never
   cleaned up. See `clients/android/README.md` for the full list.
 - **iOS**: nothing. Background upload there is its own project.
-- **Discovered spaces** (SCOPE.md §11, phase 1) have run against ordinary
-  folders only. Read-only mount detection, ZFS datasets mounted after the
-  container starts (`rslave`), and `.zfs` snapshot folders are untested; the
-  phase-0 spikes in SCOPE.md cover them. ZFS snapshots as versions and restic
-  detection are not built.
+- **Discovered spaces** have run against ordinary folders only. Read-only mount
+  detection, ZFS datasets mounted after the container starts (`rslave`), and
+  `.zfs` snapshot folders are untested. An unreadable attach entry shows in the
+  admin panel but is not reported by `internal/selfcheck`.
+- **ZFS snapshots as versions: not built** (there is no `FILEYARD_SNAPSHOTS`).
+  The design: find `<dir>/.zfs/snapshot` by walking up from the space root
+  without the `zfs` command; merge snapshot versions with built-in ones in one
+  history, collapsed by size+mtime so 200 hourly snapshots of an unchanged file
+  are one entry; default per-space versioning to off when a space has at least
+  one snapshot (decided on snapshots existing, not on `.zfs` existing, which is
+  on every dataset); restore by copying through the normal write path. `.zfs`
+  would also have to be hidden like `.yf`, or a `snapdir=visible` scan indexes
+  every file in every snapshot; today it is not hidden. Unresolved before any
+  code: whether snapshot automount works inside a container namespace, the cost
+  of touching every snapshot to list one file's history, and whether a
+  snapshot's mtime is its creation time. Browsing a whole snapshot as a folder
+  is a further step.
+- **Restic repository detection: not built.** Intended: a folder with `config`
+  plus `keys/`, `data/`, `index/` and `snapshots/` is recorded, not descended
+  into, and shown with snapshot count, newest mtime and size, without ever
+  taking the repository password.
+- **Two-way photo sync on Android: not built.** Camera-roll transfer is one-way
+  and additive (deleting either copy never deletes the other). A two-way mode
+  could exist only with a per-device record of items previously matched to a
+  remote file, a baseline that never propagates deletion, refusal when the
+  source is unavailable or partially listed, journal-ordered tombstones, server
+  deletion to trash, and a pause on bulk deletion. A permission loss or a
+  reinstall must never read as "delete everything".
+- **No SFTP, S3-compatible API, LDAP or `.deb` package.** SFTP was dropped
+  because WebDAV and the sync clients cover interoperability with less protocol
+  surface; an S3 API would fight the folder model.
+- **A public link either lists or accepts uploads, never both.** A combined mode
+  is the one that most easily leaks a folder to the internet and wants a
+  deliberate design.
+- **A WebDAV `PUT` is a single request**, so a large file fails behind a proxy
+  with a request-size cap (Cloudflare's is 100 MB). The browser client chunks at
+  8 MB and is unaffected.
+- **Manual accessibility and device checks are outstanding**: screen-reader
+  passes on web and TalkBack, and the Pixel plus non-AOSP physical-provider
+  matrix for Android folder sync, are release gates recorded in the client
+  READMEs rather than done.
 
 ## Out of scope
 

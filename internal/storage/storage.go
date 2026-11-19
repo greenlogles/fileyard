@@ -2,7 +2,7 @@
 // is implemented today; the interface exists so an S3 backend can be added
 // without touching callers.
 //
-// Known future cost, recorded in SCOPE.md 6: on S3 a directory Rename is a copy
+// Known future cost, recorded in CLAUDE.md (Two storage backends): on S3 a directory Rename is a copy
 // of every object beneath it, and Create atomicity has to be emulated with
 // multipart uploads. A mirrored key layout is fine for reads and single-file
 // writes; folder moves on large trees will be slow.

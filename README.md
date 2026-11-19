@@ -187,7 +187,7 @@ Every flag has a `FILEYARD_`-prefixed environment variable.
 | `--trash-retention` | `FILEYARD_TRASH_RETENTION` | `720h` | How long deleted files survive |
 | `--max-upload-bytes` | `FILEYARD_MAX_UPLOAD_BYTES` | `0` | Per-file cap, 0 for unlimited |
 | `--public-upload-max-bytes` | `FILEYARD_PUBLIC_UPLOAD_MAX_BYTES` | `268435456` | Per-file cap for anonymous file-drop links; `0` disables this additional cap |
-| `--attach` | `FILEYARD_ATTACH` | — | Existing host folders to serve as spaces, `:`-separated. `dir/*` makes each subfolder a space, `dir` makes one. Options: `?readonly=1`, `?thumbs=0`. New folders wait in Administration for an owner (or go to the only user). Overlapping entries, or one overlapping the data directory, stop startup. See SCOPE.md §11 |
+| `--attach` | `FILEYARD_ATTACH` | — | Existing host folders to serve as spaces, `:`-separated. `dir/*` makes each subfolder a space, `dir` makes one. Options: `?readonly=1`, `?thumbs=0`. New folders wait in Administration for an owner (or go to the only user). Overlapping entries, or one overlapping the data directory, stop startup. |
 | `--personal-spaces` | `FILEYARD_PERSONAL_SPACES` | `true` | Create a personal space for each new account. Turn off when every user gets a named space through `FILEYARD_ATTACH`. Existing personal spaces are kept |
 | `--watch` | `FILEYARD_WATCH` | `auto` | Filesystem watcher. `auto` disables it on NFS/SMB/FUSE, where inotify misses other machines' changes |
 | `--rescan-interval` | `FILEYARD_RESCAN_INTERVAL` | `24h` | Full reconcile with disk, regardless of the watcher. Minimum `1m`. **Editable in Administration when neither the flag nor the variable is set** — set either one and the field becomes read-only, naming what pinned it |
@@ -590,8 +590,9 @@ can be retried alone, and Markdown conflicts can be compared before resolving.
 CI attaches a debug APK to every build as an artifact; there is no
 Play Store listing yet (see `clients/android/README.md`).
 
-Neither client exists on iOS. See `SCOPE.md` §5 for the reasoning behind
-building these instead of, say, mimicking an existing sync protocol.
+Neither client exists on iOS. Mimicking an existing sync protocol such as
+Nextcloud's was rejected: it is a large surface that is not a stable contract.
+See `CLAUDE.md`, "Why these clients, and not others".
 
 ## Backup
 
@@ -786,8 +787,27 @@ The push needs two repository secrets, `REGISTRY_USERNAME` and `REGISTRY_TOKEN`
 - Server admins get no implicit access to other users' files. Administering the
   install is not entitlement to read everyone's documents.
 
+## Roadmap
+
+Not built, and not promised. The full list with design notes is in `CLAUDE.md`
+under "Known gaps".
+
+- Manual verification: screen-reader and TalkBack passes, and Android folder sync
+  on physical devices from more than one vendor (emulator only so far).
+- ZFS snapshots as file versions, and restic repository detection, for attached
+  folders.
+- Two-way photo sync on Android (camera-roll transfer is one-way today).
+- Virtual "online only" drives on macOS and Linux; the Windows one needs
+  real-hardware proof.
+- An iOS app, a `.deb` package, and a public link that both lists and accepts
+  uploads. SFTP and LDAP are not planned.
+
 ## Documentation
 
-- `SCOPE.md` — the feature plan, the architectural reasoning, and the measured
-  numbers behind the thumbnail pipeline.
-- `CLAUDE.md` — invariants and conventions for working on the code.
+- `CLAUDE.md` (also `AGENTS.md`) — architecture invariants, the reasoning behind
+  them, measured performance numbers, known gaps, and conventions for working on
+  the code.
+- `clients/README.md` and `clients/android/README.md` — the desktop and Android
+  clients.
+- `examples/` and `deploy/` — deployment recipes for Compose, Kubernetes and Helm.
+- `internal/apidocs/openapi.json` — the HTTP API, served by the running server.

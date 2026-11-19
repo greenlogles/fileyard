@@ -41,7 +41,7 @@ ARG COMMIT=unknown
 ARG TARGETARCH
 ARG TARGETVARIANT
 # CGO_ENABLED=0 keeps the binary static: modernc.org/sqlite is pure Go, and pure-Go
-# image decoding means no libvips/ffmpeg linkage. See SCOPE.md 3a.
+# image decoding means no libvips/ffmpeg linkage.
 RUN --mount=type=cache,target=/go/pkg/mod \
     --mount=type=cache,target=/root/.cache/go-build \
     CGO_ENABLED=0 GOOS=linux \

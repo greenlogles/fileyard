@@ -2,7 +2,7 @@
 //
 // A space is the one concept that is not a folder: an owner, a member list, and
 // a directory on disk. Personal spaces and shared folders are the same thing
-// with different membership, so there is a single code path (SCOPE.md 2).
+// with different membership, so there is a single code path.
 package space
 
 import (
@@ -44,7 +44,7 @@ var (
 )
 
 // Role is a capability level. There are deliberately only three, with no
-// inheritance overrides and no deny rules (SCOPE.md 2).
+// inheritance overrides and no deny rules.
 type Role string
 
 const (
