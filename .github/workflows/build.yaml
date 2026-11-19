@@ -1,0 +1,439 @@
+# Build pipeline for GitHub Actions. `.gitea/workflows/build.yaml` is the same
+# pipeline for a self-hosted Gitea mirror; keep the two in step.
+#
+# Three jobs test the code (SQLite, Postgres, a real S3 server), and all three
+# gate the image push: publishing a `latest` that fails its own suite is worse
+# than publishing nothing. `binaries`, `clients` and `android` are deliberately
+# not gated -- they catch a different class of failure and should report early.
+#
+# Secrets: none required. The image push and the release use GITHUB_TOKEN.
+# Optional, for the Play upload on a tag (skipped when unset):
+#   UPLOAD_KEYSTORE_B64, UPLOAD_KEYSTORE_PASSWORD, PLAY_SERVICE_ACCOUNT_JSON
+name: build
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  GO_VERSION: "1.26.11"
+  NODE_VERSION: "24"
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version: ${{ env.GO_VERSION }}
+
+      # internal/webui embeds this directory with `go:embed all:dist`, so it
+      # must exist for the package to compile. The tests don't need the real UI.
+      - name: Stub the embedded UI
+        run: |
+          mkdir -p internal/webui/dist
+          touch internal/webui/dist/index.html
+
+      - run: go vet ./...
+      - run: go test ./... -count=1
+
+  # A migration can pass on SQLite and fail only on Postgres -- INTEGER width
+  # and ON CONFLICT ambiguity have each cost us once. See CLAUDE.md.
+  test-postgres:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:17-alpine
+        env:
+          POSTGRES_USER: fileyard
+          POSTGRES_PASSWORD: fileyard
+          POSTGRES_DB: fileyard
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U fileyard"
+          --health-interval 2s
+          --health-timeout 5s
+          --health-retries 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version: ${{ env.GO_VERSION }}
+
+      - name: Stub the embedded UI
+        run: |
+          mkdir -p internal/webui/dist
+          touch internal/webui/dist/index.html
+
+      # Only the packages that talk to a database; `test` already ran the
+      # pure-logic packages on SQLite.
+      - name: Test against Postgres
+        env:
+          FILEYARD_TEST_POSTGRES_DSN: postgres://fileyard:fileyard@127.0.0.1:5432/fileyard?sslmode=disable
+        run: |
+          go test -count=1 \
+            ./internal/db/ ./internal/auth/ ./internal/space/ ./internal/share/ \
+            ./internal/index/ ./internal/files/ ./internal/version/ \
+            ./internal/notify/ ./internal/audit/ ./internal/twofa/ \
+            ./internal/settings/ ./internal/maint/
+
+  # The S3 client signs its own requests, so only a real server proves it, and
+  # these tests skip silently without one.
+  test-s3:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version: ${{ env.GO_VERSION }}
+
+      - name: Stub the embedded UI
+        run: |
+          mkdir -p internal/webui/dist
+          touch internal/webui/dist/index.html
+
+      # A step rather than a service container, because the server needs a
+      # command and `services:` cannot set one. The small volume limit is
+      # because every test makes its own bucket; see the Gitea workflow for
+      # the measurements behind it.
+      - name: Start S3 server
+        run: |
+          docker run -d --name fileyard-s3 -p 127.0.0.1:8333:8333 \
+            -e AWS_ACCESS_KEY_ID=fileyardtest \
+            -e AWS_SECRET_ACCESS_KEY=fileyardtest123 \
+            chrislusf/seaweedfs:latest server -s3 -dir=/data \
+            -volume.max=1000 -master.volumeSizeLimitMB=64
+          for i in $(seq 1 30); do
+            if curl -s -o /dev/null http://127.0.0.1:8333/; then exit 0; fi
+            sleep 2
+          done
+          echo "s3 server did not come up within 60s" >&2
+          docker logs fileyard-s3 >&2 || true
+          exit 1
+
+      - name: Test against S3
+        env:
+          FILEYARD_TEST_S3_ENDPOINT: http://127.0.0.1:8333
+          FILEYARD_TEST_S3_KEY: fileyardtest
+          FILEYARD_TEST_S3_SECRET: fileyardtest123
+        run: |
+          set -o pipefail
+          go test ./internal/s3/ ./internal/storage/ -count=1 -v 2>&1 | tee out.log
+          go test ./internal/space/ -run '^TestS3' -count=1 -v 2>&1 | tee -a out.log
+          # A pass with the S3 cases skipped is not a pass.
+          if grep -q -- "--- SKIP" out.log; then
+            echo "tests skipped despite an endpoint being set:" >&2
+            grep -- "--- SKIP" out.log >&2
+            exit 1
+          fi
+
+      - name: Stop S3 server
+        if: always()
+        run: docker rm -f fileyard-s3 || true
+
+  binaries:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0 # `make release` stamps the commit via git rev-parse
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version: ${{ env.GO_VERSION }}
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+
+      - name: Derive version
+        id: version
+        run: |
+          if [ "${GITHUB_REF_TYPE}" = "tag" ]; then
+            version="${GITHUB_REF_NAME#v}"
+          else
+            version="0.0.0-dev+$(git rev-parse --short HEAD)"
+          fi
+          echo "version=${version}" >>"$GITHUB_OUTPUT"
+
+      # `make release` runs `make web` first, which copies the UI into
+      # internal/webui/dist; without it the binary embeds an empty UI.
+      - name: Cross-compile
+        run: make release VERSION=${{ steps.version.outputs.version }}
+
+      - name: Checksums
+        run: cd dist && sha256sum fileyard-* >SHA256SUMS && cat SHA256SUMS
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: fileyard-binaries
+          path: dist/
+          retention-days: 30
+
+  # The desktop sync client: its own module, so its dependencies never reach
+  # the server binary.
+  clients:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version: ${{ env.GO_VERSION }}
+          cache-dependency-path: clients/go.sum
+
+      - name: Derive version
+        id: version
+        run: |
+          if [ "${GITHUB_REF_TYPE}" = "tag" ]; then
+            version="${GITHUB_REF_NAME#v}"
+          else
+            version="0.0.0-dev+$(git rev-parse --short HEAD)"
+          fi
+          echo "version=${version}" >>"$GITHUB_OUTPUT"
+
+      # The settings window is Fyne (cgo): X11, Wayland and OpenGL headers for
+      # Linux, mingw-w64 for Windows amd64.
+      - name: Install C toolchains for the settings window
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq gcc pkg-config libgl1-mesa-dev xorg-dev \
+            libwayland-dev libxkbcommon-dev wayland-protocols gcc-mingw-w64-x86-64
+
+      - name: Vet and test the client
+        working-directory: clients
+        run: |
+          go vet ./...
+          go test ./... -count=1
+
+      # No macOS target: the tray needs cgo on darwin and cannot be
+      # cross-compiled from Linux.
+      - name: Cross-compile the clients
+        run: make release-clients VERSION=${{ steps.version.outputs.version }}
+
+      - name: Checksums
+        run: |
+          cd dist
+          sha256sum fileyard-sync-* fileyard-cli-* >SHA256SUMS-clients
+          cat SHA256SUMS-clients
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: fileyard-clients
+          path: dist/
+          retention-days: 30
+
+  # A push to main that touched nothing under clients/android skips the most
+  # expensive job. Tags, pull requests and manual runs always build.
+  changes:
+    runs-on: ubuntu-latest
+    outputs:
+      android: ${{ steps.diff.outputs.android }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Detect Android changes
+        id: diff
+        env:
+          EVENT: ${{ github.event_name }}
+          BEFORE: ${{ github.event.before }}
+        run: |
+          set -eu
+          run=true
+          if [ "$EVENT" = push ] && [ "$GITHUB_REF_TYPE" = branch ] \
+             && ! printf '%s' "$BEFORE" | grep -q '^0*$' \
+             && git cat-file -e "${BEFORE}^{commit}" 2>/dev/null; then
+            if git diff --quiet "$BEFORE" "$GITHUB_SHA" -- \
+                 clients/android .github/workflows/build.yaml; then
+              run=false
+            fi
+          fi
+          echo "android=${run}" >>"$GITHUB_OUTPUT"
+
+  # A debug APK to sideload, and the app's JVM unit tests. ProtocolTest needs a
+  # live server and skips here.
+  android:
+    needs: [changes]
+    if: needs.changes.outputs.android == 'true'
+    runs-on: ubuntu-latest
+    env:
+      HAS_PLAY: ${{ secrets.PLAY_SERVICE_ACCOUNT_JSON != '' && secrets.UPLOAD_KEYSTORE_B64 != '' }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0 # versionCode is the commit count
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+
+      - uses: android-actions/setup-android@v3
+        with:
+          packages: "platforms;android-36 build-tools;35.0.0"
+
+      - name: Derive version
+        id: version
+        run: |
+          if [ "${GITHUB_REF_TYPE}" = "tag" ]; then
+            version="${GITHUB_REF_NAME#v}"
+          else
+            version="0.0.0-dev+$(git rev-parse --short HEAD)"
+          fi
+          echo "version=${version}" >>"$GITHUB_OUTPUT"
+
+      - name: Build and test
+        working-directory: clients/android
+        run: |
+          ./gradlew --no-daemon \
+            -PversionName=${{ steps.version.outputs.version }} \
+            assembleDebug testDebugUnitTest
+
+      - name: Name the APK
+        run: |
+          mkdir -p apk
+          cp clients/android/app/build/outputs/apk/debug/app-debug.apk \
+             "apk/fileyard-${{ steps.version.outputs.version }}-debug.apk"
+          sha256sum apk/*.apk
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: fileyard-android
+          path: apk/
+          retention-days: 30
+
+      # Tags only, to the internal track; promoting to production stays a
+      # deliberate click in the Play console.
+      - name: Bundle for Play
+        if: github.ref_type == 'tag' && env.HAS_PLAY == 'true'
+        working-directory: clients/android
+        env:
+          UPLOAD_KEYSTORE_B64: ${{ secrets.UPLOAD_KEYSTORE_B64 }}
+          UPLOAD_KEYSTORE_PASSWORD: ${{ secrets.UPLOAD_KEYSTORE_PASSWORD }}
+        run: |
+          set -eu
+          echo "$UPLOAD_KEYSTORE_B64" | base64 -d > "$RUNNER_TEMP/upload.jks"
+          ./gradlew --no-daemon \
+            -PversionName=${{ steps.version.outputs.version }} \
+            -PversionCode="$(git rev-list --count HEAD)" \
+            -PfileyardUploadStore="$RUNNER_TEMP/upload.jks" \
+            -PfileyardUploadStorePassword="$UPLOAD_KEYSTORE_PASSWORD" \
+            bundleRelease
+          rm -f "$RUNNER_TEMP/upload.jks"
+
+      - name: Upload to Play (internal track)
+        if: github.ref_type == 'tag' && env.HAS_PLAY == 'true'
+        uses: r0adkll/upload-google-play@v1
+        with:
+          serviceAccountJsonPlainText: ${{ secrets.PLAY_SERVICE_ACCOUNT_JSON }}
+          packageName: app.fileyard
+          releaseFiles: clients/android/app/build/outputs/bundle/release/app-release.aab
+          track: internal
+          status: completed
+
+  release:
+    needs: [clients, binaries, test, test-postgres, test-s3]
+    if: github.event_name == 'push' && github.ref_type == 'tag'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+          pattern: fileyard-{binaries,clients}
+          merge-multiple: true
+
+      - name: Publish the release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          tag="${GITHUB_REF_NAME}"
+          files=$(find artifacts -type f \( -name 'fileyard-*' -o -name 'SHA256SUMS*' \))
+          test -n "$files" || { echo "nothing to publish" >&2; exit 1; }
+          # A release made by hand in the web UI first is reused, not duplicated.
+          gh release view "$tag" >/dev/null 2>&1 || gh release create "$tag" --title "$tag" --generate-notes
+          # shellcheck disable=SC2086
+          gh release upload "$tag" $files --clobber
+
+  image:
+    needs: [test, test-postgres, test-s3]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@v4
+
+      # Only the runtime stage's `apk add` needs emulation; the Go and npm
+      # stages cross-compile natively from $BUILDPLATFORM.
+      - uses: docker/setup-qemu-action@v3
+        with:
+          platforms: arm64
+
+      - uses: docker/setup-buildx-action@v3
+
+      # Pull requests build to prove the Dockerfile works but never push: a
+      # fork must not be able to publish to the registry.
+      - uses: docker/login-action@v3
+        if: github.event_name != 'pull_request'
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Compute image tags
+        id: meta
+        run: |
+          repo=$(echo "${GITHUB_REPOSITORY}" | tr '[:upper:]' '[:lower:]')
+          image="ghcr.io/${repo}"
+          sha=$(git rev-parse --short HEAD)
+          # `latest` follows main, because `docker compose up` has to work
+          # before the first version tag exists.
+          tags="${image}:sha-${sha},${image}:latest"
+          if [ "${GITHUB_REF_TYPE}" = "tag" ]; then
+            version="${GITHUB_REF_NAME#v}"
+            tags="${tags},${image}:${version}"
+          else
+            version="0.0.0-dev+${sha}"
+            tags="${tags},${image}:main"
+          fi
+          {
+            echo "image=${image}"
+            echo "tags=${tags}"
+            echo "version=${version}"
+            echo "commit=${sha}"
+          } >>"$GITHUB_OUTPUT"
+
+      - uses: docker/build-push-action@v6
+        with:
+          context: .
+          target: runtime
+          platforms: linux/amd64,linux/arm64
+          push: ${{ github.event_name != 'pull_request' }}
+          tags: ${{ steps.meta.outputs.tags }}
+          build-args: |
+            VERSION=${{ steps.meta.outputs.version }}
+            COMMIT=${{ steps.meta.outputs.commit }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=min
