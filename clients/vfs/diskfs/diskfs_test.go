@@ -770,3 +770,62 @@ func TestARemovalIsSavedAtOnce(t *testing.T) {
 		t.Error("the pending addition was not written with the removal")
 	}
 }
+
+// A directory symlink the user keeps in the folder is invisible to the server,
+// so a co-editor can create a path through it there. Nothing the pull side or
+// the upload side does may reach past it.
+func TestNothingReachesThroughADirectorySymlink(t *testing.T) {
+	v, _, root := newVolume(t, map[string]string{"link/planted.txt": "planted"})
+	ctx := context.Background()
+	outside := t.TempDir()
+	for _, name := range []string{"victim.txt", "secret.txt"} {
+		if err := os.WriteFile(filepath.Join(outside, name), []byte("keep me"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.Symlink(outside, filepath.Join(root, "link")); err != nil {
+		t.Skipf("symlinks unsupported here: %v", err)
+	}
+
+	if err := v.CreatePlaceholder(ctx, item("link/planted.txt", "e1", 7)); err == nil {
+		t.Error("CreatePlaceholder through a symlink succeeded")
+	}
+	if err := v.CreatePlaceholder(ctx, vfs.Item{Path: "link/newdir", IsDir: true}); err == nil {
+		t.Error("creating a folder through a symlink succeeded")
+	}
+	if err := v.Overwrite(ctx, item("link/victim.txt", "e2", 7)); err == nil {
+		t.Error("Overwrite through a symlink succeeded")
+	}
+	if err := v.RemovePlaceholder(ctx, "link/victim.txt"); err == nil {
+		t.Error("RemovePlaceholder through a symlink succeeded")
+	}
+	if err := v.RenamePlaceholder(ctx, "", "link/secret.txt", "stolen.txt"); err == nil && fileExists(filepath.Join(root, "stolen.txt")) {
+		t.Error("RenamePlaceholder pulled a file from outside into the folder")
+	}
+	if rc, err := v.OpenLocal(ctx, "link/secret.txt"); err == nil {
+		rc.Close()
+		t.Error("OpenLocal read a file through a symlink, which the push side would upload")
+	}
+
+	entries, err := os.ReadDir(outside)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var names []string
+	for _, e := range entries {
+		names = append(names, e.Name())
+	}
+	if strings.Join(names, ",") != "secret.txt,victim.txt" {
+		t.Errorf("outside folder now holds %v, want exactly secret.txt and victim.txt", names)
+	}
+	for _, name := range []string{"victim.txt", "secret.txt"} {
+		if b, _ := os.ReadFile(filepath.Join(outside, name)); string(b) != "keep me" {
+			t.Errorf("%s outside the folder was changed to %q", name, b)
+		}
+	}
+}
+
+func fileExists(p string) bool {
+	_, err := os.Lstat(p)
+	return err == nil
+}

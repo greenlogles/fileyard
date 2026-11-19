@@ -211,11 +211,16 @@ func (v *Volume) materialize(ctx context.Context, item vfs.Item, force bool) err
 	if rel == "" {
 		return nil // the mount root itself
 	}
-	full := v.native(rel)
+	root, err := v.openRoot()
+	if err != nil {
+		return err
+	}
+	defer root.Close()
+	full := filepath.FromSlash(rel)
 
 	if item.IsDir {
-		if err := os.MkdirAll(full, 0o700); err != nil {
-			return fmt.Errorf("create folder %s: %w", full, err)
+		if err := root.MkdirAll(full, 0o700); err != nil {
+			return fmt.Errorf("create folder %s: %w", rel, err)
 		}
 		return v.remember(rel, item, nil)
 	}
@@ -223,7 +228,7 @@ func (v *Volume) materialize(ctx context.Context, item vfs.Item, force bool) err
 	v.mu.Lock()
 	rec, tracked := v.known[rel]
 	v.mu.Unlock()
-	local, statErr := os.Stat(full)
+	local, statErr := root.Stat(full)
 	onDisk := statErr == nil
 
 	// Already the same bytes as far as the server's validator goes. Skipping is
@@ -283,11 +288,11 @@ func (v *Volume) materialize(ctx context.Context, item vfs.Item, force bool) err
 			v.log.Debug("could not set the modification time", "path", rel, "error", err)
 		}
 	}
-	if err := os.Rename(stagedName, full); err != nil {
+	if err := root.Rename(filepath.Join(tmpDir, filepath.Base(stagedName)), full); err != nil {
 		return fmt.Errorf("publish %s: %w", rel, err)
 	}
 
-	info, err := os.Stat(full)
+	info, err := root.Stat(full)
 	if err != nil {
 		return fmt.Errorf("stat %s: %w", rel, err)
 	}
@@ -307,8 +312,13 @@ func (v *Volume) RenamePlaceholder(ctx context.Context, id, from, to string) err
 		return nil
 	}
 
-	fromInfo, fromErr := os.Lstat(v.native(fromRel))
-	toInfo, toErr := os.Lstat(v.native(toRel))
+	root, err := v.openRoot()
+	if err != nil {
+		return err
+	}
+	defer root.Close()
+	fromInfo, fromErr := root.Lstat(filepath.FromSlash(fromRel))
+	toInfo, toErr := root.Lstat(filepath.FromSlash(toRel))
 	switch {
 	case fromErr != nil && toErr == nil:
 		// Already where the server says it is -- moved outside the client
@@ -335,7 +345,7 @@ func (v *Volume) RenamePlaceholder(ctx context.Context, id, from, to string) err
 		if err := v.ensureParents(toRel); err != nil {
 			return err
 		}
-		if err := os.Rename(v.native(fromRel), v.native(toRel)); err != nil {
+		if err := root.Rename(filepath.FromSlash(fromRel), filepath.FromSlash(toRel)); err != nil {
 			return fmt.Errorf("move %s to %s: %w", fromRel, toRel, err)
 		}
 	}
@@ -369,11 +379,16 @@ func (v *Volume) moveAside(rel string) error {
 	if tracked {
 		return fmt.Errorf("%s already exists on this computer and is synced; rename or move it, then sync again", rel)
 	}
+	root, err := v.openRoot()
+	if err != nil {
+		return err
+	}
+	defer root.Close()
 	aside := vfs.LocalConflictName(rel, time.Now(), func(p string) bool {
-		_, err := os.Lstat(v.native(p))
+		_, err := root.Lstat(filepath.FromSlash(p))
 		return err == nil
 	})
-	if err := os.Rename(v.native(rel), v.native(aside)); err != nil {
+	if err := root.Rename(filepath.FromSlash(rel), filepath.FromSlash(aside)); err != nil {
 		return fmt.Errorf("move %s aside: %w", rel, err)
 	}
 	v.log.Warn("a local file had the name the server gave another file; kept both",
@@ -416,7 +431,12 @@ func (v *Volume) RemovePlaceholder(ctx context.Context, p string) error {
 		// is wrong; refusing is the only safe reading.
 		return errors.New("diskfs: refusing to delete the mount root")
 	}
-	if err := os.RemoveAll(v.native(rel)); err != nil {
+	root, err := v.openRoot()
+	if err != nil {
+		return err
+	}
+	defer root.Close()
+	if err := root.RemoveAll(filepath.FromSlash(rel)); err != nil {
 		return fmt.Errorf("delete %s: %w", rel, err)
 	}
 
@@ -609,7 +629,12 @@ func (v *Volume) PathStatus(ctx context.Context, p string) (vfs.PathStatus, erro
 	if vfs.IsExcludedName(rel) {
 		return vfs.StatusExcluded, nil
 	}
-	fi, err := os.Lstat(v.native(rel))
+	root, err := v.openRoot()
+	if err != nil {
+		return "", err
+	}
+	defer root.Close()
+	fi, err := root.Lstat(filepath.FromSlash(rel))
 	if err != nil {
 		if os.IsNotExist(err) {
 			return "", vfs.ErrNotFound
@@ -639,11 +664,19 @@ func (v *Volume) OpenLocal(ctx context.Context, p string) (io.ReadCloser, error)
 	if err != nil {
 		return nil, err
 	}
-	f, err := os.Open(v.native(rel))
+	root, err := v.openRoot()
+	if err != nil {
+		return nil, err
+	}
+	defer root.Close()
+	f, err := root.Open(filepath.FromSlash(rel))
 	if os.IsNotExist(err) {
 		return nil, vfs.ErrNotFound
 	}
-	return f, err
+	if err != nil {
+		return nil, err
+	}
+	return f, nil
 }
 
 // MarkSynced records that the local file now matches the server.
@@ -653,8 +686,11 @@ func (v *Volume) MarkSynced(ctx context.Context, item vfs.Item) error {
 		return err
 	}
 	var info os.FileInfo
-	if fi, err := os.Stat(v.native(rel)); err == nil {
-		info = fi
+	if root, err := v.openRoot(); err == nil {
+		if fi, err := root.Stat(filepath.FromSlash(rel)); err == nil {
+			info = fi
+		}
+		root.Close()
 	}
 	return v.remember(rel, item, info)
 }
@@ -682,7 +718,12 @@ func (v *Volume) ensureParents(rel string) error {
 	if dir == "." || dir == "/" || dir == "" {
 		return nil
 	}
-	if err := os.MkdirAll(v.native(dir), 0o700); err != nil {
+	root, err := v.openRoot()
+	if err != nil {
+		return err
+	}
+	defer root.Close()
+	if err := root.MkdirAll(filepath.FromSlash(dir), 0o700); err != nil {
 		return fmt.Errorf("create folder for %s: %w", rel, err)
 	}
 
@@ -846,6 +887,16 @@ func (v *Volume) clean(p string) (string, error) {
 	return cleaned, nil
 }
 
-func (v *Volume) native(rel string) string {
-	return filepath.Join(v.root, filepath.FromSlash(rel))
+// openRoot confines a path from the engine to the mount folder at the
+// filesystem, not just in text. clean() rejects "../", but a directory symlink
+// the user keeps in the folder would still carry a server write, delete or
+// rename -- or a scan's upload -- to wherever it points, and a co-editor of a
+// shared space chooses those paths. Opened per call rather than held, so a
+// folder that is moved or unmounted is not followed by an open descriptor.
+func (v *Volume) openRoot() (*os.Root, error) {
+	root, err := os.OpenRoot(v.root)
+	if err != nil {
+		return nil, fmt.Errorf("open %s: %w", v.root, err)
+	}
+	return root, nil
 }
