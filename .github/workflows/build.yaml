@@ -316,7 +316,7 @@ jobs:
 
       - uses: actions/upload-artifact@v4
         with:
-          name: fileyard-android
+          name: fileyard-android-${{ steps.version.outputs.version }}
           path: apk/
           retention-days: 30
 

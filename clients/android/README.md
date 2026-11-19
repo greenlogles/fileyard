@@ -27,7 +27,7 @@ toolchain, or a second runtime to the APK.
 ## Getting a build to test with
 
 CI builds a debug APK on every push and attaches it to the run as an artifact
-named `fileyard-android-<version>`. Download it from the Gitea Actions run and
+named `fileyard-android-<version>`. Download it from the GitHub Actions run and
 sideload it -- that is the intended way to try a change on a real device, and
 it needs no toolchain at all.
 

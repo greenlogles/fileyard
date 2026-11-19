@@ -17,6 +17,9 @@ docker compose up -d
 
 Then open <http://localhost:8080>. On first run you create the admin account.
 
+Website: <https://fileyard.app> · Image: `ghcr.io/greenlogles/fileyard` ·
+Releases: <https://github.com/greenlogles/fileyard/releases>
+
 ---
 
 ## What works today
@@ -768,10 +771,15 @@ docker compose -f docker-compose.test.yaml up --build
 docker compose -f docker-compose.test.yaml --profile tools run --rm test
 ```
 
-CI is `.gitea/workflows/build.yaml`. It runs the suite against both SQLite and
-Postgres, cross-compiles the release binaries, and pushes the multi-arch image.
-The push needs two repository secrets, `REGISTRY_USERNAME` and `REGISTRY_TOKEN`
-(a Gitea token with the `write:package` scope).
+CI is `.github/workflows/build.yaml`. It runs the suite against SQLite,
+Postgres and a real S3 server, cross-compiles the server and desktop clients,
+builds a debug Android APK, and pushes the multi-arch image to
+`ghcr.io/greenlogles/fileyard` with the built-in `GITHUB_TOKEN` -- no secrets to
+configure. A `v*` tag also publishes a GitHub release with the binaries.
+
+`.gitea/workflows/build.yaml` is the same pipeline for a self-hosted Gitea
+mirror. It needs a `REGISTRY` repository variable and the `REGISTRY_USERNAME` /
+`REGISTRY_TOKEN` secrets (a token with the `write:package` scope).
 
 ## Security notes
 

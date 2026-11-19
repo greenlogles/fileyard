@@ -2,8 +2,8 @@
 #
 #   docker compose up -d
 #
-# Nothing is compiled here: the image comes from the Gitea registry, built by
-# .gitea/workflows/build.yaml. To build from this checkout instead, use
+# Nothing is compiled here: the image is ghcr.io/greenlogles/fileyard, built by
+# .github/workflows/build.yaml. To build from this checkout instead, use
 # docker-compose.test.yaml.
 services:
   fileyard:
