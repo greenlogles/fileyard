@@ -36,7 +36,7 @@ spec:
           type: RuntimeDefault
       containers:
         - name: fileyard
-          image: git.lagoland.xyz/greenlogles/fileyard:latest
+          image: ghcr.io/greenlogles/fileyard:latest
           imagePullPolicy: IfNotPresent
           ports:
             - name: http

@@ -6,9 +6,11 @@ architecture — read it before making design decisions.
 
 The name is **FileYard** (domain `fileyard.app`). Keep it in one place
 (`internal/config`) rather than hardcoding it across the tree. It replaced the
-working name "Dormer", which collided with an existing iOS app of that name.
-The GitHub user and Docker Hub user `fileyard` are held by others, so publish
-under a suffixed or org name. A trademark search (USPTO, EUIPO) has not been done.
+working name "Dormer", which collided with an existing iOS app of that name;
+old migrations still mention `DORMER_*` variables and stay as written.
+The GitHub user `fileyard` is held by someone else, so the repository and
+image live under `greenlogles` (`github.com/greenlogles/fileyard`,
+`ghcr.io/greenlogles/fileyard`).
 
 ## Build and run
 
@@ -23,7 +25,7 @@ cd web && npm run dev                # UI with hot reload, proxying to :8080
 
 Two compose files, deliberately: `docker-compose.test.yaml` **builds** from the
 checkout and is the dev/test one; `docker-compose.yaml` **pulls** the published
-image from `git.lagoland.xyz` and is what an operator runs. Never add a `build:`
+image from `ghcr.io/greenlogles/fileyard` and is what an operator runs. Never add a `build:`
 key to the second — it exists so a user never needs a Go or Node toolchain.
 
 CI lives in `.gitea/workflows/build.yaml`: tests (SQLite and Postgres) gate

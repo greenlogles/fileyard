@@ -11,7 +11,7 @@
 # ./data/spaces, which is the actual point of the mirrored layout.
 services:
   fileyard:
-    image: ${FILEYARD_IMAGE:-git.lagoland.xyz/greenlogles/fileyard}:${FILEYARD_TAG:-latest}
+    image: ${FILEYARD_IMAGE:-ghcr.io/greenlogles/fileyard}:${FILEYARD_TAG:-latest}
     restart: unless-stopped
     user: "${FILEYARD_UID:-1000}:${FILEYARD_GID:-1000}"
     depends_on:

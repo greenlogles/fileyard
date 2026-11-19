@@ -12,7 +12,8 @@
 # platform-specific syscall, say) and should report as early as it can. It
 # publishes nothing but a build artifact.
 #
-# Requires two repository secrets, for the image push only:
+# Requires a repository variable and two secrets, for the image push only:
+#   REGISTRY           (variable) the registry host, e.g. gitea.example.com
 #   REGISTRY_USERNAME  a Gitea account with write access to the package registry
 #   REGISTRY_TOKEN     that account's access token, scope: write:package
 #
@@ -31,7 +32,7 @@ on:
   workflow_dispatch:
 
 env:
-  REGISTRY: git.lagoland.xyz
+  REGISTRY: ${{ vars.REGISTRY }}
   GO_VERSION: "1.26.11"
   NODE_VERSION: "24"
 

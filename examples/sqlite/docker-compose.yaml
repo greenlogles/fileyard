@@ -7,7 +7,7 @@
 # Then open http://localhost:8080 and create the admin account.
 services:
   fileyard:
-    image: ${FILEYARD_IMAGE:-git.lagoland.xyz/greenlogles/fileyard}:${FILEYARD_TAG:-latest}
+    image: ${FILEYARD_IMAGE:-ghcr.io/greenlogles/fileyard}:${FILEYARD_TAG:-latest}
     restart: unless-stopped
     # Runs as your own user so files under ./data are yours, not root's or a
     # container-only uid's. See the top-level examples/README.md.

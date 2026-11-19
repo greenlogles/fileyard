@@ -7,7 +7,7 @@
 # docker-compose.test.yaml.
 services:
   fileyard:
-    image: ${FILEYARD_IMAGE:-git.lagoland.xyz/greenlogles/fileyard}:${FILEYARD_TAG:-latest}
+    image: ${FILEYARD_IMAGE:-ghcr.io/greenlogles/fileyard}:${FILEYARD_TAG:-latest}
     restart: unless-stopped
 
     # --- Which user the server runs as ------------------------------------

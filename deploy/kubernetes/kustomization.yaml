@@ -20,7 +20,7 @@ resources:
   # - networkpolicy.yaml
 
 images:
-  - name: git.lagoland.xyz/greenlogles/fileyard
+  - name: ghcr.io/greenlogles/fileyard
     # Pin a released X.Y.Z for a real install; latest follows main.
     newTag: latest
 

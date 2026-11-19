@@ -3,7 +3,7 @@
 # live in it), so the Deployment is fixed at one replica with Recreate updates.
 
 image:
-  repository: git.lagoland.xyz/greenlogles/fileyard
+  repository: ghcr.io/greenlogles/fileyard
   # Empty uses the chart's appVersion. "latest" follows main.
   tag: ""
   pullPolicy: IfNotPresent
