@@ -107,6 +107,9 @@ func (s *Server) serveContent(w http.ResponseWriter, r *http.Request, entry *fil
 		h.Set("Content-Security-Policy", contentSecurityPolicy("'self'"))
 		h.Set("X-Frame-Options", "SAMEORIGIN")
 	}
+	if inline && files.NeedsSandbox(entry.Ext) {
+		h.Set("Content-Security-Policy", files.SandboxPolicy)
+	}
 
 	// Private: a shared cache must not serve one user's file to another.
 	h.Set("Cache-Control", "private, max-age=0, must-revalidate")

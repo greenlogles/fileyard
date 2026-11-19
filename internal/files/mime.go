@@ -164,16 +164,16 @@ func PreviewKind(ext string) string {
 // InlineContentType decides how a file may be rendered when opened in the
 // browser rather than downloaded. It is an allowlist: only media the browser
 // renders without running code in this origin keep their real type. Text and
-// source code -- including HTML, SVG, JavaScript and CSS -- become text/plain,
+// source code -- including HTML, JavaScript and CSS -- become text/plain,
 // because served with their real type from the app's own origin they would
 // satisfy the CSP's script-src 'self' and run against the viewer's session.
 // Anything else is refused inline (ok=false) and downloads instead.
 //
-// SVG is deliberately not an image here: it is a script-capable document.
+// SVG keeps its type, because no browser draws an SVG <img> served as
+// anything else. It is a script-capable document, so it is only safe with
+// the sandbox policy the caller must add (see NeedsSandbox).
 func InlineContentType(ext string) (contentType string, ok bool) {
 	switch {
-	case ext == "svg":
-		return "text/plain; charset=utf-8", true
 	case browserNativeImage[ext], directPlayVideo[ext], previewableAudio[ext], ext == "pdf":
 		return MimeType(ext), true
 	case previewableText[ext]:
@@ -181,6 +181,16 @@ func InlineContentType(ext string) (contentType string, ok bool) {
 	}
 	return "", false
 }
+
+// NeedsSandbox reports whether an inline response of this type can carry
+// script and must be served with SandboxPolicy. An SVG inside <img> never runs
+// script; opened directly, it is a document in this origin unless sandboxed.
+func NeedsSandbox(ext string) bool { return ext == "svg" }
+
+// SandboxPolicy is the Content-Security-Policy for NeedsSandbox responses:
+// an opaque origin with scripts off, and nothing loaded from anywhere.
+const SandboxPolicy = "sandbox; default-src 'none'; style-src 'unsafe-inline'; " +
+	"img-src data:; script-src 'none'; frame-ancestors 'none'"
 
 // IsVideoContainer reports whether a file is video the UI should mark as
 // present but not directly playable, so the user gets an explanation rather

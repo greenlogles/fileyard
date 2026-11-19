@@ -75,7 +75,6 @@ func TestOnlyInlinePDFMayBeFramedBySameOrigin(t *testing.T) {
 		{"inline pdf", "pdf", true, "frame-ancestors 'self'", "SAMEORIGIN"},
 		{"downloaded pdf", "pdf", false, "frame-ancestors 'none'", "DENY"},
 		{"inline text", "txt", true, "frame-ancestors 'none'", "DENY"},
-		{"inline svg", "svg", true, "frame-ancestors 'none'", "DENY"},
 		{"inline html", "html", true, "frame-ancestors 'none'", "DENY"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -93,6 +92,42 @@ func TestOnlyInlinePDFMayBeFramedBySameOrigin(t *testing.T) {
 				t.Errorf("X-Frame-Options = %q, want %q", got, tc.wantXFO)
 			}
 		})
+	}
+}
+
+// An inline SVG keeps image/svg+xml so <img> can draw it. Opened directly it
+// would be a script-capable document in this origin, so it must arrive
+// sandboxed: an opaque origin, scripts off, nothing loaded.
+func TestInlineSVGIsAnImageButSandboxed(t *testing.T) {
+	s := &Server{}
+	entry := &files.Entry{Name: "f.svg", Ext: "svg", ETag: "e", Size: 1}
+	for _, inline := range []bool{true, false} {
+		h := s.securityHeaders(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			s.serveContent(w, r, entry, strings.NewReader("x"), inline)
+		}))
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/spaces/id/file", nil))
+		ct, csp := rec.Header().Get("Content-Type"), rec.Header().Get("Content-Security-Policy")
+		if !inline {
+			if ct != "application/octet-stream" || !strings.HasPrefix(rec.Header().Get("Content-Disposition"), "attachment") {
+				t.Errorf("downloaded svg: Content-Type %q, disposition %q", ct, rec.Header().Get("Content-Disposition"))
+			}
+			continue
+		}
+		if ct != "image/svg+xml" {
+			t.Errorf("inline svg Content-Type = %q, want image/svg+xml", ct)
+		}
+		for _, want := range []string{"sandbox", "script-src 'none'", "default-src 'none'", "frame-ancestors 'none'"} {
+			if !strings.Contains(csp, want) {
+				t.Errorf("inline svg CSP = %q, missing %s", csp, want)
+			}
+		}
+		if strings.Contains(csp, "allow-scripts") || strings.Contains(csp, "'self'") {
+			t.Errorf("inline svg CSP = %q, grants scripts or this origin", csp)
+		}
+		if rec.Header().Get("X-Content-Type-Options") != "nosniff" {
+			t.Error("inline svg lost nosniff")
+		}
 	}
 }
 
