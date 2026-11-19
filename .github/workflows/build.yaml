@@ -241,7 +241,7 @@ jobs:
 
   # A push to main that touched nothing under clients/android skips the most
   # expensive job. Tags, pull requests and manual runs always build.
-  changes:
+  detect-android-changes:
     runs-on: ubuntu-latest
     outputs:
       android: ${{ steps.diff.outputs.android }}
@@ -271,8 +271,8 @@ jobs:
   # A debug APK to sideload, and the app's JVM unit tests. ProtocolTest needs a
   # live server and skips here.
   android:
-    needs: [changes]
-    if: needs.changes.outputs.android == 'true'
+    needs: [detect-android-changes]
+    if: needs.detect-android-changes.outputs.android == 'true'
     runs-on: ubuntu-latest
     env:
       HAS_PLAY: ${{ secrets.PLAY_SERVICE_ACCOUNT_JSON != '' && secrets.UPLOAD_KEYSTORE_B64 != '' }}
