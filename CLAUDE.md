@@ -28,9 +28,11 @@ checkout and is the dev/test one; `docker-compose.yaml` **pulls** the published
 image from `ghcr.io/greenlogles/fileyard` and is what an operator runs. Never add a `build:`
 key to the second — it exists so a user never needs a Go or Node toolchain.
 
-CI lives in `.gitea/workflows/build.yaml`: tests (SQLite and Postgres) gate
-cross-compiled binaries and a multi-arch image push. The image push needs the
-`REGISTRY_USERNAME` / `REGISTRY_TOKEN` repository secrets.
+CI lives in `.github/workflows/build.yaml` (GitHub, image to ghcr.io with
+`GITHUB_TOKEN`) and `.gitea/workflows/build.yaml` (a self-hosted mirror; needs a
+`REGISTRY` variable and `REGISTRY_USERNAME` / `REGISTRY_TOKEN` secrets). Keep the
+two in step. In both, the SQLite, Postgres and S3 test jobs gate the multi-arch
+image push and the tag release.
 
 The Dockerfile's Go stage is pinned to `--platform=$BUILDPLATFORM` and
 cross-compiles via `GOARCH=$TARGETARCH`. Do not give `ARG TARGETARCH` a default:
@@ -133,8 +135,8 @@ web/                 React + TypeScript + Vite
 ## Spaces, roles and the filesystem hazards that shaped them
 
 A **space** is the one concept that is not a folder: a storage root with an
-owner and a membership list. Every user gets a personal space; a shared folder is
-a space with more than one member. Spaces rather than shared folders mounted into
+owner and a membership list. Each new account gets a personal space unless
+`--personal-spaces=false`; a shared folder is a space with more than one member. Spaces rather than shared folders mounted into
 each user's tree, because a mirrored layout cannot have one directory live in two
 trees without symlinks or copies, so every byte has exactly one path.
 

@@ -713,8 +713,8 @@ FILEYARD_TAG=0.1.0 docker compose up -d
 ```
 
 Available tags: `latest`, `main`, a released `X.Y.Z`, and `sha-<commit>` for any
-build. Prebuilt binaries for linux, macOS and Windows are attached to each CI
-run as artifacts, with a `SHA256SUMS` file.
+build. Prebuilt binaries for linux, macOS and Windows, with a `SHA256SUMS` file,
+are attached to each [GitHub release](https://github.com/greenlogles/fileyard/releases).
 
 ## Running on Kubernetes
 
@@ -778,8 +778,9 @@ The push needs two repository secrets, `REGISTRY_USERNAME` and `REGISTRY_TOKEN`
 - Passwords are argon2id; session and share tokens are stored hashed, so a
   database dump does not yield live sessions or working share URLs.
 - Sessions are httpOnly cookies with CSRF tokens, not JWTs in localStorage.
-- Uploaded HTML and SVG are served as `text/plain` under a restrictive CSP, so
-  a file one user uploads cannot script against another user's session.
+- Uploaded HTML is served as `text/plain`, and SVG as an image under its own
+  `sandbox; script-src 'none'` policy, so a file one user uploads cannot script
+  against another user's session.
 - Symlinks inside a space that point outside it are refused, not followed.
 - WebDAV app tokens are stored hashed and verified without a KDF, so a busy
   client is cheap while a leaked database still yields nothing usable. Changing
@@ -811,3 +812,15 @@ under "Known gaps".
   clients.
 - `examples/` and `deploy/` — deployment recipes for Compose, Kubernetes and Helm.
 - `internal/apidocs/openapi.json` — the HTTP API, served by the running server.
+
+## Contributing and security
+
+See [`CONTRIBUTING.md`](CONTRIBUTING.md). Report vulnerabilities privately as
+described in [`SECURITY.md`](SECURITY.md), not in a public issue.
+
+## License
+
+FileYard is licensed under the [GNU Affero General Public License v3.0](LICENSE).
+If you run a modified copy as a service for other people, you must offer them
+its source. The HEIC decoder bundles libheif and libde265 (LGPL-3.0), compiled
+to WebAssembly.

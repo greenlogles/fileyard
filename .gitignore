@@ -38,3 +38,6 @@ examples/*/garage-meta/
 # deploy/kubernetes: the real credentials file kustomize reads; only the
 # .example is committed
 deploy/kubernetes/secret.env
+
+# local agent/editor settings
+.claude/settings.local.json
