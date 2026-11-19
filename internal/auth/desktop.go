@@ -33,6 +33,20 @@ var (
 	ErrDesktopGrant   = errors.New("desktop sign-in code is invalid or expired")
 )
 
+// DefaultDesktopTokenTTL is how long a desktop token lives unless the person
+// approving it picks otherwise. A year keeps a forgotten laptop from holding
+// a working credential forever, at the cost of one browser sign-in a year.
+const DefaultDesktopTokenTTL = 365 * 24 * time.Hour
+
+// DesktopTokenTTLs are the lifetimes the consent page offers, keyed by the
+// form value in days. Zero is the explicit "never expires" choice.
+var DesktopTokenTTLs = map[string]time.Duration{
+	"30":  30 * 24 * time.Hour,
+	"90":  90 * 24 * time.Hour,
+	"365": DefaultDesktopTokenTTL,
+	"0":   0,
+}
+
 const (
 	DesktopCodeTTL   = 5 * time.Minute
 	desktopCodeLimit = 1000
@@ -52,6 +66,7 @@ type desktopCode struct {
 	challenge   string
 	redirectURI string
 	device      string
+	tokenTTL    time.Duration
 	expires     time.Time
 }
 
@@ -114,9 +129,14 @@ func DeviceName(raw string) string {
 }
 
 // Issue records an approved request and returns the code to redirect with.
-func (d *DesktopAuth) Issue(userID string, req DesktopRequest) (string, error) {
+// tokenTTL is the lifetime of the token the code will become; zero means it
+// never expires.
+func (d *DesktopAuth) Issue(userID string, req DesktopRequest, tokenTTL time.Duration) (string, error) {
 	if err := d.Validate(req); err != nil {
 		return "", err
+	}
+	if tokenTTL < 0 {
+		return "", fmt.Errorf("%w: invalid token lifetime", ErrDesktopRequest)
 	}
 	raw, err := NewToken()
 	if err != nil {
@@ -137,7 +157,7 @@ func (d *DesktopAuth) Issue(userID string, req DesktopRequest) (string, error) {
 	}
 	d.codes[HashToken(code)] = desktopCode{
 		userID: userID, challenge: req.Challenge, redirectURI: req.RedirectURI,
-		device: DeviceName(req.Device), expires: now.Add(DesktopCodeTTL),
+		device: DeviceName(req.Device), tokenTTL: tokenTTL, expires: now.Add(DesktopCodeTTL),
 	}
 	return code, nil
 }
@@ -162,7 +182,7 @@ func (d *DesktopAuth) Exchange(ctx context.Context, code, verifier, redirectURI 
 	if u.Disabled {
 		return nil, nil, ErrAccountDisabled
 	}
-	t, err := d.svc.CreateAppTokenScoped(ctx, u.ID, "Desktop: "+c.device, 0, ClientTokenScopes)
+	t, err := d.svc.CreateAppTokenScoped(ctx, u.ID, "Desktop: "+c.device, c.tokenTTL, ClientTokenScopes)
 	if err != nil {
 		return nil, nil, err
 	}

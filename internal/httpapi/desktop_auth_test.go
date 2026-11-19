@@ -160,3 +160,56 @@ func TestMustChangePasswordHoldsForTokensAndDesktopSignIn(t *testing.T) {
 		t.Errorf("approval = %d to %q, want 403 and no code", w.Code, w.Header().Get("Location"))
 	}
 }
+
+// A desktop token lives a year unless the person approving it picks
+// otherwise; the consent page offers a fixed set and nothing else.
+func TestDesktopTokenLifetimeIsChosenOnTheConsentPage(t *testing.T) {
+	const day = 24 * 60 * 60
+	for _, tc := range []struct {
+		days       string
+		wantStatus int
+		wantExpiry int64 // seconds, 0 for none
+	}{
+		{"", http.StatusOK, 365 * day},
+		{"30", http.StatusOK, 30 * day},
+		{"0", http.StatusOK, 0},
+		{"7", http.StatusBadRequest, 0},
+	} {
+		f := newAPIFixture(t)
+		verifier := strings.Repeat("b", 64)
+		sum := sha256.Sum256([]byte(verifier))
+		q := desktopAuthorizeQuery(base64.RawURLEncoding.EncodeToString(sum[:]))
+		approve := url.Values{}
+		for k, v := range q {
+			approve[k] = v
+		}
+		approve.Set("csrf", f.csrf)
+		approve.Set("decision", "approve")
+		if tc.days != "" {
+			approve.Set("expires_days", tc.days)
+		}
+		w := f.browser(t, http.MethodPost, "/oauth/desktop/authorize", approve)
+		if tc.wantStatus != http.StatusOK {
+			if w.Code != tc.wantStatus {
+				t.Errorf("days %q: approve = %d, want %d", tc.days, w.Code, tc.wantStatus)
+			}
+			continue
+		}
+		loc, err := url.Parse(w.Header().Get("Location"))
+		if w.Code != http.StatusFound || err != nil {
+			t.Fatalf("days %q: approve = %d %s", tc.days, w.Code, w.Body.String())
+		}
+		f.session = ""
+		w = f.browser(t, http.MethodPost, "/oauth/desktop/token", url.Values{
+			"code": {loc.Query().Get("code")}, "code_verifier": {verifier}, "redirect_uri": {q.Get("redirect_uri")}})
+		var resp struct {
+			ExpiresIn int64 `json:"expires_in"`
+		}
+		if err := json.Unmarshal(w.Body.Bytes(), &resp); err != nil || w.Code != http.StatusOK {
+			t.Fatalf("days %q: token = %d %s", tc.days, w.Code, w.Body.String())
+		}
+		if d := resp.ExpiresIn - tc.wantExpiry; d < -60 || d > 0 {
+			t.Errorf("days %q: expires_in %d, want about %d", tc.days, resp.ExpiresIn, tc.wantExpiry)
+		}
+	}
+}

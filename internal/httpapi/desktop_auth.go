@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
+	"time"
 
 	"github.com/greenlogles/fileyard/internal/audit"
 	"github.com/greenlogles/fileyard/internal/auth"
@@ -68,7 +69,15 @@ func (s *Server) handleDesktopAuthorize(w http.ResponseWriter, r *http.Request) 
 			s.redirectDesktop(w, r, req.RedirectURI, url.Values{"error": {"access_denied"}, "state": {req.State}})
 			return
 		}
-		code, err := s.desktop.Issue(user.ID, req)
+		ttl := auth.DefaultDesktopTokenTTL
+		if v := r.Form.Get("expires_days"); v != "" {
+			var ok bool
+			if ttl, ok = auth.DesktopTokenTTLs[v]; !ok {
+				writeErr(w, http.StatusBadRequest, "invalid token lifetime")
+				return
+			}
+		}
+		code, err := s.desktop.Issue(user.ID, req, ttl)
 		if err != nil {
 			writeErr(w, http.StatusBadRequest, err.Error())
 			return
@@ -128,12 +137,16 @@ func (s *Server) handleDesktopToken(w http.ResponseWriter, r *http.Request) {
 	s.audit.Record(r.Context(), audit.Entry{
 		UserID: u.ID, Action: audit.ActionTokenCreated, Detail: t.Name + " (desktop sign-in)", IP: s.clientIP(r),
 	})
-	writeOAuthJSON(w, http.StatusOK, map[string]any{
+	resp := map[string]any{
 		"access_token": t.Token,
 		"token_type":   "Bearer",
 		"scope":        strings.Join(t.Scopes, " "),
 		"account":      u.Email,
-	})
+	}
+	if t.ExpiresAt != nil {
+		resp["expires_in"] = int64(time.Until(*t.ExpiresAt).Seconds())
+	}
+	writeOAuthJSON(w, http.StatusOK, resp)
 }
 
 type desktopConsentData struct {
@@ -147,11 +160,14 @@ type desktopConsentData struct {
 var desktopConsentTemplate = template.Must(template.New("desktop-consent").Parse(`<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Connect a desktop client to {{.AppName}}</title>
-<style>body{font:16px system-ui,sans-serif;max-width:560px;margin:48px auto;padding:0 20px;color:#18202a}main{border:1px solid #d8dee8;border-radius:14px;padding:26px}h1{margin-top:0;font-size:1.4rem}.muted{color:#5d6877}button{font:inherit;padding:9px 14px;border-radius:8px;border:1px solid #aab4c3;background:white}button.primary{background:#225ee8;color:white;border-color:#225ee8}.actions{display:flex;justify-content:flex-end;gap:10px;margin-top:22px}@media (prefers-color-scheme:dark){body{background:#12161c;color:#e3e8ef}main{border-color:#2c3440}.muted{color:#9aa5b4}button{background:#1b2129;color:#e3e8ef;border-color:#3a4452}}</style>
+<style>body{font:16px system-ui,sans-serif;max-width:560px;margin:48px auto;padding:0 20px;color:#18202a}main{border:1px solid #d8dee8;border-radius:14px;padding:26px}h1{margin-top:0;font-size:1.4rem}.muted{color:#5d6877}button,select{font:inherit;padding:9px 14px;border-radius:8px;border:1px solid #aab4c3;background:white}button.primary{background:#225ee8;color:white;border-color:#225ee8}.actions{display:flex;justify-content:flex-end;gap:10px;margin-top:22px}@media (prefers-color-scheme:dark){body{background:#12161c;color:#e3e8ef}main{border-color:#2c3440}.muted{color:#9aa5b4}button,select{background:#1b2129;color:#e3e8ef;border-color:#3a4452}}</style>
 </head><body><main><h1>Connect {{.AppName}} on {{.Device}}?</h1>
 <p class="muted">Signed in as {{.UserEmail}}.</p>
 <p>The desktop client on this computer will be able to read, change and share every file you can reach. You choose which spaces it keeps in sync after connecting.</p>
 <p class="muted">The device name is supplied by the client. The sign-in is returned only to this computer. You can revoke it at any time under Settings, Connect a device.</p>
 <form method="post" action="/oauth/desktop/authorize">
 <input type="hidden" name="redirect_uri" value="{{.Request.RedirectURI}}"><input type="hidden" name="state" value="{{.Request.State}}"><input type="hidden" name="code_challenge" value="{{.Request.Challenge}}"><input type="hidden" name="code_challenge_method" value="S256"><input type="hidden" name="device" value="{{.Request.Device}}"><input type="hidden" name="csrf" value="{{.CSRF}}">
+<p><label for="expires_days">Keep this computer signed in for</label>
+<select id="expires_days" name="expires_days"><option value="30">30 days</option><option value="90">90 days</option><option value="365" selected>1 year</option><option value="0">No expiry</option></select></p>
+<p class="muted">When it expires, the desktop client asks you to sign in again in the browser.</p>
 <div class="actions"><button type="submit" name="decision" value="deny">Cancel</button><button class="primary" type="submit" name="decision" value="approve">Connect</button></div></form></main></body></html>`))

@@ -48,7 +48,7 @@ func TestDesktopSignInIssuesAScopedToken(t *testing.T) {
 	verifier, challenge := pkcePair()
 	req := DesktopRequest{RedirectURI: "http://127.0.0.1:5000/cb", State: "st", Challenge: challenge, Device: "  Office   PC "}
 
-	code, err := d.Issue(u.ID, req)
+	code, err := d.Issue(u.ID, req, DefaultDesktopTokenTTL)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -93,7 +93,7 @@ func TestDesktopCodeIsBurnedByAWrongAttempt(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			now := time.Now()
 			d.now = func() time.Time { return now }
-			code, err := d.Issue(u.ID, req)
+			code, err := d.Issue(u.ID, req, DefaultDesktopTokenTTL)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -136,7 +136,7 @@ func TestDesktopSignInRefusesADisabledAccount(t *testing.T) {
 	d := NewDesktopAuth(s)
 	verifier, challenge := pkcePair()
 	req := DesktopRequest{RedirectURI: "http://127.0.0.1:5000/cb", State: "st", Challenge: challenge}
-	code, _ := d.Issue(u.ID, req)
+	code, _ := d.Issue(u.ID, req, DefaultDesktopTokenTTL)
 	if err := s.SetDisabled(ctx, u.ID, true); err != nil {
 		t.Fatal(err)
 	}
