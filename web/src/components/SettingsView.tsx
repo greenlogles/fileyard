@@ -78,6 +78,28 @@ export function SettingsView({ user, onSignOut }: { user: User; onSignOut: () =>
     void load();
   }, [load]);
 
+  async function revokeSession(id: string) {
+    try {
+      await api.revokeSession(id);
+      setNotice("That browser is signed out.");
+      setError("");
+      await load();
+    } catch (err: any) {
+      setError(err.message || "Could not sign that browser out");
+    }
+  }
+
+  async function revokeOtherSessions() {
+    try {
+      const { revoked } = await api.revokeOtherSessions();
+      setNotice(revoked === 1 ? "Signed out 1 other browser." : `Signed out ${revoked} other browsers.`);
+      setError("");
+      await load();
+    } catch (err: any) {
+      setError(err.message || "Could not sign the other browsers out");
+    }
+  }
+
   async function changePassword(e: FormEvent) {
     e.preventDefault();
     if (next !== confirm) {
@@ -130,11 +152,12 @@ export function SettingsView({ user, onSignOut }: { user: User; onSignOut: () =>
         <h2>Signed-in browsers</h2>
         <p className="hint" style={{ marginBottom: 10 }}>
           Your address right now: <strong>{myIP || "unknown"}</strong>. If a session was last used from an
-          address you do not recognise, change your password &mdash; that signs every browser out.
+          address you do not recognise, sign it out and change your password &mdash; the password change
+          also revokes every device token and AI connection.
         </p>
         <table className="table">
           <thead>
-            <tr><th>Browser</th><th>Signed in from</th><th>Last used from</th><th>Last active</th></tr>
+            <tr><th>Browser</th><th>Signed in from</th><th>Last used from</th><th>Last active</th><th /></tr>
           </thead>
           <tbody>
             {sessions.map((x) => (
@@ -143,10 +166,20 @@ export function SettingsView({ user, onSignOut }: { user: User; onSignOut: () =>
                 <td>{x.ip || <span className="hint">unknown</span>}</td>
                 <td>{x.lastIp || <span className="hint">unknown</span>}</td>
                 <td>{formatDate(x.lastSeenAt)}</td>
+                <td style={{ textAlign: "right" }}>
+                  {!x.current && (
+                    <button className="btn sm danger" onClick={() => void revokeSession(x.id)}>Sign out</button>
+                  )}
+                </td>
               </tr>
             ))}
           </tbody>
         </table>
+        {sessions.some((x) => !x.current) && (
+          <button className="btn" style={{ marginTop: 8 }} onClick={() => void revokeOtherSessions()}>
+            Sign out all other browsers
+          </button>
+        )}
 
         <h2>Change password</h2>
         <form onSubmit={changePassword} style={{ maxWidth: 380 }}>

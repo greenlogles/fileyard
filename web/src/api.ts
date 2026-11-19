@@ -381,6 +381,8 @@ export const api = {
   // --- app tokens for WebDAV and other non-browser clients
   listSessions: () =>
     request<{ current_ip: string; sessions: SessionInfo[] | null }>("GET", "/api/me/sessions"),
+  revokeSession: (id: string) => request<void>("DELETE", `/api/me/sessions/${encodeURIComponent(id)}`),
+  revokeOtherSessions: () => request<{ revoked: number }>("DELETE", "/api/me/sessions"),
   listAppTokens: () => request<{ tokens: AppToken[] | null }>("GET", "/api/me/tokens"),
   createAppToken: (name: string, days: number, scopes: string[]) =>
     request<{ token: AppToken; username: string; davURL: string; note: string }>(

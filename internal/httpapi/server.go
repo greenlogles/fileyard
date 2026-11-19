@@ -206,6 +206,8 @@ func (s *Server) Handler() http.Handler {
 	authed.HandleFunc("POST /api/me/2fa/recovery", s.handleTwoFARegenerateRecovery)
 
 	authed.HandleFunc("GET /api/me/sessions", s.handleListSessions)
+	authed.HandleFunc("DELETE /api/me/sessions", s.handleRevokeOtherSessions)
+	authed.HandleFunc("DELETE /api/me/sessions/{sessionId}", s.handleRevokeSession)
 	authed.HandleFunc("GET /api/me/tokens", s.handleListAppTokens)
 	authed.HandleFunc("POST /api/me/tokens", s.handleCreateAppToken)
 	authed.HandleFunc("DELETE /api/me/tokens/{tokenId}", s.handleRevokeAppToken)

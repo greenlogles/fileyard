@@ -692,6 +692,31 @@ func (s *Service) DeleteSession(ctx context.Context, token string) error {
 	return err
 }
 
+// RevokeSession ends one of a user's sessions by its listed ID. Scoped to the
+// user, so an ID from someone else's list deletes nothing.
+func (s *Service) RevokeSession(ctx context.Context, userID, sessionID string) error {
+	res, err := s.db.ExecContext(ctx,
+		`DELETE FROM sessions WHERE id = ? AND user_id = ?`, sessionID, userID)
+	if err != nil {
+		return fmt.Errorf("revoke session: %w", err)
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return ErrSessionInvalid
+	}
+	return nil
+}
+
+// RevokeOtherSessions ends every session of a user except keep.
+func (s *Service) RevokeOtherSessions(ctx context.Context, userID, keep string) (int64, error) {
+	res, err := s.db.ExecContext(ctx,
+		`DELETE FROM sessions WHERE user_id = ? AND id <> ?`, userID, keep)
+	if err != nil {
+		return 0, fmt.Errorf("revoke other sessions: %w", err)
+	}
+	n, _ := res.RowsAffected()
+	return n, nil
+}
+
 func (s *Service) DeleteUserSessions(ctx context.Context, userID string) error {
 	_, err := s.db.ExecContext(ctx, `DELETE FROM sessions WHERE user_id = ?`, userID)
 	return err

@@ -571,6 +571,44 @@ func (s *Server) handleListSessions(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"current_ip": s.clientIP(r), "sessions": list})
 }
 
+func (s *Server) handleRevokeSession(w http.ResponseWriter, r *http.Request) {
+	u := userFrom(r.Context())
+	id := r.PathValue("sessionId")
+	if err := s.auth.RevokeSession(r.Context(), u.ID, id); err != nil {
+		if errors.Is(err, auth.ErrSessionInvalid) {
+			writeErr(w, http.StatusNotFound, "not found")
+			return
+		}
+		s.writeServiceErr(w, r, err)
+		return
+	}
+	s.audit.Record(r.Context(), audit.Entry{
+		UserID: u.ID, Action: audit.ActionSessionRevoked, Detail: id, IP: s.clientIP(r),
+	})
+	w.WriteHeader(http.StatusNoContent)
+}
+
+// handleRevokeOtherSessions signs out every browser but the caller's. Only a
+// session can ask: tokens never reach /api/me/*, and "other than this one"
+// means nothing without a current session.
+func (s *Server) handleRevokeOtherSessions(w http.ResponseWriter, r *http.Request) {
+	u := userFrom(r.Context())
+	sess := sessionFrom(r.Context())
+	if sess == nil {
+		writeErr(w, http.StatusBadRequest, "no current session")
+		return
+	}
+	n, err := s.auth.RevokeOtherSessions(r.Context(), u.ID, sess.ID)
+	if err != nil {
+		s.writeServiceErr(w, r, err)
+		return
+	}
+	s.audit.Record(r.Context(), audit.Entry{
+		UserID: u.ID, Action: audit.ActionSessionRevoked, Detail: "all other sessions", IP: s.clientIP(r),
+	})
+	writeJSON(w, http.StatusOK, map[string]int64{"revoked": n})
+}
+
 func (s *Server) handleListAppTokens(w http.ResponseWriter, r *http.Request) {
 	u := userFrom(r.Context())
 	tokens, err := s.auth.ListAppTokens(r.Context(), u.ID)
