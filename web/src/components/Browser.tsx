@@ -92,7 +92,9 @@ export function Browser({
   const [sharing, setSharing] = useState<Entry | null>(null);
   const [history, setHistory] = useState<Entry | null>(null);
   const [details, setDetails] = useState<Entry | null>(null);
-  const [actionMenu, setActionMenu] = useState<{ entry: Entry; top: number; right: number } | null>(null);
+  // full: the grid has no inline Share/Trash buttons, so its menu carries them
+  // at every width rather than only on narrow screens.
+  const [actionMenu, setActionMenu] = useState<{ entry: Entry; top: number; right: number; full: boolean } | null>(null);
   const [notice, setNotice] = useState("");
   const [uploadMenuOpen, setUploadMenuOpen] = useState(false);
   // Fixed rather than absolute: below 1100px the action row scrolls
@@ -162,20 +164,66 @@ export function Browser({
     };
   }, [uploadMenuOpen]);
 
-  function toggleActionMenu(entry: Entry, button: HTMLButtonElement) {
+  function toggleActionMenu(entry: Entry, button: HTMLButtonElement, full = false) {
     if (actionMenu?.entry.path === entry.path) {
       setActionMenu(null);
       return;
     }
     const rect = button.getBoundingClientRect();
-    const mobile = window.matchMedia("(max-width: 720px)").matches;
-    const itemCount = (mobile && canManage ? 1 : 0) + (!entry.isDir ? 1 : 0)
-      + (canWrite ? 1 : 0) + (mobile && canWrite ? 1 : 0);
-    const estimatedHeight = 10 + itemCount * 38 + (mobile && canWrite ? 5 : 0);
+    const showAll = full || window.matchMedia("(max-width: 720px)").matches;
+    const itemCount = 1 + (showAll && canManage ? 1 : 0) + (!entry.isDir ? 1 : 0)
+      + (canWrite ? 1 : 0) + (showAll && canWrite ? 1 : 0);
+    const estimatedHeight = 10 + itemCount * 38 + (showAll && canWrite ? 5 : 0);
     const top = window.innerHeight - rect.bottom >= estimatedHeight
       ? rect.bottom + 4
       : Math.max(8, rect.top - estimatedHeight - 4);
-    setActionMenu({ entry, top, right: Math.max(8, window.innerWidth - rect.right) });
+    setActionMenu({ entry, top, right: Math.max(8, window.innerWidth - rect.right), full });
+  }
+
+  function renderActions(e: Entry, full = false) {
+    const narrowOnly = full ? "" : "mobile-menu-action";
+    return (
+      <span className="file-actions" data-file-actions>
+        <button className="btn sm ghost more-action" title="More actions"
+          aria-label={`More actions for ${e.name}`}
+          aria-haspopup="menu"
+          aria-expanded={actionMenu?.entry.path === e.path}
+          aria-controls={actionMenu?.entry.path === e.path ? "file-action-menu" : undefined}
+          onClick={(ev) => toggleActionMenu(e, ev.currentTarget, full)}>
+          <Icon name="more" size={18} />
+        </button>
+        {actionMenu?.entry.path === e.path && (
+          <div id="file-action-menu" ref={actionMenuRef} className="file-action-menu" role="menu"
+            style={{ top: actionMenu.top, insetInlineEnd: actionMenu.right }}>
+            <button role="menuitem" onClick={() => {
+              openDetails(e); setActionMenu(null);
+            }}><Icon name="file" size={17} /> Details</button>
+            {canManage && (
+              <button className={narrowOnly} role="menuitem" onClick={() => {
+                setActionMenu(null); setSharing(e);
+              }}><Icon name="share" size={17} /> Share</button>
+            )}
+            {!e.isDir && (
+              // Viewer-level: reading history is reading the file, and
+              // restoring from the dialog checks editor rights itself.
+              <button role="menuitem" onClick={() => {
+                setActionMenu(null); setHistory(e);
+              }}><Icon name="versions" size={17} /> Version history</button>
+            )}
+            {canWrite && (
+              <button role="menuitem" onClick={() => {
+                setActionMenu(null); setRenaming(e); setRenameValue(e.name);
+              }}><Icon name="edit" size={17} /> Rename</button>
+            )}
+            {canWrite && (
+              <button className={`danger separated ${narrowOnly}`} role="menuitem" onClick={() => {
+                setActionMenu(null); void deleteEntries([e.path]);
+              }}><Icon name="trash" size={17} /> Move to trash</button>
+            )}
+          </div>
+        )}
+      </span>
+    );
   }
 
   function openDetails(entry: Entry) {
@@ -779,7 +827,12 @@ export function Browser({
                     <FileBadge name={e.name} />
                   )}
                 </div>
-                <div className="tile-name" title={e.name}>{e.name}</div>
+                <div className="tile-foot">
+                  <div className="tile-name" title={e.name}>{e.name}</div>
+                  {/* The menu is a React child of the tile, so its clicks would
+                      otherwise bubble into onRowClick and open the file. */}
+                  <span onClick={(ev) => ev.stopPropagation()}>{renderActions(e, true)}</span>
+                </div>
               </div>
             ))}
           </div>
@@ -890,46 +943,7 @@ export function Browser({
                         <Icon name="trash" size={17} />
                       </button>
                     )}
-                    <span className="file-actions" data-file-actions>
-                      <button className="btn sm ghost more-action" title="More actions"
-                        aria-label={`More actions for ${e.name}`}
-                        aria-haspopup="menu"
-                        aria-expanded={actionMenu?.entry.path === e.path}
-                        aria-controls={actionMenu?.entry.path === e.path ? "file-action-menu" : undefined}
-                        onClick={(ev) => toggleActionMenu(e, ev.currentTarget)}>
-                        <Icon name="more" size={18} />
-                      </button>
-                      {actionMenu?.entry.path === e.path && (
-                        <div id="file-action-menu" ref={actionMenuRef} className="file-action-menu" role="menu"
-                          style={{ top: actionMenu.top, insetInlineEnd: actionMenu.right }}>
-                          <button role="menuitem" onClick={() => {
-                            openDetails(e); setActionMenu(null);
-                          }}><Icon name="file" size={17} /> Details</button>
-                          {canManage && (
-                            <button className="mobile-menu-action" role="menuitem" onClick={() => {
-                              setActionMenu(null); setSharing(e);
-                            }}><Icon name="share" size={17} /> Share</button>
-                          )}
-                          {!e.isDir && (
-                            // Viewer-level: reading history is reading the file, and
-                            // restoring from the dialog checks editor rights itself.
-                            <button role="menuitem" onClick={() => {
-                              setActionMenu(null); setHistory(e);
-                            }}><Icon name="versions" size={17} /> Version history</button>
-                          )}
-                          {canWrite && (
-                            <button role="menuitem" onClick={() => {
-                              setActionMenu(null); setRenaming(e); setRenameValue(e.name);
-                            }}><Icon name="edit" size={17} /> Rename</button>
-                          )}
-                          {canWrite && (
-                            <button className="danger mobile-menu-action separated" role="menuitem" onClick={() => {
-                              setActionMenu(null); void deleteEntries([e.path]);
-                            }}><Icon name="trash" size={17} /> Move to trash</button>
-                          )}
-                        </div>
-                      )}
-                    </span>
+                    {renderActions(e)}
                   </td>
                 </tr>
               ))}
