@@ -369,7 +369,7 @@ jobs:
              && ! printf '%s' "$BEFORE" | grep -q '^0*$' \
              && git cat-file -e "${BEFORE}^{commit}" 2>/dev/null; then
             if git diff --quiet "$BEFORE" "$GITHUB_SHA" -- \
-                 clients/android .gitea/workflows/build.yaml; then
+                 clients/android web .gitea/workflows/build.yaml; then
               run=false
             fi
           fi
@@ -453,6 +453,12 @@ jobs:
             || { echo "platform android-36 was not installed" >&2; exit 1; }
           test -d "$ANDROID_HOME/build-tools/35.0.0" \
             || { echo "build-tools 35.0.0 was not installed" >&2; exit 1; }
+
+      # The note editor is the web UI's, built into the APK's assets by
+      # Gradle (buildNoteEditor), so this job needs Node as well.
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
 
       # ANDROID_HOME is enough; local.properties is machine-specific and is not
       # committed, so there is deliberately none here.

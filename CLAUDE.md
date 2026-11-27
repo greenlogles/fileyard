@@ -859,6 +859,48 @@ the central model and the UI must not obscure the real path on disk.
   success states, and must work at 320 CSS px, 200% zoom, with keyboard only,
   under reduced motion and RTL.
 
+## Notes: an Obsidian-style editor, and why not a Notion-style one
+
+`.md` files open in `web/src/notes/NoteEditor.tsx`: CodeMirror 6 with a
+live-preview layer (`livePreview.ts`) that hides Markdown syntax except where
+the cursor is. **The document is the file.** Decorations change only the view;
+nothing parses the note into a model and serializes it back, so saving writes
+exactly what was typed and opening a note never rewrites it. A
+ProseMirror-based editor (Tiptap, Milkdown, BlockNote) would normalize list
+markers, emphasis and tables on every save -- a new etag, a version and a
+journal entry per file merely opened, and a conflict wherever it was also
+edited out of band. Do not swap the editor for one of those.
+
+- **Links are written in standard Markdown and read in both forms.** Typing
+  `[[` searches the space and inserts `[Title](relative/path.md)`, which every
+  Markdown tool reads; existing `[[wikilinks]]` and `![[embeds]]` still render
+  and resolve (same folder first, then shortest path -- Obsidian's rule).
+- **Rendering builds DOM nodes, never `innerHTML`** (`render.ts`). Raw HTML in a
+  note shows as text, a deliberate difference from Obsidian: a note may come
+  from someone else's space or arrive over sync. Only `http(s):` and `mailto:`
+  links are followed.
+- **Saving is `If-Match`, after 15 s idle, on Ctrl+S and on close.** Each save
+  is a version and history keeps a fixed number per file, so following every
+  keystroke would push out the versions worth keeping. A 412 offers "keep
+  both" (`onConflict=fork`), never an overwrite.
+- **Inserted images never replace a file.** Uploads pick a free name and use
+  `If-None-Match: *`, which the PUT handler maps to `files.WriteNew`.
+- **The editor is a lazily loaded chunk** (~380 KB, ~125 KB gzipped). It builds
+  its language from `markdownLanguage`'s parser rather than calling
+  `markdown()`, which pulls in the HTML, CSS and JavaScript languages and made
+  the chunk half again as large.
+- **PDF export is the browser's print pipeline** ("Save as PDF"), and on
+  Android the print framework's. No PDF library.
+
+Android hosts the same editor (`web/src/notes/android.tsx`) in a WebView in
+`notes/NoteActivity.kt`, served from the APK's assets at
+`https://appassets.androidplatform.net`. **The app token never reaches page
+script**: GETs are intercepted and sent from Kotlin, writes cross a
+`@JavascriptInterface` bridge, and `NoteBridgePolicy` -- files in the note's own
+space, name search, uploads -- is the page's entire authority. Keep it that
+narrow. The assets are built by the `buildNoteEditor` Gradle task into
+`app/build/generated/`, never committed, so building the APK needs Node.
+
 ## Known gaps
 
 These are real and currently unfinished. Do not describe them as working.
@@ -879,6 +921,15 @@ These are real and currently unfinished. Do not describe them as working.
   container formats and have never been tested against a real file.** DNG, NEF,
   CR2 and ARW have. Point `FILEYARD_TEST_SAMPLES` at real files to check.
 - **Video transcoding**: none. Direct play only.
+- **Notes editor limits.** Tables stay as source while editing (they render in
+  Read mode and the PDF). Note embeds (`![[Other note]]`) are links, not
+  transclusions; block references (`^id`) and backlinks do not exist. A
+  wikilink resolves through the name index, so a file that arrived since the
+  last scan does not resolve yet, and a missing wikilink looks like an ordinary
+  link while editing until it is clicked. Public share links show a note as
+  plain text. The read-only (viewer role) editor, and on Android the image
+  picker, paste and the conflict banner, have not been exercised; the Android
+  editor has run on an emulator (API 35) only.
 - **The virtual drive**: implemented for Windows (`clients/vfs/cfapi`), wired
   into `cmd/fileyard-sync`'s `startRunner` behind a GOOS split
   (`virtual_windows.go` / `virtual_other.go`), but **not proven on real

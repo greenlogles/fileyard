@@ -51,6 +51,7 @@ sealed interface Screen {
 }
 
 data class OpenRequest(val uri: Uri, val mimeType: String)
+data class NoteRequest(val space: Space, val entry: Entry)
 data class ConflictComparison(val local: String?, val remote: String?, val note: String)
 data class UploadProgress(val id: String, val name: String, val progress: Int, val done: Boolean)
 /** A background download as the browse screen shows it; [total] is -1 when unknown, as for a zip. */
@@ -87,6 +88,8 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     var backupFolders by mutableStateOf(prefs.backupFolders)
         private set
     var openRequest by mutableStateOf<OpenRequest?>(null)
+        private set
+    var noteRequest by mutableStateOf<NoteRequest?>(null)
         private set
     var shareUrl by mutableStateOf<String?>(null)
         private set
@@ -243,8 +246,18 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         DownloadWorker.file(getApplication(), space.id, entry.path, entry.name, entry.mimeType)
     }
 
-    /** Downloads into the app cache, then lets Android offer a compatible app. */
-    fun openFile(space: Space, entry: Entry) = work {
+    /**
+     * Markdown opens in the app's own editor; anything else is downloaded into
+     * the app cache and offered to a compatible app.
+     */
+    fun openFile(space: Space, entry: Entry) {
+        if (app.fileyard.notes.NoteActivity.isNote(entry.name)) noteRequest = NoteRequest(space, entry)
+        else openExternally(space, entry)
+    }
+
+    fun consumeNoteRequest() { noteRequest = null }
+
+    private fun openExternally(space: Space, entry: Entry) = work {
         val uri = client().open(space.id, entry.path).use { body ->
             OpenCache.save(getApplication(), space.id, entry.path, entry.etag, entry.name, body.byteStream())
         }

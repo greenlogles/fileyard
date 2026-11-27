@@ -1,0 +1,17 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+    <meta name="color-scheme" content="light dark" />
+    <!-- Served from the APK. No remote fonts or scripts: the page must work
+         offline and must not load anything the app did not ship. -->
+    <meta http-equiv="Content-Security-Policy"
+      content="default-src 'self'; img-src 'self' data: blob: https: http:; style-src 'self' 'unsafe-inline'; script-src 'self'; connect-src 'self'" />
+    <title>Note</title>
+  </head>
+  <body>
+    <div id="root"></div>
+    <script type="module" src="/src/notes/android.tsx"></script>
+  </body>
+</html>

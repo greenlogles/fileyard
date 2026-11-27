@@ -41,3 +41,4 @@ deploy/kubernetes/secret.env
 
 # local agent/editor settings
 .claude/settings.local.json
+web/dist-android/

@@ -62,6 +62,13 @@
             </intent-filter>
         </activity>
 
+        <!-- The Markdown editor. Not exported: only the app opens it. -->
+        <activity
+            android:name=".notes.NoteActivity"
+            android:exported="false"
+            android:windowSoftInputMode="adjustResize"
+            android:theme="@style/Theme.FileYard" />
+
         <provider
             android:name="androidx.core.content.FileProvider"
             android:authorities="${applicationId}.files"

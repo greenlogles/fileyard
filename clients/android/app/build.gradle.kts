@@ -62,6 +62,23 @@ android {
     }
 }
 
+// The note editor is the web UI's own (web/src/notes), built into the APK's
+// assets rather than committed: a second checked-in copy of a build output is
+// exactly what drifts. Needs Node and npm wherever the APK is built.
+val noteEditorAssets = layout.buildDirectory.dir("generated/noteEditor")
+val buildNoteEditor = tasks.register<Exec>("buildNoteEditor") {
+    val web = rootProject.file("../../web")
+    val out = noteEditorAssets.get().dir("notes").asFile
+    workingDir = web
+    inputs.dir(web.resolve("src"))
+    inputs.files(web.resolve("package.json"), web.resolve("package-lock.json"),
+        web.resolve("notes-android.html"), web.resolve("vite.android.config.ts"))
+    outputs.dir(noteEditorAssets)
+    commandLine("sh", "-c", "[ -d node_modules ] || npm ci; npm run build:android -- --outDir \"$1\"", "sh", out.absolutePath)
+}
+android.sourceSets.getByName("main").assets.srcDir(noteEditorAssets)
+tasks.named("preBuild") { dependsOn(buildNoteEditor) }
+
 dependencies {
     implementation(libs.androidx.core.ktx)
     implementation(libs.androidx.lifecycle.runtime.ktx)

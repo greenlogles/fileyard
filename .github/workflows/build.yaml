@@ -262,7 +262,7 @@ jobs:
              && ! printf '%s' "$BEFORE" | grep -q '^0*$' \
              && git cat-file -e "${BEFORE}^{commit}" 2>/dev/null; then
             if git diff --quiet "$BEFORE" "$GITHUB_SHA" -- \
-                 clients/android .github/workflows/build.yaml; then
+                 clients/android web .github/workflows/build.yaml; then
               run=false
             fi
           fi
@@ -299,6 +299,12 @@ jobs:
             version="0.0.0-dev+$(git rev-parse --short HEAD)"
           fi
           echo "version=${version}" >>"$GITHUB_OUTPUT"
+
+      # The note editor is the web UI's, built into the APK's assets by
+      # Gradle (buildNoteEditor), so this job needs Node as well.
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
 
       - name: Build and test
         working-directory: clients/android

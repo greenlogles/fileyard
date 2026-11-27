@@ -5,6 +5,7 @@ import okhttp3.CookieJar
 import okhttp3.HttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.MediaType.Companion.toMediaTypeOrNull
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody
@@ -354,6 +355,29 @@ class FileYardClient(
         } catch (e: ApiException) {
             if (!e.isNotFound) throw e
         }
+    }
+
+    /**
+     * Sends a request the note editor's page asked for, with this client's
+     * token. Unlike every other call it does not throw on an error status: the
+     * page needs a 412's body to offer "keep both". The caller decides what is
+     * allowed ([app.fileyard.notes.NoteBridgePolicy]); this only refuses a
+     * path that would leave the server. The response must be closed.
+     */
+    fun raw(method: String, encodedPath: String, encodedQuery: String?, headers: Map<String, String>, body: ByteArray?): Response {
+        val url = base.newBuilder()
+            .addEncodedPathSegments(encodedPath.trimStart('/'))
+            .encodedQuery(encodedQuery)
+            .build()
+        if (url.host != base.host || url.port != base.port) throw IOException("refusing a request off the server")
+        val needsBody = method in setOf("POST", "PUT", "PATCH")
+        val type = headers.entries.firstOrNull { it.key.equals("content-type", true) }?.value?.toMediaTypeOrNull()
+        val b = Request.Builder().url(url).method(method,
+            if (needsBody) (body ?: ByteArray(0)).toRequestBody(type ?: OCTET_STREAM) else null)
+        headers.forEach { (k, v) -> b.header(k, v) }
+        token?.let { b.header("Authorization", "Bearer $it") }
+        b.header("User-Agent", USER_AGENT)
+        return http.newCall(b.build()).execute()
     }
 
     // ---- plumbing -------------------------------------------------------

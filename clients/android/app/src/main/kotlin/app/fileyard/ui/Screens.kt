@@ -1,6 +1,8 @@
 package app.fileyard.ui
 
 import android.content.Intent
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -652,6 +654,20 @@ fun BrowseScreen(
             } finally {
                 vm.consumeOpenRequest()
             }
+        }
+    }
+    // Back from the note editor: the note may have been saved, so its size
+    // and date in this listing are stale.
+    val noteEditor = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) {
+        vm.open(space, path)
+    }
+    vm.noteRequest?.let { request ->
+        LaunchedEffect(request) {
+            noteEditor.launch(app.fileyard.notes.NoteActivity.intent(
+                context, request.space.id, request.entry.path, request.entry.name,
+                request.entry.size, request.entry.etag, canEdit = request.space.role != "viewer",
+            ))
+            vm.consumeNoteRequest()
         }
     }
     vm.shareUrl?.let { url ->
