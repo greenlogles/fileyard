@@ -20,7 +20,8 @@ export function Modal({
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") onClose();
+      // Marked handled so a full-screen viewer underneath does not close too.
+      if (e.key === "Escape") { e.preventDefault(); onClose(); }
       if (e.key === "Enter" && onConfirm && !(e.target instanceof HTMLTextAreaElement)) onConfirm();
       if (e.key === "Tab" && dialog.current) {
         const items = Array.from(dialog.current.querySelectorAll<HTMLElement>("input, button, select, textarea, [href], [tabindex]:not([tabindex='-1'])")).filter((x) => !x.hasAttribute("disabled"));

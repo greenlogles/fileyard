@@ -12,7 +12,7 @@ import {
   type Space,
 } from "../api";
 import { Modal } from "./Modal";
-import { Viewer } from "./Viewer";
+import { isNote, Viewer } from "./Viewer";
 import { ShareDialog } from "./ShareDialog";
 import { VersionHistory } from "./VersionHistory";
 import { FileBadge, Icon } from "./Icon";
@@ -87,6 +87,8 @@ export function Browser({
   const [dragging, setDragging] = useState(false);
   const [newFolderOpen, setNewFolderOpen] = useState(false);
   const [newFolderName, setNewFolderName] = useState("");
+  const [newNoteOpen, setNewNoteOpen] = useState(false);
+  const [newNoteName, setNewNoteName] = useState("");
   const [renaming, setRenaming] = useState<Entry | null>(null);
   const [renameValue, setRenameValue] = useState("");
   const [sharing, setSharing] = useState<Entry | null>(null);
@@ -327,7 +329,7 @@ export function Browser({
       const el = document.activeElement;
       const typing = el instanceof HTMLInputElement || el instanceof HTMLTextAreaElement ||
         el instanceof HTMLSelectElement || (el as HTMLElement | null)?.isContentEditable;
-      if (typing || viewing || renaming || sharing || newFolderOpen) return;
+      if (typing || viewing || renaming || sharing || newFolderOpen || newNoteOpen) return;
       if (ev.metaKey || ev.ctrlKey || ev.altKey) return;
 
       const list = sortedRef.current;
@@ -372,7 +374,7 @@ export function Browser({
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [viewing, renaming, sharing, newFolderOpen, path]);
+  }, [viewing, renaming, sharing, newFolderOpen, newNoteOpen, path]);
 
   // Keep the focused row on screen as the arrows move it.
   useEffect(() => {
@@ -541,6 +543,23 @@ export function Browser({
       await load();
     } catch (err: any) {
       setError(err.message || "Could not create the folder");
+    }
+  }
+
+  // Create-only, so a name that is already taken is refused rather than
+  // emptying the existing note.
+  async function createNote() {
+    let name = newNoteName.trim();
+    if (!name) return;
+    if (!/\.(md|markdown)$/i.test(name)) name += ".md";
+    try {
+      const entry = await api.writeNew(spaceId, joinPath(path, name), new Blob([], { type: "text/markdown" }));
+      setNewNoteOpen(false);
+      setNewNoteName("");
+      await load();
+      setViewing(entry);
+    } catch (err: any) {
+      setError(err?.status === 409 ? `“${name}” already exists here.` : err.message || "Could not create the note");
     }
   }
 
@@ -765,6 +784,7 @@ export function Browser({
           {canWrite && (
             <>
               <button className="btn sm" onClick={() => setNewFolderOpen(true)}><Icon name="plus" size={16} /> New folder</button>
+              <button className="btn sm" onClick={() => setNewNoteOpen(true)}><Icon name="plus" size={16} /> New note</button>
               <div className="dropdown upload-dropdown" data-upload-menu>
                 <button className="btn sm primary" onClick={(ev) => {
                   const r = ev.currentTarget.getBoundingClientRect();
@@ -1036,8 +1056,9 @@ export function Browser({
           spaceId={spaceId}
           entry={viewing}
           siblings={previewable}
-          onClose={() => setViewing(null)}
+          onClose={() => { setViewing(null); if (isNote(viewing)) load(); }}
           onNavigate={setViewing}
+          canEdit={canWrite}
         />
       )}
 
@@ -1047,6 +1068,17 @@ export function Browser({
             <label htmlFor="foldername">Name</label>
             <input id="foldername" className="input" autoFocus value={newFolderName}
               onChange={(e) => setNewFolderName(e.target.value)} />
+          </div>
+        </Modal>
+      )}
+
+      {newNoteOpen && (
+        <Modal title="New note" subtitle={`Created in /${path}${path ? "/" : ""} as a Markdown file.`}
+          onClose={() => setNewNoteOpen(false)} onConfirm={createNote} confirmLabel="Create">
+          <div className="field">
+            <label htmlFor="notename">Name</label>
+            <input id="notename" className="input" autoFocus value={newNoteName} placeholder="Untitled.md"
+              onChange={(e) => setNewNoteName(e.target.value)} />
           </div>
         </Modal>
       )}

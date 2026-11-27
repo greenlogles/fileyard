@@ -258,6 +258,15 @@ export interface Invite {
 
 let csrfToken = "";
 
+// The function every API request goes through. The Android app hosts the note
+// editor in a WebView and swaps this for a bridge, so its app token stays in
+// Kotlin and never reaches page script.
+let apiFetch: typeof fetch = (input, init) => fetch(input, init);
+export function setApiFetch(f: typeof fetch) {
+  apiFetch = f;
+}
+export const fetchApi: typeof fetch = (input, init) => apiFetch(input, init);
+
 export function setCSRF(token: string) {
   csrfToken = token;
 }
@@ -305,7 +314,7 @@ async function requestOnce<T>(method: string, url: string, body?: unknown, extra
     headers["X-CSRF-Token"] = csrfToken;
   }
 
-  const res = await fetch(url, {
+  const res = await apiFetch(url, {
     method,
     headers,
     credentials: "same-origin",
@@ -486,6 +495,17 @@ export const api = {
     request<Entry>("POST", `/api/spaces/${spaceId}/copy`, { from, to }),
   remove: (spaceId: string, path: string) =>
     request<TrashItem>("DELETE", `/api/spaces/${spaceId}/file?path=${encodeURIComponent(path)}`),
+
+  // Overwrites only the version the caller loaded: a 412 carries the server's
+  // current entry (body.current) or body.deleted.
+  writeIfMatch: (spaceId: string, path: string, body: Blob, etag: string) =>
+    request<Entry>("PUT", `/api/spaces/${spaceId}/file?path=${encodeURIComponent(path)}`, body, { "If-Match": `"${etag}"` }),
+  // "Keep both" after a 412: the server writes this copy under a name it picks.
+  writeFork: (spaceId: string, path: string, body: Blob) =>
+    request<Entry>("PUT", `/api/spaces/${spaceId}/file?path=${encodeURIComponent(path)}&onConflict=fork&device=web`, body),
+  // Create-only: 409 if anything is already at the path.
+  writeNew: (spaceId: string, path: string, body: Blob) =>
+    request<Entry>("PUT", `/api/spaces/${spaceId}/file?path=${encodeURIComponent(path)}`, body, { "If-None-Match": "*" }),
 
   downloadURL: (spaceId: string, path: string, inline = false) =>
     `/api/spaces/${spaceId}/file?path=${encodeURIComponent(path)}${inline ? "&inline=1" : ""}`,
@@ -714,7 +734,7 @@ export async function uploadFile(
 
   // Small files are not worth three round trips.
   if (file.size <= CHUNK) {
-    const res = await fetch(`/api/spaces/${spaceId}/file?path=${encodeURIComponent(path)}`, {
+    const res = await apiFetch(`/api/spaces/${spaceId}/file?path=${encodeURIComponent(path)}`, {
       method: "PUT",
       headers: { "X-CSRF-Token": csrfToken },
       credentials: "same-origin",
@@ -737,7 +757,7 @@ export async function uploadFile(
   let offset = 0;
   while (offset < file.size) {
     const end = Math.min(offset + CHUNK, file.size);
-    const res = await fetch(`/api/uploads/${session.id}`, {
+    const res = await apiFetch(`/api/uploads/${session.id}`, {
       method: "PATCH",
       headers: { "X-CSRF-Token": csrfToken, "Upload-Offset": String(offset) },
       credentials: "same-origin",
