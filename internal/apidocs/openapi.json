@@ -782,6 +782,17 @@
               "type": "string"
             },
             "description": "The etag your edit was based on. The write is refused with 412 if the file has changed or been deleted since."
+          },
+          {
+            "name": "If-None-Match",
+            "in": "header",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "*"
+              ]
+            },
+            "description": "`*` makes the write create-only: it is refused with 409 if anything already exists at the path, and nothing is replaced."
           }
         ],
         "requestBody": {

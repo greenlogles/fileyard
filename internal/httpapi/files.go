@@ -174,7 +174,15 @@ func (s *Server) handleUpload(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	entry, err := s.files.Write(r.Context(), spaceID, filePath, r.Body, expected)
+	// If-None-Match: * is create-only. The note editor uploads an image under a
+	// name it believes is free; without this, a file that appeared since it
+	// listed the folder would be replaced rather than refused.
+	var entry *files.Entry
+	if strings.TrimSpace(r.Header.Get("If-None-Match")) == "*" {
+		entry, err = s.files.WriteNew(r.Context(), spaceID, filePath, r.Body)
+	} else {
+		entry, err = s.files.Write(r.Context(), spaceID, filePath, r.Body, expected)
+	}
 	if err != nil {
 		s.writeServiceErr(w, r, err)
 		return

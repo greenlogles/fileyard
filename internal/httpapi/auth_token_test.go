@@ -406,3 +406,28 @@ func TestHashEndpoints(t *testing.T) {
 		t.Error("a path that does not exist was given a hash")
 	}
 }
+
+// If-None-Match: * creates or refuses; it never replaces an existing file.
+func TestIfNoneMatchStarIsCreateOnly(t *testing.T) {
+	f := newAPIFixture(t)
+	put := func(name, body string) *httptest.ResponseRecorder {
+		r := httptest.NewRequest(http.MethodPut,
+			"/api/spaces/"+f.spaceID+"/file?path="+name, strings.NewReader(body))
+		r.Header.Set("Authorization", "Bearer "+f.token)
+		r.Header.Set("If-None-Match", "*")
+		w := httptest.NewRecorder()
+		f.h.ServeHTTP(w, r)
+		return w
+	}
+
+	if w := put("pic.png", "first"); w.Code != http.StatusCreated {
+		t.Fatalf("create-only write of a new file = %d, body %s", w.Code, w.Body.String())
+	}
+	if w := put("pic.png", "second"); w.Code != http.StatusConflict {
+		t.Fatalf("create-only write over an existing file = %d, want 409; body %s", w.Code, w.Body.String())
+	}
+	w := f.do(t, http.MethodGet, "/api/spaces/"+f.spaceID+"/file?path=pic.png", f.token, nil)
+	if got := w.Body.String(); got != "first" {
+		t.Fatalf("existing file was replaced: %q", got)
+	}
+}
