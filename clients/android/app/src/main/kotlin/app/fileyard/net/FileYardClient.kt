@@ -185,6 +185,15 @@ class FileYardClient(
         }
     }
 
+    /** Creates an empty file; a 409 [ApiException] means the name is already taken. */
+    fun createEmpty(spaceId: String, path: String): Entry {
+        val url = base.newBuilder().addPathSegments("api/spaces/$spaceId/file")
+            .addQueryParameter("path", path).build()
+        val request = Request.Builder().url(url).put(ByteArray(0).toRequestBody(OCTET_STREAM))
+            .header("If-None-Match", "*")
+        return Entry.from(json(call(request)))
+    }
+
     /** Moves a file or folder to the space's trash. */
     fun delete(spaceId: String, path: String, ifMatch: String = "") {
         val url = base.newBuilder()

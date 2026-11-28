@@ -33,6 +33,8 @@ import androidx.compose.material.icons.outlined.Check
 import androidx.compose.material.icons.outlined.CloudUpload
 import androidx.compose.material.icons.outlined.CreateNewFolder
 import androidx.compose.material.icons.outlined.Delete
+import androidx.compose.material.icons.outlined.Description
+import androidx.compose.material.icons.automirrored.outlined.NoteAdd
 import androidx.compose.material.icons.outlined.DriveFolderUpload
 import androidx.compose.material.icons.outlined.Folder
 import androidx.compose.material.icons.automirrored.outlined.InsertDriveFile
@@ -641,6 +643,7 @@ fun BrowseScreen(
     var fabOpen by remember { mutableStateOf(false) }
     var newFolderActive by remember { mutableStateOf(false) }
     var newFolderName by remember { mutableStateOf("") }
+    var newFileExtension by remember { mutableStateOf<String?>(null) }
 
     vm.openRequest?.let { request ->
         LaunchedEffect(request.uri) {
@@ -775,6 +778,10 @@ fun BrowseScreen(
                 SheetAction(Icons.Outlined.UploadFile, "Upload files") { fabOpen = false; onUploadFiles() }
                 SheetAction(Icons.Outlined.DriveFolderUpload, "Upload folder") { fabOpen = false; onUploadFolder() }
                 SheetAction(Icons.Outlined.CreateNewFolder, "New folder") { fabOpen = false; newFolderName = ""; newFolderActive = true }
+                if (space.role != "viewer") {
+                    SheetAction(Icons.AutoMirrored.Outlined.NoteAdd, "New note") { fabOpen = false; newFileExtension = ".md" }
+                    SheetAction(Icons.Outlined.Description, "New text file") { fabOpen = false; newFileExtension = ".txt" }
+                }
             }
         }
     }
@@ -783,6 +790,13 @@ fun BrowseScreen(
         NameDialog("New folder", "", "Folder name", onDismiss = { newFolderActive = false }) { name ->
             vm.createFolder(space, path, name)
             newFolderActive = false
+        }
+    }
+
+    newFileExtension?.let { ext ->
+        NameDialog(if (ext == ".md") "New note" else "New text file", "", "Name", onDismiss = { newFileExtension = null }) { name ->
+            vm.createTextFile(space, path, name, ext)
+            newFileExtension = null
         }
     }
 

@@ -62,6 +62,10 @@ export default function NoteEditor({
   onExportPdf?: (title: string, html: string) => void;
 }) {
   const noteDir = parentPath(entry.path);
+  // A .txt file gets the same saving, conflicts and keyboard handling, but no
+  // Markdown: its asterisks and brackets are text, not formatting.
+  const markdown = /\.(md|markdown)$/i.test(entry.name);
+  const mime = markdown ? "text/markdown" : "text/plain";
   const resolver = useMemo(() => new WikiResolver(spaceId, noteDir), [spaceId, noteDir]);
 
   const host = useRef<HTMLDivElement>(null);
@@ -77,7 +81,7 @@ export default function NoteEditor({
   const [saveError, setSaveError] = useState("");
   const [conflict, setConflict] = useState<Conflict | null>(null);
   const [confirmDiscard, setConfirmDiscard] = useState(false);
-  const [mode, setMode] = useState<"edit" | "read">(canEdit ? "edit" : "read");
+  const [mode, setMode] = useState<"edit" | "read">(canEdit || !markdown ? "edit" : "read");
   const [picker, setPicker] = useState<{ file?: File } | null>(null);
   const [notice, setNotice] = useState("");
   const [exporting, setExporting] = useState(false);
@@ -99,7 +103,7 @@ export default function NoteEditor({
       setStatus("saving");
       setSaveError("");
       try {
-        const saved = await api.writeIfMatch(spaceId, entry.path, new Blob([doc.toString()], { type: "text/markdown" }), etag.current);
+        const saved = await api.writeIfMatch(spaceId, entry.path, new Blob([doc.toString()], { type: mime }), etag.current);
         etag.current = saved.etag;
         setStatus(view.current?.state.doc.eq(doc) ? "saved" : "dirty");
         if (statusRef.current === "dirty") schedule();
@@ -198,22 +202,26 @@ export default function NoteEditor({
         doc: text,
         extensions: [
           history(),
-          noteLanguage,
-          livePreview({ spaceId, noteDir, resolver, onLink: (t) => onLinkRef.current(t) }),
-          autocompletion({ override: [linkCompletion(spaceId, noteDir, entry.path)], icons: false }),
+          markdown ? [
+            noteLanguage,
+            livePreview({ spaceId, noteDir, resolver, onLink: (t) => onLinkRef.current(t) }),
+            autocompletion({ override: [linkCompletion(spaceId, noteDir, entry.path)], icons: false }),
+          ] : [],
           keymap.of([
             { key: "Mod-s", preventDefault: true, run: () => { saveRef.current(); return true; } },
-            { key: "Mod-b", run: wrap("**") },
-            { key: "Mod-i", run: wrap("*") },
-            { key: "Enter", run: insertNewlineContinueMarkup },
-            { key: "Backspace", run: deleteMarkupBackward },
+            ...(markdown ? [
+              { key: "Mod-b", run: wrap("**") },
+              { key: "Mod-i", run: wrap("*") },
+              { key: "Enter", run: insertNewlineContinueMarkup },
+              { key: "Backspace", run: deleteMarkupBackward },
+            ] : []),
             ...defaultKeymap,
             ...historyKeymap,
           ]),
           EditorView.lineWrapping,
           EditorState.readOnly.of(!canEdit),
           EditorView.editable.of(canEdit),
-          placeholder("Start writing… Type [[ to link a note."),
+          placeholder(markdown ? "Start writing… Type [[ to link a note." : "Start writing…"),
           EditorView.contentAttributes.of({ "aria-label": `Edit ${entry.name}` }),
           EditorView.updateListener.of((u) => {
             if (!u.docChanged) return;
@@ -223,14 +231,14 @@ export default function NoteEditor({
           EditorView.domEventHandlers({
             paste(e) {
               const f = Array.from(e.clipboardData?.files ?? []).find((x) => x.type.startsWith("image/"));
-              if (!f || !canEdit) return false;
+              if (!f || !canEdit || !markdown) return false;
               e.preventDefault();
               setPicker({ file: f });
               return true;
             },
             drop(e, view) {
               const f = Array.from(e.dataTransfer?.files ?? []).find((x) => x.type.startsWith("image/"));
-              if (!f || !canEdit) return false;
+              if (!f || !canEdit || !markdown) return false;
               e.preventDefault();
               const pos = view.posAtCoords({ x: e.clientX, y: e.clientY });
               if (pos !== null) view.dispatch({ selection: { anchor: pos } });
@@ -321,7 +329,7 @@ export default function NoteEditor({
     const v = view.current;
     if (!v) return;
     try {
-      const forked = await api.writeFork(spaceId, entry.path, new Blob([v.state.doc.toString()], { type: "text/markdown" }));
+      const forked = await api.writeFork(spaceId, entry.path, new Blob([v.state.doc.toString()], { type: mime }));
       setStatus("saved");
       setConflict(null);
       onReplaced(forked);
@@ -368,13 +376,13 @@ export default function NoteEditor({
   return (
     <div className="note-shell">
       <div className="note-toolbar" role="toolbar" aria-label="Note">
-        {canEdit && (
+        {canEdit && markdown && (
           <div className="seg" role="group" aria-label="Mode">
             <button className={mode === "edit" ? "active" : ""} aria-pressed={mode === "edit"} onClick={() => setMode("edit")}>Edit</button>
             <button className={mode === "read" ? "active" : ""} aria-pressed={mode === "read"} onClick={() => setMode("read")}>Read</button>
           </div>
         )}
-        {canEdit && mode === "edit" && (
+        {canEdit && markdown && mode === "edit" && (
           <div className="note-format">
             <button title="Bold (Ctrl+B)" aria-label="Bold" onClick={() => format("bold")}><b>B</b></button>
             <button title="Italic (Ctrl+I)" aria-label="Italic" onClick={() => format("italic")}><i>I</i></button>
@@ -387,9 +395,11 @@ export default function NoteEditor({
         <span style={{ flex: 1 }} />
         {canEdit && <span className={`note-status ${status}`} role="status">{statusLabel[status]}</span>}
         {canEdit && (status === "dirty" || status === "error") && <button className="btn sm" onClick={() => save()}>Save</button>}
-        <button className="btn sm" onClick={doExport} disabled={exporting || text === null}>
-          {exporting ? "Preparing…" : "Export PDF"}
-        </button>
+        {markdown && (
+          <button className="btn sm" onClick={doExport} disabled={exporting || text === null}>
+            {exporting ? "Preparing…" : "Export PDF"}
+          </button>
+        )}
       </div>
 
       {notice && (
@@ -412,7 +422,7 @@ export default function NoteEditor({
 
       <div className="note-page">
         {text === null && <span className="spin" />}
-        <div ref={host} className="note-editor" hidden={mode !== "edit"} />
+        <div ref={host} className={markdown ? "note-editor" : "note-editor plain"} hidden={mode !== "edit"} />
         <div ref={readHost} className="note-read" hidden={mode !== "read"} />
       </div>
 

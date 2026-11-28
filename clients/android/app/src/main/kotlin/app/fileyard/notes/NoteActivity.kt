@@ -283,7 +283,7 @@ class NoteActivity : ComponentActivity() {
         private const val EXTRA_ETAG = "etag"
         private const val EXTRA_EDIT = "edit"
 
-        fun isNote(name: String) = name.endsWith(".md", true) || name.endsWith(".markdown", true)
+        fun isNote(name: String) = listOf(".md", ".markdown", ".txt").any { name.endsWith(it, true) }
 
         fun intent(context: Context, spaceId: String, path: String, name: String, size: Long, etag: String, canEdit: Boolean) =
             Intent(context, NoteActivity::class.java)

@@ -12,7 +12,7 @@ import {
   type Space,
 } from "../api";
 import { Modal } from "./Modal";
-import { isNote, Viewer } from "./Viewer";
+import { opensInEditor, Viewer } from "./Viewer";
 import { ShareDialog } from "./ShareDialog";
 import { VersionHistory } from "./VersionHistory";
 import { FileBadge, Icon } from "./Icon";
@@ -89,6 +89,7 @@ export function Browser({
   const [newFolderName, setNewFolderName] = useState("");
   const [newNoteOpen, setNewNoteOpen] = useState(false);
   const [newNoteName, setNewNoteName] = useState("");
+  const [newNoteKind, setNewNoteKind] = useState<"md" | "txt">("md");
   const [renaming, setRenaming] = useState<Entry | null>(null);
   const [renameValue, setRenameValue] = useState("");
   const [sharing, setSharing] = useState<Entry | null>(null);
@@ -551,15 +552,16 @@ export function Browser({
   async function createNote() {
     let name = newNoteName.trim();
     if (!name) return;
-    if (!/\.(md|markdown)$/i.test(name)) name += ".md";
+    if (!/\.(md|markdown|txt)$/i.test(name)) name += `.${newNoteKind}`;
+    const type = /\.txt$/i.test(name) ? "text/plain" : "text/markdown";
     try {
-      const entry = await api.writeNew(spaceId, joinPath(path, name), new Blob([], { type: "text/markdown" }));
+      const entry = await api.writeNew(spaceId, joinPath(path, name), new Blob([], { type }));
       setNewNoteOpen(false);
       setNewNoteName("");
       await load();
       setViewing(entry);
     } catch (err: any) {
-      setError(err?.status === 409 ? `“${name}” already exists here.` : err.message || "Could not create the note");
+      setError(err?.status === 409 ? `“${name}” already exists here.` : err.message || "Could not create the file");
     }
   }
 
@@ -784,7 +786,7 @@ export function Browser({
           {canWrite && (
             <>
               <button className="btn sm" onClick={() => setNewFolderOpen(true)}><Icon name="plus" size={16} /> New folder</button>
-              <button className="btn sm" onClick={() => setNewNoteOpen(true)}><Icon name="plus" size={16} /> New note</button>
+              <button className="btn sm" onClick={() => setNewNoteOpen(true)}><Icon name="plus" size={16} /> New file</button>
               <div className="dropdown upload-dropdown" data-upload-menu>
                 <button className="btn sm primary" onClick={(ev) => {
                   const r = ev.currentTarget.getBoundingClientRect();
@@ -1056,7 +1058,7 @@ export function Browser({
           spaceId={spaceId}
           entry={viewing}
           siblings={previewable}
-          onClose={() => { setViewing(null); if (isNote(viewing)) load(); }}
+          onClose={() => { setViewing(null); if (opensInEditor(viewing)) load(); }}
           onNavigate={setViewing}
           canEdit={canWrite}
         />
@@ -1073,13 +1075,24 @@ export function Browser({
       )}
 
       {newNoteOpen && (
-        <Modal title="New note" subtitle={`Created in /${path}${path ? "/" : ""} as a Markdown file.`}
+        <Modal title="New file" subtitle={`Created in /${path}${path ? "/" : ""}`}
           onClose={() => setNewNoteOpen(false)} onConfirm={createNote} confirmLabel="Create">
           <div className="field">
             <label htmlFor="notename">Name</label>
-            <input id="notename" className="input" autoFocus value={newNoteName} placeholder="Untitled.md"
+            <input id="notename" className="input" autoFocus value={newNoteName} placeholder={`Untitled.${newNoteKind}`}
               onChange={(e) => setNewNoteName(e.target.value)} />
           </div>
+          <fieldset className="note-dest">
+            <legend>Type</legend>
+            <label>
+              <input type="radio" name="kind" checked={newNoteKind === "md"} onChange={() => setNewNoteKind("md")} />
+              <span>Markdown note <code>.md</code> — headings, links, checklists and images</span>
+            </label>
+            <label>
+              <input type="radio" name="kind" checked={newNoteKind === "txt"} onChange={() => setNewNoteKind("txt")} />
+              <span>Plain text <code>.txt</code></span>
+            </label>
+          </fieldset>
         </Modal>
       )}
 

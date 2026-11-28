@@ -1014,6 +1014,7 @@ a:hover { text-decoration: underline; }
 .note-editor .cm-editor { font: 15px/1.65 var(--font-sans); color: var(--text); background: transparent; }
 .note-editor .cm-scroller { font-family: var(--font-sans); line-height: 1.65; }
 .note-editor .cm-editor.cm-focused { outline: none; }
+.note-editor.plain .cm-editor, .note-editor.plain .cm-scroller { font: 14px/1.6 var(--font-mono); }
 .note-editor .cm-content { padding: 0; caret-color: var(--accent); }
 .note-editor .cm-line { padding: 0; }
 .note-editor .cm-cursor { border-left-color: var(--accent); }

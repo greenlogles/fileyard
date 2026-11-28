@@ -319,6 +319,30 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
+    /** Creates an empty note or text file and opens it in the editor. [extension] is used when the name has none of its own. */
+    fun createTextFile(space: Space, parentPath: String, name: String, extension: String) {
+        var clean = name.trim()
+        if (clean.isEmpty() || clean.contains('/')) {
+            error = "Enter a name without a slash"
+            return
+        }
+        if (!app.fileyard.notes.NoteActivity.isNote(clean)) clean += extension
+        val path = if (parentPath.isEmpty()) clean else "$parentPath/$clean"
+        work {
+            val c = client()
+            // Create-only: an existing file of that name is refused, never emptied.
+            val entry = try {
+                c.createEmpty(space.id, path)
+            } catch (e: ApiException) {
+                if (e.isConflict) { error = "$clean already exists here"; return@work }
+                throw e
+            }
+            val s = screen
+            if (s is Screen.Browse && s.space.id == space.id && s.path == parentPath) entries = c.listAll(space.id, parentPath)
+            noteRequest = NoteRequest(space, entry)
+        }
+    }
+
     fun bulkDelete(space: Space, path: String) {
         val paths = selected
         if (paths.isEmpty()) return

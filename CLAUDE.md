@@ -863,7 +863,9 @@ the central model and the UI must not obscure the real path on disk.
 
 `.md` files open in `web/src/notes/NoteEditor.tsx`: CodeMirror 6 with a
 live-preview layer (`livePreview.ts`) that hides Markdown syntax except where
-the cursor is. **The document is the file.** Decorations change only the view;
+the cursor is. `.txt` files open in the same editor without the Markdown
+layer (no preview, links, images or PDF), and "New file" creates either
+kind, create-only. **The document is the file.** Decorations change only the view;
 nothing parses the note into a model and serializes it back, so saving writes
 exactly what was typed and opening a note never rewrites it. A
 ProseMirror-based editor (Tiptap, Milkdown, BlockNote) would normalize list

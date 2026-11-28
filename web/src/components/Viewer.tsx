@@ -7,7 +7,8 @@ import { findEntry } from "../notes/links";
 // note is opened so the file browser stays as small as it was.
 const NoteEditor = lazy(() => import("../notes/NoteEditor"));
 
-export const isNote = (e: Entry) => !e.isDir && /\.(md|markdown)$/i.test(e.name);
+// Markdown opens with live preview; plain text in the same editor without it.
+export const opensInEditor = (e: Entry) => !e.isDir && /\.(md|markdown|txt)$/i.test(e.name);
 
 // Full-screen preview. Images, direct-play video, audio, and PDFs render from
 // the same range-served endpoint the download button uses; text is fetched and
@@ -28,7 +29,7 @@ export function Viewer({
 
   // A public share keeps the plain-text preview: its images and links would
   // need resolving through the share token, which the editor does not do.
-  const note = !publicToken && isNote(entry);
+  const note = !publicToken && opensInEditor(entry);
   const guard = useRef<CloseGuard | null>(null);
   const [navError, setNavError] = useState("");
   const [heading, setHeading] = useState<{ path: string; heading: string } | null>(null);
