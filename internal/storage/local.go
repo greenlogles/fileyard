@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"time"
 
 	"github.com/greenlogles/fileyard/internal/vfs"
 )
@@ -430,6 +431,36 @@ type atomicFile struct {
 
 func (a *atomicFile) PrePublish(fn func() error) { a.prePublish = fn }
 
+// StampAfterDest gives a staged file a modification time later, at the
+// millisecond, than the file it is about to replace.
+//
+// The etag is size plus millisecond mtime, and filesystems stamp mtime from a
+// coarse clock (a kernel tick, several milliseconds). Two writes of the same
+// size inside one tick otherwise publish the same etag, and a client holding
+// the older one passes If-Match and overwrites the newer content. Keeping
+// mtimes strictly increasing per path makes every published version's etag
+// distinct without changing the etag format, which every client already holds.
+//
+// Call it after the last write to tmpName and before the rename. A missing
+// destination means nothing is being replaced. Errors are returned for the
+// caller to ignore: failing a user's write over a validator is the wrong trade.
+func StampAfterDest(root *os.Root, tmpName, destName string) error {
+	dst, err := root.Lstat(destName)
+	if err != nil {
+		return nil
+	}
+	tmp, err := root.Stat(tmpName)
+	if err != nil {
+		return err
+	}
+	floor := dst.ModTime().UnixMilli()
+	if tmp.ModTime().UnixMilli() > floor {
+		return nil
+	}
+	t := time.UnixMilli(floor + 1)
+	return root.Chtimes(tmpName, t, t)
+}
+
 func (a *atomicFile) Write(p []byte) (int, error) {
 	if a.aborted || a.closed {
 		return 0, os.ErrClosed
@@ -465,6 +496,7 @@ func (a *atomicFile) Close() error {
 	if a.prePublish != nil {
 		_ = a.prePublish()
 	}
+	_ = StampAfterDest(a.root, a.tmpName, a.destName)
 	if err := a.root.Rename(a.tmpName, a.destName); err != nil {
 		_ = a.root.Remove(a.tmpName)
 		_ = a.root.Close()

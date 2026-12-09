@@ -485,6 +485,7 @@ func (a *atomicFile) Close() error {
 		a.root.Close()
 		return err
 	}
+	_ = storage.StampAfterDest(a.root, a.tmpName, a.dest)
 	if err := a.root.Rename(a.tmpName, a.dest); err != nil {
 		a.root.Remove(a.tmpName)
 		a.root.Close()

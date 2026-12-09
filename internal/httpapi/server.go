@@ -472,6 +472,11 @@ func tokenScopeFor(r *http.Request) (string, bool) {
 		strings.HasSuffix(p, "/owner") {
 		return "", false
 	}
+	// Asking how far an upload got is part of uploading: a resuming client
+	// reads the offset before it sends, so a GET here needs the write scope.
+	if strings.HasPrefix(p, "/api/uploads/") {
+		return auth.ScopeFilesWrite, true
+	}
 	if r.Method == http.MethodGet || r.Method == http.MethodHead {
 		return auth.ScopeFilesRead, strings.HasPrefix(p, "/api/spaces") || p == "/api/search" || p == "/api/shared" || p == "/api/openapi.json"
 	}

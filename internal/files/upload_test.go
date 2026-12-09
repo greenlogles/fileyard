@@ -127,3 +127,28 @@ func TestConcurrentChunksAtTheSameOffsetCannotBothWrite(t *testing.T) {
 		t.Fatalf("published content = %q, want %q", got, winner+"end")
 	}
 }
+
+// A finished upload publishes by rename, a different path from Write, and must
+// keep the same guarantee: replacing a file always yields a new etag.
+func TestSameSizeUploadsPublishDistinctETags(t *testing.T) {
+	uploads, _, spaceID, userID := newUploadFixture(t, 0)
+	ctx := context.Background()
+	seen := map[string]bool{}
+	for i := 0; i < 30; i++ {
+		up, err := uploads.Create(ctx, spaceID, "same.bin", userID, 3)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := uploads.WriteChunk(ctx, up.ID, userID, 0, strings.NewReader("abc")); err != nil {
+			t.Fatal(err)
+		}
+		e, err := uploads.Complete(ctx, up.ID, userID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if seen[e.ETag] {
+			t.Fatalf("upload %d republished etag %q", i, e.ETag)
+		}
+		seen[e.ETag] = true
+	}
+}

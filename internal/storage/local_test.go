@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/greenlogles/fileyard/internal/vfs"
 )
@@ -347,5 +348,61 @@ func TestListSortsDirsFirst(t *testing.T) {
 	want := []string{"media", "Apple.txt", "zebra.txt"}
 	if strings.Join(names, ",") != strings.Join(want, ",") {
 		t.Errorf("List order = %v, want %v", names, want)
+	}
+}
+
+// The etag is size plus millisecond mtime, so a replacement that kept its
+// predecessor's millisecond would publish the same etag, and a stale If-Match
+// would overwrite it. The destination's clock is pushed an hour ahead to make
+// the collision certain rather than a matter of timing.
+func TestReplacingAFileAlwaysAdvancesItsMtime(t *testing.T) {
+	cases := []struct {
+		name   string
+		offset time.Duration
+		bumped bool
+	}{
+		{"destination stamped in the future", time.Hour, true},
+		{"destination stamped in the past", -time.Hour, false},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			l, root := newTestLocal(t)
+			writeFile(t, l, "doc.txt", "old")
+			stamp := time.Now().Add(c.offset).Truncate(time.Millisecond)
+			if err := os.Chtimes(filepath.Join(root, "doc.txt"), stamp, stamp); err != nil {
+				t.Fatal(err)
+			}
+
+			writeFile(t, l, "doc.txt", "new")
+
+			fi, err := os.Stat(filepath.Join(root, "doc.txt"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			got := fi.ModTime().UnixMilli()
+			if c.bumped && got != stamp.UnixMilli()+1 {
+				t.Errorf("mtime = %d, want %d (one millisecond past the replaced file)", got, stamp.UnixMilli()+1)
+			}
+			if !c.bumped && got <= stamp.UnixMilli() {
+				t.Errorf("mtime = %d, not later than the replaced file's %d", got, stamp.UnixMilli())
+			}
+		})
+	}
+}
+
+func TestRapidSameSizeWritesNeverRepeatAnMtime(t *testing.T) {
+	l, root := newTestLocal(t)
+	seen := map[int64]bool{}
+	for i := 0; i < 200; i++ {
+		writeFile(t, l, "doc.txt", "abc")
+		fi, err := os.Stat(filepath.Join(root, "doc.txt"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		ms := fi.ModTime().UnixMilli()
+		if seen[ms] {
+			t.Fatalf("write %d reused mtime %d: two versions would share an etag", i, ms)
+		}
+		seen[ms] = true
 	}
 }

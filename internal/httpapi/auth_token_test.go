@@ -176,6 +176,33 @@ func TestReadOnlyTokenCannotWriteOrManageTheAccount(t *testing.T) {
 	}
 }
 
+// A resuming client reads its upload's offset before sending more. Every
+// other upload call was mapped to files:write and this GET was not, so a
+// token could start an upload it could never resume.
+func TestUploadStatusFollowsTheWriteScope(t *testing.T) {
+	cases := []struct {
+		method, path string
+		scope        string
+	}{
+		{http.MethodGet, "/api/uploads/u1", auth.ScopeFilesWrite},
+		{http.MethodPatch, "/api/uploads/u1", auth.ScopeFilesWrite},
+		{http.MethodPost, "/api/uploads/u1/complete", auth.ScopeFilesWrite},
+		{http.MethodDelete, "/api/uploads/u1", auth.ScopeFilesWrite},
+		{http.MethodGet, "/api/spaces/s1/files", auth.ScopeFilesRead},
+	}
+	for _, c := range cases {
+		scope, ok := tokenScopeFor(httptest.NewRequest(c.method, c.path, nil))
+		if !ok || scope != c.scope {
+			t.Errorf("%s %s = (%q, %v), want (%q, true)", c.method, c.path, scope, ok, c.scope)
+		}
+	}
+
+	ro := newAPIFixtureWith(t, func(c *fixtureConfig) { c.scopes = []string{auth.ScopeFilesRead} })
+	if w := ro.do(t, http.MethodGet, "/api/uploads/u1", ro.token, nil); w.Code != http.StatusForbidden {
+		t.Fatalf("upload status with a read-only token = %d, want 403", w.Code)
+	}
+}
+
 // The control for the test above. The CSRF exemption must be tied to the
 // Authorization header, not to the user or to the endpoint: a browser session
 // writing without a CSRF header is exactly the attack the check exists for, and
