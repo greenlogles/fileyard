@@ -67,6 +67,9 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     var screen by mutableStateOf<Screen>(if (prefs.signedIn) Screen.Home else Screen.SignIn)
         private set
     var busy by mutableStateOf(false)
+
+    /** A pull-to-refresh of the listing is running; separate from [busy] so the list stays on screen. */
+    var refreshing by mutableStateOf(false)
         private set
     var error by mutableStateOf<String?>(null)
     var challenge by mutableStateOf<String?>(null)
@@ -222,6 +225,34 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         selected = emptySet()
         searchQuery = ""
         work { entries = client().listAll(space.id, path) }
+    }
+
+    /**
+     * Re-reads the folder in place for pull-to-refresh. Unlike [open] it keeps
+     * the current entries and selection until the new listing arrives, so the
+     * screen does not blank, and drops the result if the user navigated away.
+     */
+    fun reload(space: Space, path: String) {
+        if (refreshing) return
+        refreshing = true
+        viewModelScope.launch {
+            try {
+                val fresh = withContext(Dispatchers.IO) { client().listAll(space.id, path) }
+                val now = screen
+                if (now is Screen.Browse && now.space.id == space.id && now.path == path) {
+                    entries = fresh
+                    val paths = fresh.mapTo(HashSet()) { it.path }
+                    selected = selected.filterTo(HashSet()) { it in paths }
+                    error = null
+                }
+            } catch (e: ApiException) {
+                error = if (e.isForbidden) "The server refused that." else e.message
+            } catch (e: Exception) {
+                error = e.message ?: e.javaClass.simpleName
+            } finally {
+                refreshing = false
+            }
+        }
     }
 
     /** The Files tab: back to the space last browsed, or the default space if none yet. */

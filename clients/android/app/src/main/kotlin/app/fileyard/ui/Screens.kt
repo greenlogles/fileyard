@@ -731,27 +731,33 @@ fun BrowseScreen(
                 vm.notice?.let { Text(it, Modifier.padding(horizontal = 16.dp), style = MaterialTheme.typography.bodySmall) }
 
                 val visible = vm.visibleEntries
-                LazyColumn(Modifier.fillMaxSize()) {
-                    items(visible, key = { it.path }) { entry ->
-                        EntryRow(
-                            entry, space, thumbs,
-                            selected = entry.path in vm.selected,
-                            onToggleSelect = { vm.toggleSelect(entry.path) },
-                            onOpen = { if (entry.isDir) vm.open(space, entry.path) else vm.openFile(space, entry) },
-                            onDownload = { vm.download(space, entry) },
-                            onRename = { actionEntry = entry; action = "rename" },
-                            onMove = { actionEntry = entry; action = "move" },
-                            onShare = { vm.share(space, entry) },
-                            onDelete = { actionEntry = entry; action = "delete" },
-                        )
-                    }
-                    if (visible.isEmpty() && !vm.busy) {
-                        item {
-                            Text(
-                                if (vm.searchQuery.isNotBlank()) "No files match \"${vm.searchQuery}\"" else "This folder is empty",
-                                Modifier.padding(24.dp),
-                                style = MaterialTheme.typography.bodySmall,
+                androidx.compose.material3.pulltorefresh.PullToRefreshBox(
+                    isRefreshing = vm.refreshing,
+                    onRefresh = { vm.reload(space, path) },
+                    modifier = Modifier.fillMaxSize(),
+                ) {
+                    LazyColumn(Modifier.fillMaxSize()) {
+                        items(visible, key = { it.path }) { entry ->
+                            EntryRow(
+                                entry, space, thumbs,
+                                selected = entry.path in vm.selected,
+                                onToggleSelect = { vm.toggleSelect(entry.path) },
+                                onOpen = { if (entry.isDir) vm.open(space, entry.path) else vm.openFile(space, entry) },
+                                onDownload = { vm.download(space, entry) },
+                                onRename = { actionEntry = entry; action = "rename" },
+                                onMove = { actionEntry = entry; action = "move" },
+                                onShare = { vm.share(space, entry) },
+                                onDelete = { actionEntry = entry; action = "delete" },
                             )
+                        }
+                        if (visible.isEmpty() && !vm.busy) {
+                            item {
+                                Text(
+                                    if (vm.searchQuery.isNotBlank()) "No files match \"${vm.searchQuery}\"" else "This folder is empty",
+                                    Modifier.padding(24.dp),
+                                    style = MaterialTheme.typography.bodySmall,
+                                )
+                            }
                         }
                     }
                 }
