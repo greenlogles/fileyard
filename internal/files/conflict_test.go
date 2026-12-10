@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
+	"fmt"
 	"strings"
 	"testing"
 )
@@ -363,5 +364,36 @@ func TestConflictSuffixWithoutADeviceName(t *testing.T) {
 	}
 	if strings.Contains(forked.Path, "from  ") {
 		t.Errorf("an empty device name left a gap in the name: %q", forked.Path)
+	}
+}
+
+// Same-size rewrites in quick succession are the case the etag (size plus
+// millisecond mtime) cannot tell apart on its own: a filesystem stamps mtime
+// from a coarse clock. Each version must still get its own etag, or a client
+// holding the previous one passes If-Match and overwrites the newer content.
+func TestSameSizeRewritesRefuseTheStaleETag(t *testing.T) {
+	svc, trash, spaceID, userID := newTrashFixture(t)
+	ctx := context.Background()
+	writeVia(t, svc, spaceID, "doc.txt", "v00")
+	for i := 1; i <= 50; i++ {
+		stale, err := svc.Stat(ctx, spaceID, "doc.txt")
+		if err != nil {
+			t.Fatal(err)
+		}
+		body := fmt.Sprintf("v%02d", i)
+		if _, err := svc.Write(ctx, spaceID, "doc.txt", strings.NewReader(body), stale.ETag); err != nil {
+			t.Fatalf("rewrite %d with the current etag: %v", i, err)
+		}
+
+		var conflict *Conflict
+		if _, err := svc.Write(ctx, spaceID, "doc.txt", strings.NewReader("old"), stale.ETag); !errors.As(err, &conflict) {
+			t.Fatalf("rewrite %d: a write with the replaced etag = %v, want a conflict", i, err)
+		}
+		if _, err := trash.DeleteIfMatch(ctx, spaceID, "doc.txt", userID, stale.ETag); !errors.As(err, &conflict) {
+			t.Fatalf("rewrite %d: a delete with the replaced etag = %v, want a conflict", i, err)
+		}
+		if got := readVia(t, svc, spaceID, "doc.txt"); got != body {
+			t.Fatalf("rewrite %d: content = %q, want %q", i, got, body)
+		}
 	}
 }

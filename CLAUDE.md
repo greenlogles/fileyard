@@ -481,6 +481,16 @@ cached on `files` against `hash_etag` — the etag it was taken from — so an
 out-of-band write invalidates it automatically and there is nothing to remember
 to clear. Never serve a hash when `hash_etag != etag`.
 
+Size+mtime alone would repeat an etag: filesystems stamp mtime from a coarse
+clock (measured: consecutive same-size writes shared a millisecond), and a
+client holding the older etag would pass `If-Match` and overwrite the newer
+file. So every local publish -- `atomicFile.Close`, `publishStaged`, WebDAV's
+Close -- calls `storage.StampAfterDest` before its rename, which keeps mtimes
+strictly increasing per path. That fixes it without changing the etag format,
+which would make every file look modified to every client at once. Out-of-band
+writes get no such guarantee. On S3, `LastModified` has one-second resolution
+and cannot be set, so same-size writes within a second can still share an etag.
+
 Hashes are filled in where the bytes are already moving: `files.Service.Write`
 tees into a hasher for the cost of a memcpy. Everything else is on demand, plus
 a slow background sweep (`internal/index/backfill.go`, `--hash-backfill`) for

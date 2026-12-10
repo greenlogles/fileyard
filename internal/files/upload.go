@@ -415,6 +415,7 @@ func publishStaged(ctx context.Context, backend storage.Backend, tempName, destP
 		if err := storage.RejectSymlinkPath(root, dst, true); err != nil {
 			return err
 		}
+		_ = storage.StampAfterDest(root, rootedStagePath(tempName), dst)
 		return root.Rename(rootedStagePath(tempName), dst)
 	}
 

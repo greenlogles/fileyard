@@ -88,6 +88,19 @@ class Prefs(context: Context) {
         get() = sp.getString(LAST_SPACE, "").orEmpty()
         set(v) = sp.edit().putString(LAST_SPACE, v).apply()
 
+    /**
+     * Where "Share to FileYard" last sent files, offered first next time.
+     * Saved only after a send succeeds.
+     */
+    var shareSpaceId: String
+        get() = sp.getString(SHARE_SPACE, "").orEmpty()
+        set(v) = sp.edit().putString(SHARE_SPACE, v).apply()
+
+    /** Folder within [shareSpaceId]; empty is the space root. */
+    var shareFolder: String
+        get() = sp.getString(SHARE_FOLDER, "").orEmpty()
+        set(v) = sp.edit().putString(SHARE_FOLDER, v).apply()
+
     /** One order for every folder, kept across folders, spaces and launches. */
     var sortBy: SortBy
         get() = runCatching { SortBy.valueOf(sp.getString(SORT_BY, "").orEmpty()) }.getOrDefault(SortBy.NAME)
@@ -123,5 +136,7 @@ class Prefs(context: Context) {
         const val LAST_SPACE = "lastSpaceId"
         const val SORT_BY = "sortBy"
         const val SORT_DESC = "sortDescending"
+        const val SHARE_SPACE = "shareSpaceId"
+        const val SHARE_FOLDER = "shareFolder"
     }
 }
