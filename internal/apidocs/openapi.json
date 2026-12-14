@@ -1762,7 +1762,7 @@
           "versions"
         ],
         "summary": "Previous copies of a file",
-        "description": "Only for spaces whose storage supports it. An object-store space has no version history, because overwriting a key leaves no moment at which the old bytes are still linkable; use bucket versioning there.",
+        "description": "Only for spaces whose storage supports it. An object-store space has no version history, because overwriting a key leaves no moment at which the old bytes are still linkable; use bucket versioning there.\n\nOn a space attached with `snapshots=1`, copies found in the dataset's ZFS snapshots are listed too, with `source: \"zfs\"`. They are read live, never stored, and cannot be deleted through this API. `snapshots` says whether that part of the list is complete: `problem` is set when snapshots exist but could not be read, which is not the same as having no history.",
         "parameters": [
           {
             "name": "id",
@@ -1789,9 +1789,43 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "type": "array",
-                  "items": {
-                    "$ref": "#/components/schemas/Version"
+                  "type": "object",
+                  "properties": {
+                    "versions": {
+                      "type": "array",
+                      "items": {
+                        "$ref": "#/components/schemas/Version"
+                      }
+                    },
+                    "enabled": {
+                      "type": "boolean",
+                      "description": "Whether FileYard keeps versions of this space's files."
+                    },
+                    "note": {
+                      "type": "string",
+                      "description": "What the list can and cannot contain, in a sentence for the user."
+                    },
+                    "snapshots": {
+                      "type": "object",
+                      "description": "Present only on a space with ZFS snapshot history.",
+                      "properties": {
+                        "enabled": {
+                          "type": "boolean"
+                        },
+                        "partial": {
+                          "type": "boolean",
+                          "description": "The search stopped before the oldest snapshot (a cap on count and time); older copies may exist."
+                        },
+                        "unreadable": {
+                          "type": "integer",
+                          "description": "Snapshots in which the file exists but the server may not read it."
+                        },
+                        "problem": {
+                          "type": "string",
+                          "description": "Why snapshot copies are missing from the list, when they are."
+                        }
+                      }
+                    }
                   }
                 }
               }
@@ -1902,6 +1936,16 @@
           },
           "404": {
             "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "description": "The version is in a ZFS snapshot. Snapshots are managed outside FileYard and are never deleted by it.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
           }
         }
       }
@@ -2878,7 +2922,8 @@
         "type": "object",
         "properties": {
           "id": {
-            "type": "string"
+            "type": "string",
+            "description": "Opaque. A snapshot version's id encodes the snapshot and path; pass it back unchanged."
           },
           "path": {
             "type": "string"
@@ -2887,13 +2932,39 @@
             "type": "integer",
             "format": "int64"
           },
-          "capturedAt": {
+          "source": {
             "type": "string",
-            "format": "date-time"
+            "enum": [
+              "fileyard",
+              "zfs"
+            ],
+            "description": "`fileyard` for a copy kept when the file was replaced through FileYard, `zfs` for a copy in a ZFS snapshot."
           },
-          "actor": {
+          "createdAt": {
             "type": "string",
-            "description": "Who caused the overwrite, when known."
+            "format": "date-time",
+            "description": "When the copy was kept; for a snapshot copy, when the newest snapshot holding it was taken."
+          },
+          "replacedBy": {
+            "type": "string",
+            "description": "Who caused the overwrite, when known. Built-in versions only."
+          },
+          "method": {
+            "type": "string",
+            "description": "How a built-in version is stored: link, clone or copy."
+          },
+          "snapshot": {
+            "type": "string",
+            "description": "The newest snapshot holding this content. Snapshot versions only."
+          },
+          "snapshotCount": {
+            "type": "integer",
+            "description": "How many consecutive snapshots hold the same content. Snapshot versions only."
+          },
+          "modifiedAt": {
+            "type": "string",
+            "format": "date-time",
+            "description": "The file's modification time in the snapshot. Snapshot versions only."
           }
         }
       },

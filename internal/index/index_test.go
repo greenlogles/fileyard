@@ -6,6 +6,7 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -216,6 +217,40 @@ func TestScanSkipsSidecar(t *testing.T) {
 	for p := range f.paths(t) {
 		if len(p) >= 3 && p[:3] == ".yf" {
 			t.Errorf("scan indexed a sidecar path: %q", p)
+		}
+	}
+}
+
+// A dataset with snapdir=visible lists .zfs like any folder, at its own root
+// and at the root of every dataset nested beneath it.
+func TestScanSkipsSnapshotDirs(t *testing.T) {
+	ctx := context.Background()
+	f := newFixture(t)
+	f.write(t, "real.txt", "x")
+	f.write(t, "nested/b.txt", "x")
+	// Planted directly: the backend refuses these paths, as it should.
+	for _, rel := range []string{".zfs/snapshot/daily/real.txt", "nested/.zfs/snapshot/daily/b.txt"} {
+		full := filepath.Join(f.backend.Root(), filepath.FromSlash(rel))
+		if err := os.MkdirAll(filepath.Dir(full), 0o750); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(full, []byte("old"), 0o640); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	if _, err := f.scanner.ScanSpace(ctx, f.spaceID); err != nil {
+		t.Fatal(err)
+	}
+	got := f.paths(t)
+	for p := range got {
+		if strings.Contains("/"+p+"/", "/.zfs/") {
+			t.Errorf("scan indexed a snapshot path: %q", p)
+		}
+	}
+	for _, want := range []string{"real.txt", "nested", "nested/b.txt"} {
+		if _, ok := got[want]; !ok {
+			t.Errorf("scan missed %q", want)
 		}
 	}
 }

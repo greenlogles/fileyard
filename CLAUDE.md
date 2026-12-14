@@ -125,6 +125,7 @@ internal/dav/        WebDAV: user-scoped FileSystem + Basic/token auth
 internal/notify/     in-app notifications, optional email copies
 internal/mail/       SMTP sender, disabled when unconfigured
 internal/maint/      backup snapshots, export/import for a backend migration
+internal/snapshot/   ZFS snapshots of an attached dataset, read-only
 internal/dbtest/     opens SQLite or Postgres for the shared test suite
 internal/webui/      embed shim for the built UI
 deploy/kubernetes/   kustomize manifests for the published image (one replica, by design)
@@ -815,7 +816,10 @@ Operator hazards, none of which FileYard warns about:
 - Docker's default bind propagation is `rprivate`, so a dataset mounted on the
   host *after* the container started is invisible to it. `rslave` may fix that
   and needs the host side to be a shared mount (`findmnt -o TARGET,PROPAGATION`).
-  Untested.
+  Untested for late datasets. For `.zfs` snapshots it is verified on one host
+  (2026-12): without `rslave`, listing `.zfs/snapshot` works but opening a
+  snapshot fails with ELOOP; with `/media/shares:/shares:rslave` it works, and
+  the container path need not match the host's.
 - Apps that scan their folder recursively (photo managers with an external
   library) will ingest `.yf/thumbs/*.jpg`. Exclude `**/.yf/**` there, or use
   `thumbs=0`.
@@ -823,6 +827,40 @@ Operator hazards, none of which FileYard warns about:
   Exclude it, or use `readonly=1`.
 - An encrypted ZFS dataset that is not unlocked looks like an empty folder, which
   FileYard cannot tell from a genuinely empty one.
+
+## ZFS snapshots are read, never kept
+
+`internal/snapshot` serves an attached dataset's snapshots (`?snapshots=1` on
+the attach entry) as file history and as a read-only "space at that moment".
+Nothing about a snapshot is stored: they belong to sanoid, syncoid or an admin,
+are listed afresh per request, and FileYard never creates or deletes one --
+deleting a snapshot version is a 409. Rules that look fussy and are not:
+
+- **The dataset is found by device number, not by looking for `.zfs`.** The
+  mountpoint is the highest ancestor sharing the space root's `st_dev`, and only
+  a `statfs` reporting ZFS is believed, so a `.zfs/snapshot` folder planted on
+  ext4 is never trusted.
+- **Snapshot names are looked up, never joined.** A name from the client is
+  accepted only if it is among the listed snapshots, and every read goes
+  through `os.Root` (`storage.NewSnapshotView`), so neither a crafted name nor a
+  symlink inside a snapshot leaves it.
+- **Authorization is against the live space at the same path.** Grants are
+  paths; a snapshot is the same tree at another time.
+- **Unreadable is never empty.** ELOOP (the container cannot mount the
+  snapshot) is `ErrUnreachable` and is shown as missing history with its fix;
+  a history cut short by `MaxHistorySnapshots` or `HistoryTimeout` is
+  `partial`. Listing `.zfs/snapshot` mounts nothing; opening inside a snapshot
+  mounts it, which is the cost those caps bound.
+- **Error bodies use the sentinel's text**, never `err.Error()`: the wrapped
+  error names a host path.
+- **`.zfs` is hidden at any depth**, unlike `.yf` which only lives at the root:
+  a dataset nested inside a space has its own, and with `snapdir=visible` a scan
+  would index every file once per snapshot. The watcher and self-check skip it
+  too.
+
+Built-in versioning stays on beside snapshots, deliberately overriding the
+earlier design note: snapshots are typically daily or weekly, and built-in
+versions are what catch overwrites through FileYard in between.
 
 ## Product and UI principles
 
@@ -994,22 +1032,15 @@ These are real and currently unfinished. Do not describe them as working.
   cleaned up. See `clients/android/README.md` for the full list.
 - **iOS**: nothing. Background upload there is its own project.
 - **Discovered spaces** have run against ordinary folders only. Read-only mount
-  detection, ZFS datasets mounted after the container starts (`rslave`), and
-  `.zfs` snapshot folders are untested. An unreadable attach entry shows in the
+  detection and ZFS datasets mounted after the container starts (`rslave`) are
+  untested. An unreadable attach entry shows in the
   admin panel but is not reported by `internal/selfcheck`.
-- **ZFS snapshots as versions: not built** (there is no `FILEYARD_SNAPSHOTS`).
-  The design: find `<dir>/.zfs/snapshot` by walking up from the space root
-  without the `zfs` command; merge snapshot versions with built-in ones in one
-  history, collapsed by size+mtime so 200 hourly snapshots of an unchanged file
-  are one entry; default per-space versioning to off when a space has at least
-  one snapshot (decided on snapshots existing, not on `.zfs` existing, which is
-  on every dataset); restore by copying through the normal write path. `.zfs`
-  would also have to be hidden like `.yf`, or a `snapdir=visible` scan indexes
-  every file in every snapshot; today it is not hidden. Unresolved before any
-  code: whether snapshot automount works inside a container namespace, the cost
-  of touching every snapshot to list one file's history, and whether a
-  snapshot's mtime is its creation time. Browsing a whole snapshot as a folder
-  is a further step.
+- **ZFS snapshot history** is tested against a faked `.zfs` tree, not yet
+  against a real dataset through the HTTP API (only the container automount
+  was checked by hand). Not covered: created spaces, datasets nested inside a
+  space (their `.zfs` is hidden but not read), restoring from the Snapshots
+  page (it downloads; restore is per file from its history), and anything but
+  Linux. The snapshot browse endpoints are not in the OpenAPI spec.
 - **Restic repository detection: not built.** Intended: a folder with `config`
   plus `keys/`, `data/`, `index/` and `snapshots/` is recorded, not descended
   into, and shown with snapshot count, newest mtime and size, without ever

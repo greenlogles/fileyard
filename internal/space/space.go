@@ -78,6 +78,9 @@ type Space struct {
 	ReadOnly string `json:"readOnly,omitempty"`
 	// NoThumbs is set for spaces whose attach entry turned thumbnails off.
 	NoThumbs bool `json:"noThumbs,omitempty"`
+	// Snapshots is set for spaces whose attach entry turned on ZFS snapshot
+	// history. Whether snapshots are actually reachable is decided per request.
+	Snapshots bool `json:"snapshots,omitempty"`
 	// Role is the requesting user's effective role, filled by ListForUser and
 	// Get. Empty when resolved without a user (admin listings, scans).
 	Role Role `json:"role,omitempty"`

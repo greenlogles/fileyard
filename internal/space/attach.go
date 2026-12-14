@@ -24,6 +24,10 @@ type AttachEntry struct {
 	// NoThumbs turns thumbnails off ("?thumbs=0"), for folders an app already
 	// makes its own previews for -- and which may import .yf/thumbs as photos.
 	NoThumbs bool `json:"noThumbs"`
+	// Snapshots shows the ZFS snapshots of each space's dataset as file
+	// history ("?snapshots=1"). Opt-in because it reads .zfs/snapshot, which
+	// inside a container works only with rslave bind propagation.
+	Snapshots bool `json:"snapshots"`
 }
 
 // ParseAttach reads FILEYARD_ATTACH. Entries are separated like PATH -- by ':'
@@ -57,8 +61,10 @@ func ParseAttach(v string) ([]AttachEntry, error) {
 					e.ReadOnly = on
 				case "thumbs":
 					e.NoThumbs = !on
+				case "snapshots":
+					e.Snapshots = on
 				default:
-					return nil, fmt.Errorf("attach entry %q: unknown option %q (known: readonly, thumbs)", raw, key)
+					return nil, fmt.Errorf("attach entry %q: unknown option %q (known: readonly, thumbs, snapshots)", raw, key)
 				}
 			}
 		}

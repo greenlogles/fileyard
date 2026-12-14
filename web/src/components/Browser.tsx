@@ -45,11 +45,13 @@ export function Browser({
   spaceId,
   path,
   onNavigate,
+  onOpenSnapshots,
 }: {
   space: Space | null;
   spaceId: string;
   path: string;
   onNavigate: (path: string) => void;
+  onOpenSnapshots?: (path: string) => void;
 }) {
   const [entries, setEntries] = useState<Entry[]>([]);
   const [total, setTotal] = useState(0);
@@ -739,6 +741,12 @@ export function Browser({
             </>
           )}
           <button className="btn sm" onClick={downloadSelected}><Icon name="download" size={16} /> Download</button>
+          {space?.snapshots && onOpenSnapshots && (
+            <button className="btn sm" title="See this folder as it was in a ZFS snapshot"
+              onClick={() => onOpenSnapshots(path)}>
+              <Icon name="versions" size={16} /> Earlier versions
+            </button>
+          )}
           <button className="btn sm ghost" title="Rescan this folder from disk" aria-label="Rescan this folder from disk" onClick={async () => {
             try {
               const r = await api.scanSpace(spaceId);

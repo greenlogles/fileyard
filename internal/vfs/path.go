@@ -21,6 +21,12 @@ import (
 // download, or WebDAV response.
 const SidecarDir = ".yf"
 
+// SnapshotDir is the directory ZFS adds at the root of every dataset to expose
+// its snapshots. It is withheld like the sidecar, at any depth, because a
+// dataset nested inside a space has its own: with snapdir=visible a scan would
+// otherwise index every file once per snapshot.
+const SnapshotDir = ".zfs"
+
 // MaxPathBytes bounds a full virtual path. Most filesystems cap a single
 // component at 255 bytes; this caps the whole path so a client cannot force
 // unbounded allocation with a pathological nesting depth.
@@ -36,7 +42,7 @@ var (
 	ErrNameTooLong   = errors.New("path component too long")
 	ErrTraversal     = errors.New("path escapes the space root")
 	ErrControlChar   = errors.New("path contains a control character")
-	ErrReservedName  = errors.New("path refers to the internal sidecar directory")
+	ErrReservedName  = errors.New("path refers to a reserved directory (.yf or .zfs)")
 	ErrTrailingSpace = errors.New("path component has a trailing space or dot")
 )
 
@@ -107,7 +113,7 @@ func CleanPath(p string) (string, error) {
 		if len(seg) > MaxNameBytes {
 			return "", fmt.Errorf("%w: %q", ErrNameTooLong, truncate(seg))
 		}
-		if seg == SidecarDir {
+		if seg == SidecarDir || seg == SnapshotDir {
 			return "", ErrReservedName
 		}
 		// Trailing spaces and dots are legal on Linux but silently stripped by
@@ -121,15 +127,16 @@ func CleanPath(p string) (string, error) {
 	return strings.Join(segs, "/"), nil
 }
 
-// IsHidden reports whether a path should be withheld from clients. Currently
-// that is the sidecar directory and anything beneath it. Callers filter with
+// IsHidden reports whether a path should be withheld from clients: the sidecar
+// directory, a ZFS snapshot directory, and anything beneath either. Callers filter with
 // this at the lowest level — the scanner and the directory lister — rather than
 // in each HTTP handler, so a new endpoint cannot accidentally expose it.
 func IsHidden(p string) bool {
-	if p == SidecarDir {
+	if p == SidecarDir || strings.HasPrefix(p, SidecarDir+"/") {
 		return true
 	}
-	return strings.HasPrefix(p, SidecarDir+"/")
+	return p == SnapshotDir || strings.HasPrefix(p, SnapshotDir+"/") ||
+		strings.HasSuffix(p, "/"+SnapshotDir) || strings.Contains(p, "/"+SnapshotDir+"/")
 }
 
 // windowsReserved are device names that Windows refuses to open regardless of

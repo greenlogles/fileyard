@@ -26,8 +26,13 @@ func (s *Server) handleListVersions(w http.ResponseWriter, r *http.Request) {
 		s.writeServiceErr(w, r, err)
 		return
 	}
+	snapVersions, snapStatus := s.snapshotHistory(r.Context(), spaceID, filePath)
 	if s.versions == nil {
-		writeJSON(w, http.StatusOK, map[string]any{"versions": []any{}, "enabled": false})
+		body := map[string]any{"versions": mergeVersions(nil, snapVersions), "enabled": false}
+		if snapStatus != nil {
+			body["snapshots"] = snapStatus
+		}
+		writeJSON(w, http.StatusOK, body)
 		return
 	}
 
@@ -44,9 +49,10 @@ func (s *Server) handleListVersions(w http.ResponseWriter, r *http.Request) {
 		out = append(out, map[string]any{
 			"id": v.ID, "path": v.Path, "size": v.Size,
 			"method": v.Method, "createdAt": v.CreatedAt,
-			"replacedBy": names[v.CreatedBy],
+			"replacedBy": names[v.CreatedBy], "source": "fileyard",
 		})
 	}
+	out = mergeVersions(out, snapVersions)
 
 	// Said plainly rather than left for someone to discover: a file changed by
 	// rsync or SMB has no version, because the old bytes were gone before this
@@ -56,15 +62,26 @@ func (s *Server) handleListVersions(w http.ResponseWriter, r *http.Request) {
 	if supported, reason := s.spaces.VersioningSupported(r.Context(), spaceID); !supported {
 		note = reason
 	}
+	if snapStatus != nil {
+		note = "Versions are kept when a file is replaced through FileYard. " +
+			"Changes made directly on disk appear only in ZFS snapshots, as of each snapshot."
+	}
 
-	writeJSON(w, http.StatusOK, map[string]any{
+	body := map[string]any{
 		"versions": out,
 		"enabled":  s.versionsEnabled(r, spaceID),
 		"note":     note,
-	})
+	}
+	if snapStatus != nil {
+		body["snapshots"] = snapStatus
+	}
+	writeJSON(w, http.StatusOK, body)
 }
 
 func (s *Server) handleDownloadVersion(w http.ResponseWriter, r *http.Request) {
+	if s.handleSnapshotVersion(w, r, "download") {
+		return
+	}
 	spaceID := r.PathValue("id")
 	if s.versions == nil {
 		writeErr(w, http.StatusNotFound, "versioning is not enabled")
@@ -101,6 +118,9 @@ func (s *Server) handleDownloadVersion(w http.ResponseWriter, r *http.Request) {
 // undoable. Restoring is a write, so it needs editor rights, not just the
 // viewer rights that reading history requires.
 func (s *Server) handleRestoreVersion(w http.ResponseWriter, r *http.Request) {
+	if s.handleSnapshotVersion(w, r, "restore") {
+		return
+	}
 	spaceID := r.PathValue("id")
 	if s.versions == nil {
 		writeErr(w, http.StatusNotFound, "versioning is not enabled")
@@ -138,6 +158,9 @@ func (s *Server) handleRestoreVersion(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleDeleteVersion(w http.ResponseWriter, r *http.Request) {
+	if s.handleSnapshotVersion(w, r, "delete") {
+		return
+	}
 	spaceID := r.PathValue("id")
 	if s.versions == nil {
 		writeErr(w, http.StatusNotFound, "versioning is not enabled")

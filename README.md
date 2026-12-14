@@ -123,8 +123,29 @@ Back/Forward work within FileYard and refreshing restores the same location.
 restorable from the file's history. On most filesystems a version is a *second
 name* for the old file rather than a second copy, so keeping history costs
 almost nothing. Off by default; a space can opt in or out independently.
-Browsing ZFS snapshots as file history is designed but not built yet (see
-[What does not work yet](#what-does-not-work-yet)).
+
+**ZFS snapshots** — for folders attached with `FILEYARD_ATTACH=...?snapshots=1`
+whose folder is a ZFS dataset, the snapshots taken by sanoid, syncoid or by hand
+show up two ways: beside built-in versions in a file's history (download or
+restore one), and as a **Snapshots** page that shows the whole space as it was at
+one snapshot, where you can tick any number of files and folders and download
+them as one archive. Nothing is configured inside FileYard and nothing is
+stored: snapshots are read from `<dataset>/.zfs/snapshot`, which works whether
+`snapdir` is hidden or visible, and FileYard never creates or deletes one. Files
+changed directly on disk (SMB, rsync) have history this way, as of each
+snapshot. In Docker, bind-mount the datasets with `rslave` propagation, or
+opening a snapshot fails inside the container with `Symbolic link loop`:
+
+```yaml
+    volumes:
+      - /media/shares:/shares:rslave
+    environment:
+      FILEYARD_ATTACH: "/shares/*?snapshots=1"
+```
+
+`.zfs` is hidden like `.yf`: it never appears in a listing, search, zip or
+WebDAV, and a path through it is refused. A folder of your own named `.zfs` is
+hidden the same way, on any filesystem.
 
 **Single sign-on** — OpenID Connect against Authelia, Authentik, Keycloak,
 Pocket ID, or a hosted provider. Password sign-in always stays available, so a
@@ -209,7 +230,7 @@ Stated plainly so nothing here is a surprise:
 | **A virtual "online only" drive** | Implemented for Windows (Cloud Filter API, `clients/vfs/cfapi`) but not yet proven on real hardware beyond the sync-root registration and placeholder-creation round trip — local-edit detection, dehydration, and pinning are written but unverified. macOS File Provider and Linux FUSE mounts are still design notes, not code. `ModeSync` (a real folder kept in sync both directions) works on all three platforms today. |
 | **WebDAV for a folder grant, or for an S3 space** | WebDAV exposes whole spaces you're a member of; a folder shared with you shows up in the web UI, not `/dav/`. S3 spaces don't mount over WebDAV at all — see [Storing a space on S3](#storing-a-space-on-s3). |
 | **Converting a space between local and S3** | A space is created as one or the other and stays that way; no in-place migration. |
-| **ZFS snapshots in file history** | Designed, not built: snapshot versions of a file would appear beside built-in ones, found through `.zfs/snapshot` without the `zfs` command. Until then, browse `.zfs/snapshot` over SMB or the shell. |
+| **ZFS snapshots for created spaces, or nested datasets** | Snapshot history is for attached folders only (`?snapshots=1`). A dataset nested inside an attached space has its own snapshots, which are not read. Restoring is one file at a time, from its history; the Snapshots page downloads but does not restore. Linux only. |
 
 Two more worth knowing, both narrower than they sound:
 
@@ -241,7 +262,7 @@ Every flag has a `FILEYARD_`-prefixed environment variable.
 | `--trash-retention` | `FILEYARD_TRASH_RETENTION` | `720h` | How long deleted files survive |
 | `--max-upload-bytes` | `FILEYARD_MAX_UPLOAD_BYTES` | `0` | Per-file cap, 0 for unlimited |
 | `--public-upload-max-bytes` | `FILEYARD_PUBLIC_UPLOAD_MAX_BYTES` | `268435456` | Per-file cap for anonymous file-drop links; `0` disables this additional cap |
-| `--attach` | `FILEYARD_ATTACH` | — | Existing host folders to serve as spaces, `:`-separated. `dir/*` makes each subfolder a space, `dir` makes one. Options: `?readonly=1`, `?thumbs=0`. New folders wait in Administration for an owner (or go to the only user). Overlapping entries, or one overlapping the data directory, stop startup. |
+| `--attach` | `FILEYARD_ATTACH` | — | Existing host folders to serve as spaces, `:`-separated. `dir/*` makes each subfolder a space, `dir` makes one. Options: `?readonly=1`, `?thumbs=0`, `?snapshots=1` (combine with `&`). New folders wait in Administration for an owner (or go to the only user). Overlapping entries, or one overlapping the data directory, stop startup. |
 | `--personal-spaces` | `FILEYARD_PERSONAL_SPACES` | `true` | Create a personal space for each new account. Turn off when every user gets a named space through `FILEYARD_ATTACH`. Existing personal spaces are kept |
 | `--watch` | `FILEYARD_WATCH` | `auto` | Filesystem watcher. `auto` disables it on NFS/SMB/FUSE, where inotify misses other machines' changes |
 | `--rescan-interval` | `FILEYARD_RESCAN_INTERVAL` | `24h` | Full reconcile with disk, regardless of the watcher. Minimum `1m`. **Editable in Administration when neither the flag nor the variable is set** — set either one and the field becomes read-only, naming what pinned it |
@@ -854,8 +875,7 @@ under "Known gaps".
 
 - Manual verification: screen-reader and TalkBack passes, and Android folder sync
   on physical devices from more than one vendor (emulator only so far).
-- ZFS snapshots as file versions, and restic repository detection, for attached
-  folders.
+- Restic repository detection for attached folders.
 - Two-way photo sync on Android (camera-roll transfer is one-way today).
 - Virtual "online only" drives on macOS and Linux; the Windows one needs
   real-hardware proof.

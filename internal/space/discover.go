@@ -14,6 +14,7 @@ import (
 
 	"github.com/greenlogles/fileyard/internal/auth"
 	"github.com/greenlogles/fileyard/internal/db"
+	"github.com/greenlogles/fileyard/internal/snapshot"
 	"github.com/greenlogles/fileyard/internal/storage"
 )
 
@@ -54,6 +55,7 @@ type attachState struct {
 	available bool
 	readOnly  string
 	noThumbs  bool
+	snapshots bool
 }
 
 // EntryStatus reports how one attach entry fared in the last pass.
@@ -138,6 +140,7 @@ func (s *Service) decorate(sp *Space) bool {
 	}
 	sp.ReadOnly = st.readOnly
 	sp.NoThumbs = st.noThumbs
+	sp.Snapshots = st.snapshots
 	return true
 }
 
@@ -301,7 +304,7 @@ func (s *Service) discoverLocked(ctx context.Context) ([]EntryStatus, error) {
 				d.log.Info("discovered space is back", "space", k.name, "path", k.path)
 			}
 		}
-		st := attachState{available: true, noThumbs: e.NoThumbs}
+		st := attachState{available: true, noThumbs: e.NoThumbs, snapshots: e.Snapshots}
 		switch {
 		case e.ReadOnly:
 			st.readOnly = ReadOnlyServer
@@ -663,4 +666,29 @@ func displayNames(paths []string) map[string]string {
 		out[p] = label(p, depth[p])
 	}
 	return out
+}
+
+// ErrSnapshotsOff means the space's attach entry did not turn on snapshot
+// history, or the space is not discovered at all.
+var ErrSnapshotsOff = errors.New("snapshot history is not turned on for this space")
+
+// Snapshots returns the ZFS snapshots of a space's dataset. Only discovered
+// spaces whose entry says snapshots=1 have them: the switch belongs to an
+// attach entry, and a created space has none.
+func (s *Service) Snapshots(ctx context.Context, spaceID string) (*snapshot.Set, error) {
+	s.mu.RLock()
+	on := s.attached[spaceID].snapshots
+	s.mu.RUnlock()
+	if !on {
+		return nil, ErrSnapshotsOff
+	}
+	b, err := s.Backend(ctx, spaceID)
+	if err != nil {
+		return nil, err
+	}
+	tree, ok := b.(storage.LocalTree)
+	if !ok {
+		return nil, ErrSnapshotsOff
+	}
+	return snapshot.Find(tree.Root())
 }

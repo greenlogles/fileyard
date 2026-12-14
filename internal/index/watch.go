@@ -203,7 +203,9 @@ func (w *Watcher) watchSpace(ctx context.Context, spaceID string) error {
 		}
 		// The sidecar holds trash, thumbnails, and upload temp files. Watching
 		// it would make every upload's staging write trigger a rescan.
-		if d.Name() == vfs.SidecarDir {
+		// A visible ZFS snapshot directory is read-only history, and watching
+		// it would spend a descriptor per folder per snapshot.
+		if d.Name() == vfs.SidecarDir || d.Name() == vfs.SnapshotDir {
 			return filepath.SkipDir
 		}
 

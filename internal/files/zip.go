@@ -39,7 +39,12 @@ func (s *Service) StreamZip(ctx context.Context, w io.Writer, spaceID string, pa
 	if err != nil {
 		return err
 	}
+	return s.StreamZipFrom(ctx, w, backend, paths)
+}
 
+// StreamZipFrom is StreamZip over a given tree, such as a snapshot view.
+// Paths must already be authorized against the live space.
+func (s *Service) StreamZipFrom(ctx context.Context, w io.Writer, backend storage.Backend, paths []string) error {
 	zw := zip.NewWriter(w)
 	defer zw.Close()
 
@@ -165,20 +170,34 @@ func sanitizeZipName(name string) string {
 
 // ZipFilename suggests a download name for a selection.
 func ZipFilename(spaceName string, paths []string) string {
+	return fmt.Sprintf("%s-%s.zip", zipBase(spaceName, paths), time.Now().Format("2006-01-02"))
+}
+
+// SnapshotZipFilename names an archive taken from a snapshot after the
+// snapshot, so that it is not mistaken for today's files.
+func SnapshotZipFilename(spaceName, snapshotName string, paths []string) string {
+	return fmt.Sprintf("%s-%s.zip", zipBase(spaceName, paths), safeZipName(snapshotName))
+}
+
+func zipBase(spaceName string, paths []string) string {
 	base := spaceName
 	if len(paths) == 1 {
 		if n := path.Base(paths[0]); n != "." && n != "/" && n != "" {
 			base = strings.TrimSuffix(n, path.Ext(n))
 		}
 	}
-	base = strings.Map(func(r rune) rune {
+	base = safeZipName(base)
+	if base == "" {
+		base = "download"
+	}
+	return base
+}
+
+func safeZipName(s string) string {
+	return strings.Map(func(r rune) rune {
 		if strings.ContainsRune(`/\:*?"<>|`, r) {
 			return '-'
 		}
 		return r
-	}, base)
-	if base == "" {
-		base = "download"
-	}
-	return fmt.Sprintf("%s-%s.zip", base, time.Now().Format("2006-01-02"))
+	}, s)
 }
