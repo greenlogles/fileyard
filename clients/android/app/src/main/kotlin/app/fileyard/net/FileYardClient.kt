@@ -223,6 +223,54 @@ class FileYardClient(
         return response.optString("url").ifEmpty { throw IOException("the server returned no share URL") }
     }
 
+    // ---- ZFS snapshots, read-only ----------------------------------------
+
+    /** The space's snapshots, newest first. */
+    fun snapshots(spaceId: String): List<Snapshot> {
+        val o = getJson(base.newBuilder().addPathSegments("api/spaces/$spaceId/snapshots").build())
+        val arr = o.optJSONArray("snapshots") ?: JSONArray()
+        return (0 until arr.length()).map { Snapshot.from(arr.getJSONObject(it)) }
+    }
+
+    /** One folder as it was in [snapshot]. Not paged: the server lists the folder whole. */
+    fun listSnapshot(spaceId: String, snapshot: String, path: String): List<Entry> {
+        val url = snapshotUrl(spaceId, snapshot, "files")
+            .apply { if (path.isNotEmpty()) addQueryParameter("path", path) }
+            .build()
+        val arr = getJson(url).optJSONArray("entries") ?: JSONArray()
+        return (0 until arr.length()).map { Entry.from(arr.getJSONObject(it)) }
+    }
+
+    /**
+     * Opens a file as it was in [snapshot], from [offset] when its ETag is
+     * still [ifRange] -- the same resume rules as [openFrom]. A snapshot never
+     * changes, so in practice a resume is always honoured.
+     */
+    fun openSnapshotFrom(spaceId: String, snapshot: String, path: String, offset: Long, ifRange: String?): Response {
+        val url = snapshotUrl(spaceId, snapshot, "file").addQueryParameter("path", path).build()
+        val b = Request.Builder().url(url).get()
+        if (offset > 0 && !ifRange.isNullOrEmpty()) {
+            b.header("Range", "bytes=$offset-")
+            b.header("If-Range", ifRange)
+        }
+        return call(b)
+    }
+
+    /** Streams several paths from [snapshot] as one zip. The caller closes the body. */
+    fun snapshotZip(spaceId: String, snapshot: String, paths: List<String>): ResponseBody {
+        val body = JSONObject().put("paths", JSONArray(paths))
+        val req = Request.Builder().url(snapshotUrl(spaceId, snapshot, "zip").build())
+            .post(body.toString().toRequestBody(JSON))
+        return call(req).body ?: throw IOException("empty response body")
+    }
+
+    // The name is one encoded segment: snapshot names carry colons, and one
+    // with a slash must reach the server as a name it refuses, not a path.
+    private fun snapshotUrl(spaceId: String, snapshot: String, leaf: String) = base.newBuilder()
+        .addPathSegments("api/spaces/$spaceId/snapshots")
+        .addPathSegment(snapshot)
+        .addPathSegment(leaf)
+
     /** Streams several paths as a single zip archive. The caller closes the body. */
     fun zip(spaceId: String, paths: List<String>): ResponseBody {
         val url = base.newBuilder().addPathSegments("api/spaces/$spaceId/zip").build()

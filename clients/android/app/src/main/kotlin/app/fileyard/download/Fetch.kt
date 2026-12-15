@@ -27,14 +27,19 @@ class Fetch(private val client: FileYardClient) {
         fun update(received: Long, total: Long)
     }
 
-    /** Downloads one file into [part], continuing an earlier partial download of it if the server allows. */
-    fun file(spaceId: String, path: String, part: File, stopped: () -> Boolean, progress: Progress) {
+    /**
+     * Downloads one file into [part], continuing an earlier partial download of
+     * it if the server allows. A non-empty [snapshot] reads the file as it was
+     * in that ZFS snapshot.
+     */
+    fun file(spaceId: String, path: String, part: File, stopped: () -> Boolean, snapshot: String = "", progress: Progress) {
         val etagFile = etagFileOf(part)
         val etag = etagFile.takeIf { it.exists() }?.readText()?.ifEmpty { null }
         val offset = if (etag != null && part.exists()) part.length() else 0L
 
         val response = try {
-            client.openFrom(spaceId, path, offset, etag)
+            if (snapshot.isEmpty()) client.openFrom(spaceId, path, offset, etag)
+            else client.openSnapshotFrom(spaceId, snapshot, path, offset, etag)
         } catch (e: ApiException) {
             // 416: the partial is already as long as the file -- an attempt
             // received every byte and was stopped before saving. Rare enough
@@ -43,7 +48,7 @@ class Fetch(private val client: FileYardClient) {
             if (e.status != 416 || offset == 0L) throw e
             part.delete()
             etagFile.delete()
-            return file(spaceId, path, part, stopped, progress)
+            return file(spaceId, path, part, stopped, snapshot, progress)
         }
         response.use { res ->
             val body = res.body ?: throw IOException("empty response body")
@@ -77,9 +82,10 @@ class Fetch(private val client: FileYardClient) {
      * Streams a zip of [paths] into [part]. Always from the start: the archive
      * is built as it is sent, so there is no stable byte offset to resume from.
      */
-    fun zip(spaceId: String, paths: List<String>, part: File, stopped: () -> Boolean, progress: Progress) {
+    fun zip(spaceId: String, paths: List<String>, part: File, stopped: () -> Boolean, snapshot: String = "", progress: Progress) {
         etagFileOf(part).delete()
-        client.zip(spaceId, paths).use { body ->
+        val response = if (snapshot.isEmpty()) client.zip(spaceId, paths) else client.snapshotZip(spaceId, snapshot, paths)
+        response.use { body ->
             copy(body.byteStream(), part, append = false, 0L, body.contentLength(), stopped, progress)
         }
     }

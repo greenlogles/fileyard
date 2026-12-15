@@ -837,6 +837,7 @@ a:hover { text-decoration: underline; }
   .files th, .files td { padding-left: 8px; padding-right: 8px; }
   .files td { height: 48px; }
   .row-action-direct { display: none; }
+  .snapshot-dl-label { display: none; }
   .more-action { min-width: 40px; min-height: 40px; justify-content: center; padding: 8px; }
   .file-action-menu .mobile-menu-action { display: flex; }
   .menu-btn { display: inline-flex; }

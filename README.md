@@ -124,28 +124,12 @@ restorable from the file's history. On most filesystems a version is a *second
 name* for the old file rather than a second copy, so keeping history costs
 almost nothing. Off by default; a space can opt in or out independently.
 
-**ZFS snapshots** — for folders attached with `FILEYARD_ATTACH=...?snapshots=1`
-whose folder is a ZFS dataset, the snapshots taken by sanoid, syncoid or by hand
-show up two ways: beside built-in versions in a file's history (download or
-restore one), and as a **Snapshots** page that shows the whole space as it was at
-one snapshot, where you can tick any number of files and folders and download
-them as one archive. Nothing is configured inside FileYard and nothing is
-stored: snapshots are read from `<dataset>/.zfs/snapshot`, which works whether
-`snapdir` is hidden or visible, and FileYard never creates or deletes one. Files
-changed directly on disk (SMB, rsync) have history this way, as of each
-snapshot. In Docker, bind-mount the datasets with `rslave` propagation, or
-opening a snapshot fails inside the container with `Symbolic link loop`:
-
-```yaml
-    volumes:
-      - /media/shares:/shares:rslave
-    environment:
-      FILEYARD_ATTACH: "/shares/*?snapshots=1"
-```
-
-`.zfs` is hidden like `.yf`: it never appears in a listing, search, zip or
-WebDAV, and a path through it is refused. A folder of your own named `.zfs` is
-hidden the same way, on any filesystem.
+**ZFS snapshots** — a space whose folder is on a ZFS dataset can show the
+snapshots sanoid, syncoid or you already take: beside built-in versions in a
+file's history, and under **Snapshots** in the sidebar (and the Android drawer),
+where a space opens as it was at any snapshot and files download one at a time
+or as one zip. Read-only, nothing stored, one setting to turn on; see
+[ZFS snapshots as history](#zfs-snapshots-as-history).
 
 **Single sign-on** — OpenID Connect against Authelia, Authentik, Keycloak,
 Pocket ID, or a hosted provider. Password sign-in always stays available, so a
@@ -230,7 +214,7 @@ Stated plainly so nothing here is a surprise:
 | **A virtual "online only" drive** | Implemented for Windows (Cloud Filter API, `clients/vfs/cfapi`) but not yet proven on real hardware beyond the sync-root registration and placeholder-creation round trip — local-edit detection, dehydration, and pinning are written but unverified. macOS File Provider and Linux FUSE mounts are still design notes, not code. `ModeSync` (a real folder kept in sync both directions) works on all three platforms today. |
 | **WebDAV for a folder grant, or for an S3 space** | WebDAV exposes whole spaces you're a member of; a folder shared with you shows up in the web UI, not `/dav/`. S3 spaces don't mount over WebDAV at all — see [Storing a space on S3](#storing-a-space-on-s3). |
 | **Converting a space between local and S3** | A space is created as one or the other and stays that way; no in-place migration. |
-| **ZFS snapshots for created spaces, or nested datasets** | Snapshot history is for attached folders only (`?snapshots=1`). A dataset nested inside an attached space has its own snapshots, which are not read. Restoring is one file at a time, from its history; the Snapshots page downloads but does not restore. Linux only. |
+| **ZFS snapshots of nested datasets** | A dataset nested inside a space has its own snapshots, which are not read. Restoring is one file at a time, from its history; the Snapshots page downloads but does not restore. Linux only. |
 
 Two more worth knowing, both narrower than they sound:
 
@@ -263,6 +247,7 @@ Every flag has a `FILEYARD_`-prefixed environment variable.
 | `--max-upload-bytes` | `FILEYARD_MAX_UPLOAD_BYTES` | `0` | Per-file cap, 0 for unlimited |
 | `--public-upload-max-bytes` | `FILEYARD_PUBLIC_UPLOAD_MAX_BYTES` | `268435456` | Per-file cap for anonymous file-drop links; `0` disables this additional cap |
 | `--attach` | `FILEYARD_ATTACH` | — | Existing host folders to serve as spaces, `:`-separated. `dir/*` makes each subfolder a space, `dir` makes one. Options: `?readonly=1`, `?thumbs=0`, `?snapshots=1` (combine with `&`). New folders wait in Administration for an owner (or go to the only user). Overlapping entries, or one overlapping the data directory, stop startup. |
+| `--snapshots` | `FILEYARD_SNAPSHOTS` | `off` | `zfs` shows ZFS snapshots as history and as a browsable space for every local space on a dataset with snapshots, created spaces included. See [ZFS snapshots as history](#zfs-snapshots-as-history). |
 | `--personal-spaces` | `FILEYARD_PERSONAL_SPACES` | `true` | Create a personal space for each new account. Turn off when every user gets a named space through `FILEYARD_ATTACH`. Existing personal spaces are kept |
 | `--watch` | `FILEYARD_WATCH` | `auto` | Filesystem watcher. `auto` disables it on NFS/SMB/FUSE, where inotify misses other machines' changes |
 | `--rescan-interval` | `FILEYARD_RESCAN_INTERVAL` | `24h` | Full reconcile with disk, regardless of the watcher. Minimum `1m`. **Editable in Administration when neither the flag nor the variable is set** — set either one and the field becomes read-only, naming what pinned it |
@@ -765,6 +750,123 @@ no version history until they are next changed through FileYard.
 
 Back up `/data` with any ordinary tool. To restore, put the tree back and start
 FileYard; if the database is missing it rebuilds the index by scanning.
+
+### ZFS snapshots as history
+
+FileYard reads the snapshots ZFS already keeps; it never takes, deletes or
+schedules one. Each dataset exposes its snapshots read-only at
+`<mountpoint>/.zfs/snapshot/<name>`, with `snapdir` hidden (the default) or
+visible, and that directory is the whole interface: no `zfs` command, no
+library, no root.
+
+**What you get**, for each space that has it:
+
+- A file's **history** lists the snapshots that hold an older copy of it, next to
+  FileYard's own versions. Copies with the same size and modification time in
+  consecutive snapshots are shown once, and the copy matching the current file
+  is left out. Download one, or restore it: restoring is an ordinary write, so
+  with versioning on, the current content is kept as a version first. A
+  snapshot copy cannot be deleted from FileYard.
+- **Snapshots** in the sidebar lists every space with snapshot history, with how
+  many snapshots each has and the newest and oldest. Opening one shows the space
+  as it was at its newest snapshot; pick another from the bar at the top.
+  Clicking a file downloads it as it was; several files or a folder download as
+  one zip named after the snapshot. **Earlier versions** in a folder's toolbar
+  opens that same folder there.
+- The Android app has the same: **Snapshots** in the drawer, and a history
+  button in a folder's top bar. Tapping a file saves it to Downloads.
+
+This is also the only history FileYard can show for files changed directly on
+disk (SMB, rsync, another app), as of each snapshot: its own versions are made
+only for writes that pass through it.
+
+**Requirements:**
+
+- Linux, and one of two switches:
+  - `FILEYARD_SNAPSHOTS=zfs` turns it on for **every** local space, created
+    or attached, whose folder turns out to be on a dataset with snapshots.
+    Spaces anywhere else are not affected and show nothing new.
+  - `?snapshots=1` on an attach entry turns it on for that entry's spaces only.
+- The space's folder is on ZFS. It need not be the dataset's root: FileYard
+  finds the dataset holding the folder and looks under the matching path in
+  each snapshot. A dataset *nested inside* a space has its own snapshots, which
+  are not read.
+- Inside Docker, the bind mount needs **`rslave`** propagation. Without it the
+  snapshot names list but opening one fails with `Symbolic link loop`, because
+  ZFS mounts a snapshot on first use, on the host, where a default (`rprivate`)
+  mount never sees it. The path inside the container does not have to match
+  the host's.
+- The server's user (uid 1000 by default) must be able to read the files, as
+  for the live folder. A snapshot keeps each file's permissions as they were.
+
+```yaml
+services:
+  fileyard:
+    volumes:
+      - /tank/shares:/shares:rslave        # each subfolder its own dataset, or not
+    environment:
+      FILEYARD_ATTACH: "/shares/*?snapshots=1"   # combine options with &, e.g. ?snapshots=1&thumbs=0
+```
+
+Adding `?snapshots=1` to an entry that already exists keeps its spaces, members
+and links: a discovered space is matched by its folder, not by the text of the
+entry.
+
+**Created spaces** (under `<data>/spaces/`) need `FILEYARD_SNAPSHOTS=zfs`, and
+the data directory must be **the root of its own dataset**. Inside the container
+FileYard sees only what is mounted at `/data`, and ZFS puts `.zfs` only at a
+dataset's root: if the host folder is a subfolder of a larger dataset, its
+`.zfs` is outside the container and the spaces show no snapshots.
+
+```yaml
+services:
+  fileyard:
+    volumes:
+      - /tank/apps/fileyard/data:/data:rslave    # a dataset of its own
+    environment:
+      FILEYARD_SNAPSHOTS: zfs
+```
+
+Turning a folder that already holds data into a dataset means moving the data:
+stop the container, rename the folder, create the dataset at the old path, copy
+everything back with hard links preserved (`rsync -aHAX`: FileYard's own
+versions under `.yf` are hard links, and a copy without `-H` duplicates each
+one), check it, and only then delete the old copy. Spaces, members and links
+are unaffected; created spaces are found by their folder name. Every snapshot
+then also holds the database, trash, thumbnails and `.yf` versions. None of
+those can be browsed through a snapshot: it is opened at the space's folder,
+and `.yf` is hidden there as it is live.
+
+**With built-in versions.** The two work side by side, and history lists both,
+labelled: FileYard's versions catch every overwrite made through FileYard, as
+it happens; snapshots catch everything else, as of each snapshot. Restoring a
+snapshot copy is an ordinary write, so with versioning on, the current content
+is kept as a FileYard version first and the restore can be undone.
+
+**Checking it:**
+
+```bash
+docker compose exec fileyard env | grep -E 'FILEYARD_(ATTACH|SNAPSHOTS)'  # a switch is there
+docker compose exec fileyard ls /shares/<space>/.zfs/snapshot/<name>/   # a snapshot opens
+```
+
+The second command is the same thing FileYard does. If it says `Symbolic link
+loop`, add `:rslave` to the volume and recreate the container. In the browser,
+`GET /api/spaces` shows `"snapshots": true` on each space that has it; if that is
+there and the sidebar is not, reload the page.
+
+**What it says when something is wrong:** "snapshots exist but cannot be opened"
+is the `rslave` case above, and is never shown as an empty history. A history
+cut short says so: one file's history looks at no more than the newest 200
+snapshots and gives up after 10 seconds, because each snapshot is a mount the
+first time it is opened. A copy the server may not read is counted, not hidden.
+
+A dataset that appears while the server runs is noticed within a minute for a
+created space, and at the next discovery pass for an attached one.
+
+`.zfs` is hidden like `.yf`, at any depth: it never appears in a listing,
+search, zip download or WebDAV, and a path through it is refused. A folder of
+your own named `.zfs` is hidden the same way, on any filesystem.
 
 ## Running from the published image
 

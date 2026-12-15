@@ -5,6 +5,7 @@ import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Assert.fail
+import org.junit.Assume.assumeTrue
 import org.junit.Test
 import app.fileyard.net.ApiException
 import app.fileyard.net.FileYardClient
@@ -282,6 +283,46 @@ class ProtocolTest : ServerTest() {
         Fetch(client).zip(spaceId, listOf("$dir/a.txt", "$dir/b.txt"), part, stopped = { false }) { _, _ -> }
         val head = part.readBytes().take(2).map { it.toInt().toChar() }.joinToString("")
         assertEquals("PK", head)
+    }
+
+    @Test
+    fun `a space without snapshot history answers 404, not an empty list`() {
+        val plain = client.spaces().firstOrNull { !it.snapshots }
+        assumeTrue("every visible space has snapshots", plain != null)
+        try {
+            client.snapshots(plain!!.id)
+            fail("snapshots of a space without them were listed")
+        } catch (e: ApiException) {
+            assertEquals(404, e.status)
+        }
+    }
+
+    /**
+     * Runs only against a server with a space attached with snapshots=1 that
+     * holds at least one snapshot with a file at its root -- which a test
+     * server cannot fake, so it is checked by hand against a real dataset.
+     */
+    @Test
+    fun `a file downloads as it was in a snapshot`() {
+        val space = client.spaces().firstOrNull { it.snapshots }
+        assumeTrue("no space with snapshot history", space != null)
+        val snaps = client.snapshots(space!!.id)
+        assumeTrue("the dataset has no snapshots", snaps.isNotEmpty())
+        val newest = snaps.first()
+        val file = client.listSnapshot(space.id, newest.name, "").firstOrNull { !it.isDir }
+        assumeTrue("no file at the root of the newest snapshot", file != null)
+
+        val part = File(Files.createTempDirectory("fetch").toFile(), "s.part")
+        Fetch(client).file(space.id, file!!.path, part, stopped = { false }, snapshot = newest.name) { _, _ -> }
+        assertEquals(file.size, part.length())
+
+        // A name that is not a snapshot is refused, slash and all, never read as a path.
+        try {
+            client.listSnapshot(space.id, "../${newest.name}", "")
+            fail("a made-up snapshot name was listed")
+        } catch (e: ApiException) {
+            assertEquals(404, e.status)
+        }
     }
 
     private fun sha256(b: ByteArray): String =

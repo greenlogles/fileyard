@@ -269,3 +269,15 @@ func TestPersonalSpacesDefaultOn(t *testing.T) {
 		t.Error("FILEYARD_PERSONAL_SPACES=false did not turn personal spaces off")
 	}
 }
+
+func TestSnapshotsSource(t *testing.T) {
+	for _, v := range []string{"zfs", "off", ""} {
+		if _, err := Load([]string{"--data", t.TempDir(), "--snapshots", v}); err != nil {
+			t.Errorf("--snapshots %q refused: %v", v, err)
+		}
+	}
+	// A typo must stop startup rather than quietly leave history off.
+	if _, err := Load([]string{"--data", t.TempDir(), "--snapshots", "zsf"}); err == nil {
+		t.Error("an unknown snapshots value was accepted")
+	}
+}

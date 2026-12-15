@@ -9,7 +9,7 @@ import { Icon } from "./Icon";
 // The banner is the point of the page. Every listing here looks like the
 // live one, so it must never be unclear which moment is on screen.
 export function SnapshotView({
-  space, spaceId, snapshot, path, onNavigate, onOpenLive,
+  space, spaceId, snapshot, path, onNavigate, onOpenLive, onBack,
 }: {
   space: Space | null;
   spaceId: string;
@@ -17,6 +17,7 @@ export function SnapshotView({
   path: string;
   onNavigate: (snapshot: string, path: string, replace?: boolean) => void;
   onOpenLive: (path: string) => void;
+  onBack: () => void;
 }) {
   const [snapshots, setSnapshots] = useState<Snapshot[] | null>(null);
   const [listError, setListError] = useState("");
@@ -73,8 +74,23 @@ export function SnapshotView({
     });
   }
 
+  // One file needs no archive: the browser saves it under its own name.
+  function downloadFile(p: string) {
+    const a = document.createElement("a");
+    a.href = api.snapshotFileURL(spaceId, snapshot, p);
+    a.download = "";
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+  }
+
   async function downloadSelected() {
     const paths = selected.size ? Array.from(selected) : [path];
+    const only = paths.length === 1 ? entries.find((e) => e.path === paths[0]) : undefined;
+    if (only && !only.isDir) {
+      downloadFile(only.path);
+      return;
+    }
     setZipping(true);
     try {
       await downloadSnapshotZip(spaceId, snapshot, paths);
@@ -88,6 +104,9 @@ export function SnapshotView({
   return (
     <div className="content">
       <div className="page">
+        <button className="btn sm ghost" onClick={onBack} style={{ marginBottom: 8 }}>
+          <Icon name="back" size={16} /> All spaces with snapshots
+        </button>
         <h1>Snapshots{space ? ` of ${space.name}` : ""}</h1>
 
         {listError && <div className="banner error">{listError}</div>}
@@ -146,7 +165,9 @@ export function SnapshotView({
                 <button className="btn sm" disabled={zipping || loading || (!!error && !entries.length)}
                   onClick={() => void downloadSelected()}>
                   {zipping ? <span className="spin" /> : <Icon name="download" size={16} />}{" "}
-                  {selected.size ? "Download selected" : "Download this folder"}
+                  {selected.size === 0 ? "Download this folder (zip)"
+                    : selected.size === 1 && !entries.find((e) => selected.has(e.path))?.isDir ? "Download"
+                    : "Download selected (zip)"}
                 </button>
               </div>
             </div>
@@ -203,16 +224,21 @@ export function SnapshotView({
                             <span className="label" title={e.path}>{e.name}</span>
                           </div>
                         ) : (
-                          <div className="name-cell"><span className="label" title={e.path}>{e.name}</span></div>
+                          <div className="name-cell" role="button" tabIndex={0}
+                            title={`Download ${e.name} as it was in this snapshot`}
+                            onClick={() => downloadFile(e.path)}
+                            onKeyDown={(ev) => { if (ev.key === "Enter") downloadFile(e.path); }}>
+                            <span className="label">{e.name}</span>
+                          </div>
                         )}
                       </td>
                       <td className="col-size">{e.isDir ? "—" : formatBytes(e.size)}</td>
                       <td className="col-date">{formatDate(e.modTime)}</td>
                       <td className="col-actions">
                         {!e.isDir && (
-                          <a className="btn sm ghost" href={api.snapshotFileURL(spaceId, snapshot, e.path)}
-                            aria-label={`Download ${e.name} from this snapshot`} title="Download">
-                            <Icon name="download" size={17} />
+                          <a className="btn sm" href={api.snapshotFileURL(spaceId, snapshot, e.path)} download
+                            aria-label={`Download ${e.name} from this snapshot`}>
+                            <Icon name="download" size={16} /><span className="snapshot-dl-label"> Download</span>
                           </a>
                         )}
                       </td>
@@ -222,8 +248,9 @@ export function SnapshotView({
               </table>
             )}
             <p className="hint" style={{ marginTop: 12 }}>
-              Snapshots are taken by ZFS on the server, not by FileYard. To put one file back, open its
-              history in the current files and restore it from there.
+              Click a file to download it as it was. Several files or a folder download as one zip.
+              Snapshots are taken by ZFS on the server, not by FileYard; to put a file back, restore it
+              from its history in the current files.
             </p>
           </>
         )}

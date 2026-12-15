@@ -2002,6 +2002,315 @@
         }
       }
     },
+    "/api/spaces/{id}/snapshots": {
+      "get": {
+        "tags": [
+          "versions"
+        ],
+        "summary": "ZFS snapshots of a space",
+        "description": "Only on a space attached with `snapshots=1` (`Space.snapshots`); any other space answers 404. Listed afresh on each request, newest first. Read-only: nothing here creates or deletes a snapshot.",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "description": "Space id."
+          },
+          {
+            "name": "path",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            },
+            "description": "Path within the space; authorization is against the live space at this path."
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Snapshots, newest first.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "snapshots": {
+                      "type": "array",
+                      "items": {
+                        "$ref": "#/components/schemas/Snapshot"
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "503": {
+            "description": "Snapshots exist but the server cannot open them. Inside a container this is a bind mount without rslave propagation. Not the same as having no snapshots.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/spaces/{id}/snapshots/{snapshot}/files": {
+      "get": {
+        "tags": [
+          "versions"
+        ],
+        "summary": "A folder as it was in a snapshot",
+        "description": "The whole folder, not paged. Entries never carry thumbnails.",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "description": "Space id."
+          },
+          {
+            "name": "snapshot",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "description": "A name exactly as `GET .../snapshots` returned it, as one URL-encoded segment. Snapshot names often contain colons."
+          },
+          {
+            "name": "path",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            },
+            "description": "Path within the space; authorization is against the live space at this path."
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The folder.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "snapshot": {
+                      "$ref": "#/components/schemas/Snapshot"
+                    },
+                    "path": {
+                      "type": "string"
+                    },
+                    "entries": {
+                      "type": "array",
+                      "items": {
+                        "$ref": "#/components/schemas/Entry"
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "503": {
+            "description": "Snapshots exist but the server cannot open them. Inside a container this is a bind mount without rslave propagation. Not the same as having no snapshots.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/spaces/{id}/snapshots/{snapshot}/file": {
+      "get": {
+        "tags": [
+          "versions"
+        ],
+        "summary": "Download a file as it was in a snapshot",
+        "description": "Supports Range and If-Range like the live download.",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "description": "Space id."
+          },
+          {
+            "name": "snapshot",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "description": "A name exactly as `GET .../snapshots` returned it, as one URL-encoded segment. Snapshot names often contain colons."
+          },
+          {
+            "name": "path",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "description": "Path within the space; authorization is against the live space at this path."
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The file.",
+            "content": {
+              "application/octet-stream": {
+                "schema": {
+                  "type": "string",
+                  "format": "binary"
+                }
+              }
+            }
+          },
+          "206": {
+            "description": "The requested range."
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "503": {
+            "description": "Snapshots exist but the server cannot open them. Inside a container this is a bind mount without rslave propagation. Not the same as having no snapshots.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/spaces/{id}/snapshots/{snapshot}/zip": {
+      "post": {
+        "tags": [
+          "versions"
+        ],
+        "summary": "Download several paths from a snapshot as one zip",
+        "description": "Like the live zip: every path is authorized before the first byte, and the archive streams with no Content-Length. Named after the snapshot.",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "description": "Space id."
+          },
+          {
+            "name": "snapshot",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "description": "A name exactly as `GET .../snapshots` returned it, as one URL-encoded segment. Snapshot names often contain colons."
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "paths"
+                ],
+                "properties": {
+                  "paths": {
+                    "type": "array",
+                    "items": {
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "The archive.",
+            "content": {
+              "application/zip": {
+                "schema": {
+                  "type": "string",
+                  "format": "binary"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "503": {
+            "description": "Snapshots exist but the server cannot open them. Inside a container this is a bind mount without rslave propagation. Not the same as having no snapshots.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/spaces/{id}/versioning": {
       "get": {
         "tags": [
@@ -2684,6 +2993,22 @@
             "$ref": "#/components/schemas/Role"
           },
           "scannedAt": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "snapshots": {
+            "type": "boolean",
+            "description": "The space's ZFS snapshots are offered (an attach entry with snapshots=1). Whether they can be read is answered by listing them."
+          }
+        }
+      },
+      "Snapshot": {
+        "type": "object",
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "createdAt": {
             "type": "string",
             "format": "date-time"
           }

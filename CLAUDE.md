@@ -830,8 +830,16 @@ Operator hazards, none of which FileYard warns about:
 
 ## ZFS snapshots are read, never kept
 
-`internal/snapshot` serves an attached dataset's snapshots (`?snapshots=1` on
-the attach entry) as file history and as a read-only "space at that moment".
+`internal/snapshot` serves a dataset's snapshots as file history and as a
+read-only "space at that moment". Two switches turn it on: `?snapshots=1` on an
+attach entry, or `FILEYARD_SNAPSHOTS=zfs` for every local space, created ones
+included. Under the server-wide switch a space is only *marked* as having
+snapshots when `snapshot.Find` locates a dataset with a snapshot directory
+(cached a minute for created spaces, refreshed each discovery pass for
+attached ones), so a non-ZFS space never offers an empty history page. A
+created space can only have it when the data directory is a dataset root:
+ZFS puts `.zfs` at the root alone, and the container sees nothing above
+`/data`.
 Nothing about a snapshot is stored: they belong to sanoid, syncoid or an admin,
 are listed afresh per request, and FileYard never creates or deletes one --
 deleting a snapshot version is a 409. Rules that look fussy and are not:
@@ -1037,10 +1045,13 @@ These are real and currently unfinished. Do not describe them as working.
   admin panel but is not reported by `internal/selfcheck`.
 - **ZFS snapshot history** is tested against a faked `.zfs` tree, not yet
   against a real dataset through the HTTP API (only the container automount
-  was checked by hand). Not covered: created spaces, datasets nested inside a
+  was checked by hand; created spaces under `FILEYARD_SNAPSHOTS=zfs` not at
+  all on real ZFS). Not covered: datasets nested inside a
   space (their `.zfs` is hidden but not read), restoring from the Snapshots
   page (it downloads; restore is per file from its history), and anything but
-  Linux. The snapshot browse endpoints are not in the OpenAPI spec.
+  Linux. On Android, snapshot browsing and downloads compile and their
+  404 path passed `ProtocolTest` against a local server; the download test
+  skips without a real dataset, and none of it has run on a device.
 - **Restic repository detection: not built.** Intended: a folder with `config`
   plus `keys/`, `data/`, `index/` and `snapshots/` is recorded, not descended
   into, and shown with snapshot count, newest mtime and size, without ever

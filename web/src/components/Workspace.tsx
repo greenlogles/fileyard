@@ -5,6 +5,7 @@ import { Browser } from "./Browser";
 import { StoragePicker } from "./StoragePicker";
 import { TrashView } from "./TrashView";
 import { SnapshotView } from "./SnapshotView";
+import { SnapshotSpaces } from "./SnapshotSpaces";
 import { SearchView } from "./SearchView";
 import { AdminView } from "./AdminView";
 import { SettingsView } from "./SettingsView";
@@ -17,6 +18,7 @@ type View =
   | { kind: "files"; spaceId: string; path: string }
   | { kind: "trash"; spaceId: string }
   | { kind: "snapshots"; spaceId: string; snapshot: string; path: string }
+  | { kind: "snapshot-spaces" }
   | { kind: "search"; query: string }
   | { kind: "settings" }
   | { kind: "admin" };
@@ -34,6 +36,7 @@ function viewFromLocation(): View | null {
     }
     return { kind: "files", spaceId, path: new URLSearchParams(window.location.search).get("path") || "" };
   }
+  if (parts[0] === "snapshots") return { kind: "snapshot-spaces" };
   if (parts[0] === "search") return { kind: "search", query: new URLSearchParams(window.location.search).get("q") || "" };
   if (parts[0] === "settings") return { kind: "settings" };
   if (parts[0] === "admin") return { kind: "admin" };
@@ -53,6 +56,7 @@ function viewURL(view: View): string {
     const query = q.toString();
     return `/spaces/${encodeURIComponent(view.spaceId)}/snapshots${query ? `?${query}` : ""}`;
   }
+  if (view.kind === "snapshot-spaces") return "/snapshots";
   if (view.kind === "search") return `/search?q=${encodeURIComponent(view.query)}`;
   return view.kind === "settings" ? "/settings" : "/admin";
 }
@@ -158,7 +162,6 @@ export function Workspace({ user, onSignOut }: { user: User; onSignOut: () => vo
   }
 
   const activeSpaceId = view && "spaceId" in view ? view.spaceId : "";
-  const activeSpace = spaces.find((s) => s.id === activeSpaceId) ?? null;
 
   return (
     <div className="app">
@@ -203,6 +206,15 @@ export function Workspace({ user, onSignOut }: { user: User; onSignOut: () => vo
               </button>
             </div>
           ))}
+          {spaces.some((s) => s.snapshots) && (
+            <button
+              className={`nav-item${view?.kind === "snapshots" || view?.kind === "snapshot-spaces" ? " active" : ""}`}
+              onClick={() => go({ kind: "snapshot-spaces" })}
+            >
+              <Icon name="versions" />
+              <span className="grow">Snapshots</span>
+            </button>
+          )}
           <button className="nav-item" onClick={() => setNewSpaceOpen(true)}>
             <Icon name="plus" />
             <span className="grow">New space</span>
@@ -244,15 +256,6 @@ export function Workspace({ user, onSignOut }: { user: User; onSignOut: () => vo
               <Icon name="trash" />
               <span className="grow">Trash</span>
             </button>
-            {activeSpace?.snapshots && (
-              <button
-                className={`nav-item${view?.kind === "snapshots" ? " active" : ""}`}
-                onClick={() => go({ kind: "snapshots", spaceId: activeSpaceId, snapshot: "", path: "" })}
-              >
-                <Icon name="versions" />
-                <span className="grow">Snapshots</span>
-              </button>
-            )}
           </div>
         )}
 
@@ -346,6 +349,13 @@ export function Workspace({ user, onSignOut }: { user: User; onSignOut: () => vo
             path={view.path}
             onNavigate={(snap, p, replace) => go({ kind: "snapshots", spaceId: view.spaceId, snapshot: snap, path: p }, replace)}
             onOpenLive={(p) => go({ kind: "files", spaceId: view.spaceId, path: p })}
+            onBack={() => go({ kind: "snapshot-spaces" })}
+          />
+        )}
+        {view?.kind === "snapshot-spaces" && (
+          <SnapshotSpaces
+            spaces={spaces}
+            onOpen={(spaceId) => go({ kind: "snapshots", spaceId, snapshot: "", path: "" })}
           />
         )}
         {view?.kind === "trash" && (

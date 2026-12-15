@@ -253,6 +253,10 @@ type Config struct {
 	// Parsed by space.ParseAttach at startup, so a typo stops the server
 	// instead of leaving a backup target writable.
 	Attach string
+	// Snapshots turns on snapshot history for every local space whose folder
+	// is on a dataset with snapshots, created spaces included: "zfs", or ""
+	// / "off". Attach entries can still turn it on one at a time.
+	Snapshots string
 	// PersonalSpaces gives every new account its own space. Off suits an
 	// install where each user is given a named space through Attach, so a
 	// second, empty home space would only be clutter. Existing personal spaces
@@ -359,6 +363,7 @@ func LoadWith(args []string, register func(*flag.FlagSet)) (Config, error) {
 	envDur("FILEYARD_VERSION_RETENTION", &c.VersionRetention)
 	envBool("FILEYARD_MCP", &c.MCP)
 	envStr("FILEYARD_ATTACH", &c.Attach)
+	envStr("FILEYARD_SNAPSHOTS", &c.Snapshots)
 	envBool("FILEYARD_PERSONAL_SPACES", &c.PersonalSpaces)
 	envInt("FILEYARD_MCP_WORKERS", &c.MCPWorkers)
 	envInt64("FILEYARD_MCP_MAX_ANALYZE_BYTES", &c.MCPMaxAnalyzeBytes)
@@ -404,6 +409,7 @@ func LoadWith(args []string, register func(*flag.FlagSet)) (Config, error) {
 	fs.Int64Var(&c.PublicUploadMaxBytes, "public-upload-max-bytes", c.PublicUploadMaxBytes, "per-file anonymous drop-link cap, 0 for no extra limit")
 	fs.BoolVar(&c.MCP, "mcp", c.MCP, "expose the OAuth-protected remote MCP endpoint")
 	fs.StringVar(&c.Attach, "attach", c.Attach, "host folders to serve as spaces, e.g. /mnt/backups/*?readonly=1:/srv/media")
+	fs.StringVar(&c.Snapshots, "snapshots", c.Snapshots, "show filesystem snapshots as history for every space on one: zfs, or off")
 	fs.BoolVar(&c.PersonalSpaces, "personal-spaces", c.PersonalSpaces, "create a personal space for every new account")
 	fs.IntVar(&c.MCPWorkers, "mcp-workers", c.MCPWorkers, "concurrent MCP metadata and text extraction workers")
 	fs.Int64Var(&c.MCPMaxAnalyzeBytes, "mcp-max-analyze-bytes", c.MCPMaxAnalyzeBytes, "largest file analyzed for MCP search, 0 for unlimited")
@@ -553,6 +559,12 @@ func (c *Config) validate() error {
 	// on any storage the watcher cannot cover.
 	if c.RescanInterval < time.Minute {
 		return fmt.Errorf("rescan-interval must be at least 1m, got %s", c.RescanInterval)
+	}
+
+	switch c.Snapshots {
+	case "", "off", "zfs":
+	default:
+		return fmt.Errorf("unknown snapshots %q: want zfs or off", c.Snapshots)
 	}
 
 	if _, ok := apidocs.ParseMode(c.APIDocs); !ok {

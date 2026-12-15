@@ -104,7 +104,7 @@ func run(args []string) error {
 	if err := authSvc.ConfigureLoginAllowlist(cfg.LoginAllowCIDRs, cfg.LoginAllowPrivate); err != nil {
 		return err
 	}
-	spaceSvc := space.NewService(database, cfg.SpacesDir())
+	spaceSvc := space.NewService(database, cfg.SpacesDir()).WithSnapshots(cfg.Snapshots)
 	if cfg.Attach != "" {
 		entries, err := space.ParseAttach(cfg.Attach)
 		if err != nil {
@@ -115,7 +115,7 @@ func run(args []string) error {
 		}
 		spaceSvc.WithDiscovery(entries, cfg.CacheDir(), log)
 		for _, e := range entries {
-			log.Info("attach entry", "dir", e.Dir, "split", e.Split, "readonly", e.ReadOnly, "thumbs", !e.NoThumbs)
+			log.Info("attach entry", "dir", e.Dir, "split", e.Split, "readonly", e.ReadOnly, "thumbs", !e.NoThumbs, "snapshots", e.Snapshots)
 		}
 	}
 	idx := index.NewScanner(database, spaceSvc, log)

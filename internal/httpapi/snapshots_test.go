@@ -23,6 +23,7 @@ import (
 	"github.com/greenlogles/fileyard/internal/index"
 	"github.com/greenlogles/fileyard/internal/snapshot"
 	"github.com/greenlogles/fileyard/internal/space"
+	"github.com/greenlogles/fileyard/internal/storage"
 	"github.com/greenlogles/fileyard/internal/version"
 )
 
@@ -44,7 +45,7 @@ type session struct{ token, csrf string }
 //	new  (Dec 1):  docs/a.txt = "v2", shared/s.txt = "s1"
 //
 // The live file docs/a.txt is "live".
-func newSnapFixture(t *testing.T, attach string) *snapFixture {
+func newSnapFixture(t *testing.T, attach string, source ...string) *snapFixture {
 	t.Helper()
 	ctx := context.Background()
 	root := t.TempDir()
@@ -92,6 +93,9 @@ func newSnapFixture(t *testing.T, attach string) *snapFixture {
 	log := slog.New(slog.NewTextHandler(io.Discard, nil))
 	spaces := space.NewService(d, filepath.Join(root, "data", "spaces")).
 		WithDiscovery(entries, filepath.Join(root, "data", "cache"), log)
+	if len(source) > 0 {
+		spaces.WithSnapshots(source[0])
+	}
 	if _, err := spaces.Discover(ctx); err != nil {
 		t.Fatal(err)
 	}
@@ -304,6 +308,15 @@ func TestSnapshotsHonourFolderGrants(t *testing.T) {
 	}
 }
 
+// FILEYARD_SNAPSHOTS=zfs covers attached spaces too, without the option.
+func TestServerSnapshotsCoverAttachedSpaces(t *testing.T) {
+	f := newSnapFixture(t, "", "zfs")
+	w := f.do(t, f.owner, http.MethodGet, f.base()+"/snapshots", nil)
+	if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), `"new"`) {
+		t.Errorf("snapshots with FILEYARD_SNAPSHOTS=zfs = %d %s", w.Code, w.Body)
+	}
+}
+
 func TestSnapshotsAreOptIn(t *testing.T) {
 	f := newSnapFixture(t, "")
 	if w := f.do(t, f.owner, http.MethodGet, f.base()+"/snapshots", nil); w.Code != http.StatusNotFound {
@@ -312,5 +325,115 @@ func TestSnapshotsAreOptIn(t *testing.T) {
 	w := f.do(t, f.owner, http.MethodGet, f.base()+"/versions?path=docs/a.txt", nil)
 	if strings.Contains(w.Body.String(), `"zfs"`) || strings.Contains(w.Body.String(), `"snapshots"`) {
 		t.Errorf("versions without the attach option mention snapshots: %s", w.Body)
+	}
+}
+
+// TestCreatedSpaceSnapshots covers FILEYARD_SNAPSHOTS=zfs: a space created
+// under <data>/spaces, where the data directory is the dataset, has its
+// snapshots beside its built-in versions, and nothing else in the data
+// directory is reachable through them.
+func TestCreatedSpaceSnapshots(t *testing.T) {
+	for _, tc := range []struct {
+		source string
+		on     bool
+	}{{"zfs", true}, {"", false}, {"off", false}} {
+		t.Run("source="+tc.source, func(t *testing.T) {
+			ctx := context.Background()
+			data := filepath.Join(t.TempDir(), "data")
+			t.Cleanup(snapshot.FakeMountpoint(data))
+
+			d := dbtest.Open(t)
+			as := auth.NewService(d)
+			owner, err := as.CreateUser(ctx, "owner@example.com", "password123", "Owner", false)
+			if err != nil {
+				t.Fatal(err)
+			}
+			spaces := space.NewService(d, filepath.Join(data, "spaces")).WithSnapshots(tc.source)
+			sp, err := spaces.Create(ctx, "Alex AI", owner.ID, false)
+			if err != nil {
+				t.Fatal(err)
+			}
+			live := filepath.Join(data, "spaces", sp.Slug)
+			write := func(p, body string, mt time.Time) {
+				t.Helper()
+				if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(p, []byte(body), 0o644); err != nil {
+					t.Fatal(err)
+				}
+				os.Chtimes(p, mt, mt)
+			}
+			nov := time.Date(2026, 11, 1, 0, 0, 0, 0, time.UTC)
+			snap := filepath.Join(data, ".zfs", "snapshot", "old")
+			write(filepath.Join(snap, "spaces", sp.Slug, "docs", "a.txt"), "v1", nov.Add(-time.Hour))
+			write(filepath.Join(snap, "spaces", sp.Slug, ".yf", "versions", "x"), "sidecar", nov)
+			write(filepath.Join(snap, "fileyard.db"), "database", nov)
+			os.Chtimes(snap, nov, nov)
+
+			// A built-in version from .yf, then the live file.
+			write(filepath.Join(live, "docs", "a.txt"), "built-in", time.Now().Add(-time.Hour))
+			versions := version.NewService(d, version.Policy{})
+			backend, err := spaces.Backend(ctx, sp.ID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			root, err := backend.(storage.RootedLocalTree).OpenRoot()
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := versions.Capture(ctx, sp.ID, root, "docs/a.txt", owner.ID); err != nil {
+				t.Fatal(err)
+			}
+			root.Close()
+			write(filepath.Join(live, "docs", "a.txt"), "live", time.Now().Add(-time.Minute))
+
+			log := slog.New(slog.NewTextHandler(io.Discard, nil))
+			idx := index.NewScanner(d, spaces, log)
+			h := New(Deps{
+				Config: config.Config{}, Log: log, Auth: as, Spaces: spaces,
+				Files: files.NewService(spaces, idx, 0), Index: idx, Versions: versions, UI: http.NotFoundHandler(),
+			}).Handler()
+			tok, s, err := as.CreateSession(ctx, owner.ID, "test", "127.0.0.1")
+			if err != nil {
+				t.Fatal(err)
+			}
+			f := &snapFixture{h: h, spaceID: sp.ID, owner: session{tok, s.CSRFToken}}
+
+			w := f.do(t, f.owner, http.MethodGet, "/api/spaces", nil)
+			if got := strings.Contains(w.Body.String(), `"snapshots":true`); got != tc.on {
+				t.Errorf("space list offers snapshots = %v, want %v: %s", got, tc.on, w.Body)
+			}
+			w = f.do(t, f.owner, http.MethodGet, f.base()+"/snapshots", nil)
+			if !tc.on {
+				if w.Code != http.StatusNotFound {
+					t.Errorf("snapshots while off = %d, want 404", w.Code)
+				}
+				return
+			}
+			if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), `"old"`) {
+				t.Fatalf("snapshots = %d %s", w.Code, w.Body)
+			}
+
+			// The snapshot is rooted at the space, not the data directory.
+			w = f.do(t, f.owner, http.MethodGet, f.base()+"/snapshots/old/files?path=", nil)
+			if body := w.Body.String(); w.Code != http.StatusOK || !strings.Contains(body, `"docs"`) ||
+				strings.Contains(body, ".yf") || strings.Contains(body, "fileyard.db") {
+				t.Errorf("snapshot root = %d %s; want docs only", w.Code, body)
+			}
+			for _, p := range []string{"../fileyard.db", ".yf/versions/x"} {
+				w = f.do(t, f.owner, http.MethodGet, f.base()+"/snapshots/old/file?path="+url.QueryEscape(p), nil)
+				if w.Code == http.StatusOK {
+					t.Errorf("snapshot file %q = 200 %q, want a refusal", p, w.Body)
+				}
+			}
+
+			// History holds both: the .yf version and the snapshot copy.
+			w = f.do(t, f.owner, http.MethodGet, f.base()+"/versions?path=docs/a.txt", nil)
+			body := w.Body.String()
+			if w.Code != http.StatusOK || !strings.Contains(body, `"source":"fileyard"`) || !strings.Contains(body, `"source":"zfs"`) {
+				t.Errorf("history = %d %s; want a fileyard and a zfs version", w.Code, body)
+			}
+		})
 	}
 }
