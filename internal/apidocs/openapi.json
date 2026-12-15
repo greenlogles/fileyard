@@ -1762,7 +1762,7 @@
           "versions"
         ],
         "summary": "Previous copies of a file",
-        "description": "Only for spaces whose storage supports it. An object-store space has no version history, because overwriting a key leaves no moment at which the old bytes are still linkable; use bucket versioning there.",
+        "description": "Only for spaces whose storage supports it. An object-store space has no version history, because overwriting a key leaves no moment at which the old bytes are still linkable; use bucket versioning there.\n\nOn a space attached with `snapshots=1`, copies found in the dataset's ZFS snapshots are listed too, with `source: \"zfs\"`. They are read live, never stored, and cannot be deleted through this API. `snapshots` says whether that part of the list is complete: `problem` is set when snapshots exist but could not be read, which is not the same as having no history.",
         "parameters": [
           {
             "name": "id",
@@ -1789,9 +1789,43 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "type": "array",
-                  "items": {
-                    "$ref": "#/components/schemas/Version"
+                  "type": "object",
+                  "properties": {
+                    "versions": {
+                      "type": "array",
+                      "items": {
+                        "$ref": "#/components/schemas/Version"
+                      }
+                    },
+                    "enabled": {
+                      "type": "boolean",
+                      "description": "Whether FileYard keeps versions of this space's files."
+                    },
+                    "note": {
+                      "type": "string",
+                      "description": "What the list can and cannot contain, in a sentence for the user."
+                    },
+                    "snapshots": {
+                      "type": "object",
+                      "description": "Present only on a space with ZFS snapshot history.",
+                      "properties": {
+                        "enabled": {
+                          "type": "boolean"
+                        },
+                        "partial": {
+                          "type": "boolean",
+                          "description": "The search stopped before the oldest snapshot (a cap on count and time); older copies may exist."
+                        },
+                        "unreadable": {
+                          "type": "integer",
+                          "description": "Snapshots in which the file exists but the server may not read it."
+                        },
+                        "problem": {
+                          "type": "string",
+                          "description": "Why snapshot copies are missing from the list, when they are."
+                        }
+                      }
+                    }
                   }
                 }
               }
@@ -1902,6 +1936,16 @@
           },
           "404": {
             "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "description": "The version is in a ZFS snapshot. Snapshots are managed outside FileYard and are never deleted by it.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
           }
         }
       }
@@ -1954,6 +1998,315 @@
           },
           "404": {
             "$ref": "#/components/responses/NotFound"
+          }
+        }
+      }
+    },
+    "/api/spaces/{id}/snapshots": {
+      "get": {
+        "tags": [
+          "versions"
+        ],
+        "summary": "ZFS snapshots of a space",
+        "description": "Only on a space attached with `snapshots=1` (`Space.snapshots`); any other space answers 404. Listed afresh on each request, newest first. Read-only: nothing here creates or deletes a snapshot.",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "description": "Space id."
+          },
+          {
+            "name": "path",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            },
+            "description": "Path within the space; authorization is against the live space at this path."
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Snapshots, newest first.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "snapshots": {
+                      "type": "array",
+                      "items": {
+                        "$ref": "#/components/schemas/Snapshot"
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "503": {
+            "description": "Snapshots exist but the server cannot open them. Inside a container this is a bind mount without rslave propagation. Not the same as having no snapshots.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/spaces/{id}/snapshots/{snapshot}/files": {
+      "get": {
+        "tags": [
+          "versions"
+        ],
+        "summary": "A folder as it was in a snapshot",
+        "description": "The whole folder, not paged. Entries never carry thumbnails.",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "description": "Space id."
+          },
+          {
+            "name": "snapshot",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "description": "A name exactly as `GET .../snapshots` returned it, as one URL-encoded segment. Snapshot names often contain colons."
+          },
+          {
+            "name": "path",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            },
+            "description": "Path within the space; authorization is against the live space at this path."
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The folder.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "snapshot": {
+                      "$ref": "#/components/schemas/Snapshot"
+                    },
+                    "path": {
+                      "type": "string"
+                    },
+                    "entries": {
+                      "type": "array",
+                      "items": {
+                        "$ref": "#/components/schemas/Entry"
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "503": {
+            "description": "Snapshots exist but the server cannot open them. Inside a container this is a bind mount without rslave propagation. Not the same as having no snapshots.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/spaces/{id}/snapshots/{snapshot}/file": {
+      "get": {
+        "tags": [
+          "versions"
+        ],
+        "summary": "Download a file as it was in a snapshot",
+        "description": "Supports Range and If-Range like the live download.",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "description": "Space id."
+          },
+          {
+            "name": "snapshot",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "description": "A name exactly as `GET .../snapshots` returned it, as one URL-encoded segment. Snapshot names often contain colons."
+          },
+          {
+            "name": "path",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "description": "Path within the space; authorization is against the live space at this path."
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The file.",
+            "content": {
+              "application/octet-stream": {
+                "schema": {
+                  "type": "string",
+                  "format": "binary"
+                }
+              }
+            }
+          },
+          "206": {
+            "description": "The requested range."
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "503": {
+            "description": "Snapshots exist but the server cannot open them. Inside a container this is a bind mount without rslave propagation. Not the same as having no snapshots.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/spaces/{id}/snapshots/{snapshot}/zip": {
+      "post": {
+        "tags": [
+          "versions"
+        ],
+        "summary": "Download several paths from a snapshot as one zip",
+        "description": "Like the live zip: every path is authorized before the first byte, and the archive streams with no Content-Length. Named after the snapshot.",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "description": "Space id."
+          },
+          {
+            "name": "snapshot",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "description": "A name exactly as `GET .../snapshots` returned it, as one URL-encoded segment. Snapshot names often contain colons."
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "paths"
+                ],
+                "properties": {
+                  "paths": {
+                    "type": "array",
+                    "items": {
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "The archive.",
+            "content": {
+              "application/zip": {
+                "schema": {
+                  "type": "string",
+                  "format": "binary"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "503": {
+            "description": "Snapshots exist but the server cannot open them. Inside a container this is a bind mount without rslave propagation. Not the same as having no snapshots.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
           }
         }
       }
@@ -2642,6 +2995,22 @@
           "scannedAt": {
             "type": "string",
             "format": "date-time"
+          },
+          "snapshots": {
+            "type": "boolean",
+            "description": "The space's ZFS snapshots are offered (an attach entry with snapshots=1). Whether they can be read is answered by listing them."
+          }
+        }
+      },
+      "Snapshot": {
+        "type": "object",
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "createdAt": {
+            "type": "string",
+            "format": "date-time"
           }
         }
       },
@@ -2878,7 +3247,8 @@
         "type": "object",
         "properties": {
           "id": {
-            "type": "string"
+            "type": "string",
+            "description": "Opaque. A snapshot version's id encodes the snapshot and path; pass it back unchanged."
           },
           "path": {
             "type": "string"
@@ -2887,13 +3257,39 @@
             "type": "integer",
             "format": "int64"
           },
-          "capturedAt": {
+          "source": {
             "type": "string",
-            "format": "date-time"
+            "enum": [
+              "fileyard",
+              "zfs"
+            ],
+            "description": "`fileyard` for a copy kept when the file was replaced through FileYard, `zfs` for a copy in a ZFS snapshot."
           },
-          "actor": {
+          "createdAt": {
             "type": "string",
-            "description": "Who caused the overwrite, when known."
+            "format": "date-time",
+            "description": "When the copy was kept; for a snapshot copy, when the newest snapshot holding it was taken."
+          },
+          "replacedBy": {
+            "type": "string",
+            "description": "Who caused the overwrite, when known. Built-in versions only."
+          },
+          "method": {
+            "type": "string",
+            "description": "How a built-in version is stored: link, clone or copy."
+          },
+          "snapshot": {
+            "type": "string",
+            "description": "The newest snapshot holding this content. Snapshot versions only."
+          },
+          "snapshotCount": {
+            "type": "integer",
+            "description": "How many consecutive snapshots hold the same content. Snapshot versions only."
+          },
+          "modifiedAt": {
+            "type": "string",
+            "format": "date-time",
+            "description": "The file's modification time in the snapshot. Snapshot versions only."
           }
         }
       },

@@ -46,6 +46,12 @@ func TestCleanPath(t *testing.T) {
 		{"sidecar deeper", "Photos/.yf/thumb.jpg", "", ErrReservedName},
 		{"sidecar lookalike is allowed", ".yfx", ".yfx", nil},
 
+		// zfs snapshot directory
+		{"snapshot dir", ".zfs", "", ErrReservedName},
+		{"snapshot contents", ".zfs/snapshot/daily/a.txt", "", ErrReservedName},
+		{"nested dataset snapshot dir", "Photos/.zfs/snapshot", "", ErrReservedName},
+		{"snapshot lookalike is allowed", ".zfsx/a", ".zfsx/a", nil},
+
 		// windows portability
 		{"trailing space", "report ", "", ErrTrailingSpace},
 		{"trailing dot", "report.", "", ErrTrailingSpace},
@@ -138,6 +144,12 @@ func TestIsHidden(t *testing.T) {
 		"Photos":           false,
 		"":                 false,
 		"a/.yf":            false, // CleanPath rejects these before they reach here
+		".zfs":             true,
+		".zfs/snapshot/x":  true,
+		"a/.zfs":           true, // a nested dataset's own snapshot directory
+		"a/.zfs/snapshot":  true,
+		".zfsx":            false,
+		"a/b.zfs":          false,
 	}
 	for in, want := range tests {
 		if got := IsHidden(in); got != want {

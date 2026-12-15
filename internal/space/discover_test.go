@@ -27,6 +27,10 @@ func TestParseAttach(t *testing.T) {
 			{Raw: "/pool/devices/*?readonly=1", Dir: "/pool/devices", Split: true, ReadOnly: true},
 			{Raw: "/pool/apps/*?thumbs=0", Dir: "/pool/apps", Split: true, NoThumbs: true},
 		}},
+		{in: "/shares/*?snapshots=1", want: []AttachEntry{
+			{Raw: "/shares/*?snapshots=1", Dir: "/shares", Split: true, Snapshots: true},
+		}},
+		{in: "/a?snapshot=1", wantErr: true},
 		{in: " /a/ : /b ", want: []AttachEntry{{Raw: "/a/", Dir: "/a"}, {Raw: "/b", Dir: "/b"}}},
 		{in: "relative/dir", wantErr: true},
 		{in: "/", wantErr: true},
@@ -199,7 +203,7 @@ func (f *discFixture) spaceAt(t *testing.T, p string) *Space {
 }
 
 func TestDiscoverAssignsEverythingToTheOnlyUser(t *testing.T) {
-	f := newDiscFixture(t, func(dev, apps string) string { return dev + "/*?readonly=1:" + apps + "/*?thumbs=0" })
+	f := newDiscFixture(t, func(dev, apps string) string { return dev + "/*?readonly=1:" + apps + "/*?thumbs=0&snapshots=1" })
 	st := f.discover(t)
 	if st[0].Folders != 2 || st[1].Folders != 1 {
 		t.Fatalf("folders = %d, %d; want 2, 1 (hidden, lost+found and files skipped)", st[0].Folders, st[1].Folders)
@@ -216,8 +220,11 @@ func TestDiscoverAssignsEverythingToTheOnlyUser(t *testing.T) {
 		t.Errorf("laptop.ReadOnly = %q, want %q", laptop.ReadOnly, ReadOnlyServer)
 	}
 	immich := f.spaceAt(t, filepath.Join(f.apps, "immich"))
-	if immich == nil || immich.ReadOnly != "" || !immich.NoThumbs {
-		t.Fatalf("immich = %+v, want writable with thumbnails off", immich)
+	if immich == nil || immich.ReadOnly != "" || !immich.NoThumbs || !immich.Snapshots {
+		t.Fatalf("immich = %+v, want writable with thumbnails off and snapshots on", immich)
+	}
+	if laptop.Snapshots {
+		t.Error("laptop.Snapshots = true; its entry did not ask for them")
 	}
 	if f.svc.Thumbnails(immich.ID) {
 		t.Error("Thumbnails(immich) = true, want false")

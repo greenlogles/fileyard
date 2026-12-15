@@ -71,6 +71,7 @@ class DownloadWorker(context: Context, params: WorkerParameters) : CoroutineWork
         }
         if (paths.isEmpty()) return@withContext fail("Nothing to download")
         val mimeType = inputData.getString(KEY_MIME).orEmpty()
+        val snapshot = inputData.getString(KEY_SNAPSHOT).orEmpty()
 
         try {
             setForeground(foreground(0, -1))
@@ -96,8 +97,8 @@ class DownloadWorker(context: Context, params: WorkerParameters) : CoroutineWork
         }
 
         try {
-            if (zip) fetch.zip(spaceId, paths, part, { isStopped }, progress)
-            else fetch.file(spaceId, paths.single(), part, { isStopped }, progress)
+            if (zip) fetch.zip(spaceId, paths, part, { isStopped }, snapshot, progress)
+            else fetch.file(spaceId, paths.single(), part, { isStopped }, snapshot, progress)
             // Stopped for a lost network or by the OS: keep the partial file
             // for the retry. A user cancel is cleaned up by [sweep].
             if (isStopped) return@withContext Result.retry()
@@ -184,14 +185,22 @@ class DownloadWorker(context: Context, params: WorkerParameters) : CoroutineWork
         private const val KEY_PATH = "path"
         private const val KEY_MIME = "mime"
         private const val KEY_ZIP = "zip"
+        /** A ZFS snapshot to read from; absent for the live space. */
+        private const val KEY_SNAPSHOT = "snapshot"
 
         private const val CHANNEL = "downloads-progress"
         private const val FOREGROUND_ID_BASE = 20_000
         private const val UPDATE_MS = 500L
         private const val MAX_ATTEMPTS = 8
 
-        fun file(context: Context, spaceId: String, path: String, name: String, mimeType: String) {
-            val request = request(name, workDataOf(KEY_SPACE to spaceId, KEY_PATH to path, KEY_NAME to name, KEY_MIME to mimeType))
+        fun file(context: Context, spaceId: String, path: String, name: String, mimeType: String, snapshot: String = "") {
+            val request = request(
+                name,
+                workDataOf(
+                    KEY_SPACE to spaceId, KEY_PATH to path, KEY_NAME to name, KEY_MIME to mimeType,
+                    KEY_SNAPSHOT to snapshot,
+                ),
+            )
             WorkManager.getInstance(context).enqueue(request)
         }
 
@@ -200,10 +209,13 @@ class DownloadWorker(context: Context, params: WorkerParameters) : CoroutineWork
          * input data: WorkManager caps input data at 10 KB, which a selection
          * of a few hundred files passes.
          */
-        fun zip(context: Context, spaceId: String, paths: List<String>, name: String) {
+        fun zip(context: Context, spaceId: String, paths: List<String>, name: String, snapshot: String = "") {
             val request = request(
                 name,
-                workDataOf(KEY_SPACE to spaceId, KEY_NAME to name, KEY_MIME to "application/zip", KEY_ZIP to true),
+                workDataOf(
+                    KEY_SPACE to spaceId, KEY_NAME to name, KEY_MIME to "application/zip", KEY_ZIP to true,
+                    KEY_SNAPSHOT to snapshot,
+                ),
             )
             pathsFile(context, request.id).apply { parentFile?.mkdirs() }.writeText(paths.joinToString("\n"))
             WorkManager.getInstance(context).enqueue(request)

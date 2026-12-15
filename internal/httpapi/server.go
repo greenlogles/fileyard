@@ -32,6 +32,7 @@ import (
 	"github.com/greenlogles/fileyard/internal/selfcheck"
 	"github.com/greenlogles/fileyard/internal/settings"
 	"github.com/greenlogles/fileyard/internal/share"
+	"github.com/greenlogles/fileyard/internal/snapshot"
 	"github.com/greenlogles/fileyard/internal/space"
 	"github.com/greenlogles/fileyard/internal/storage"
 	"github.com/greenlogles/fileyard/internal/thumb"
@@ -254,6 +255,10 @@ func (s *Server) Handler() http.Handler {
 	authed.HandleFunc("GET /api/spaces/{id}/versions/{versionId}", s.handleDownloadVersion)
 	authed.HandleFunc("POST /api/spaces/{id}/versions/{versionId}/restore", s.handleRestoreVersion)
 	authed.HandleFunc("DELETE /api/spaces/{id}/versions/{versionId}", s.handleDeleteVersion)
+	authed.HandleFunc("GET /api/spaces/{id}/snapshots", s.handleListSnapshots)
+	authed.HandleFunc("GET /api/spaces/{id}/snapshots/{snapshot}/files", s.handleSnapshotFiles)
+	authed.HandleFunc("GET /api/spaces/{id}/snapshots/{snapshot}/file", s.handleSnapshotFile)
+	authed.HandleFunc("POST /api/spaces/{id}/snapshots/{snapshot}/zip", s.handleSnapshotZip)
 	authed.HandleFunc("GET /api/spaces/{id}/versioning", s.handleGetSpaceVersioning)
 	authed.HandleFunc("PUT /api/spaces/{id}/versioning", s.handleSetSpaceVersioning)
 
@@ -821,6 +826,18 @@ func (s *Server) writeServiceErr(w http.ResponseWriter, r *http.Request, err err
 		errors.Is(err, files.ErrUploadNotFound), errors.Is(err, share.ErrNotFound),
 		errors.Is(err, storage.ErrEscape), errors.Is(err, storage.ErrSymlink):
 		writeErr(w, http.StatusNotFound, "not found")
+	// Snapshot errors may wrap an *fs.PathError naming a host path, so each
+	// answers with its sentinel's text, never err.Error().
+	case errors.Is(err, space.ErrSnapshotsOff):
+		writeErr(w, http.StatusNotFound, space.ErrSnapshotsOff.Error())
+	case errors.Is(err, snapshot.ErrNone):
+		writeErr(w, http.StatusNotFound, snapshot.ErrNone.Error())
+	case errors.Is(err, snapshot.ErrNoSuchSnapshot):
+		writeErr(w, http.StatusNotFound, snapshot.ErrNoSuchSnapshot.Error())
+	case errors.Is(err, snapshot.ErrNotInSnapshot):
+		writeErr(w, http.StatusNotFound, snapshot.ErrNotInSnapshot.Error())
+	case errors.Is(err, snapshot.ErrUnreachable):
+		writeErr(w, http.StatusServiceUnavailable, snapshot.ErrUnreachable.Error())
 	case errors.Is(err, files.ErrExists):
 		writeErr(w, http.StatusConflict, "something already exists at that path")
 	case errors.Is(err, files.ErrConflict):

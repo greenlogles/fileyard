@@ -22,6 +22,7 @@ export function VersionHistory({
   const [versions, setVersions] = useState<Version[]>([]);
   const [enabled, setEnabled] = useState(true);
   const [note, setNote] = useState("");
+  const [snapshots, setSnapshots] = useState<Awaited<ReturnType<typeof api.listVersions>>["snapshots"]>();
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
   const [busy, setBusy] = useState("");
@@ -34,6 +35,7 @@ export function VersionHistory({
       setVersions(res.versions ?? []);
       setEnabled(res.enabled);
       setNote(res.note || "");
+      setSnapshots(res.snapshots);
       setError("");
     } catch (err: any) {
       setError(err.message || "Could not read the history of this file");
@@ -47,10 +49,15 @@ export function VersionHistory({
   if (!entry) return null;
 
   async function restore(v: Version) {
-    if (!confirm(
-      `Replace ${entry!.name} with the version from ${formatDate(v.createdAt)}?\n\n` +
-      `The current contents are kept as a version first, so this can be undone.`,
-    )) return;
+    const from = v.source === "zfs"
+      ? `the copy in snapshot ${v.snapshot} (${formatDate(v.createdAt)})`
+      : `the version from ${formatDate(v.createdAt)}`;
+    // Only true when versioning is on: with it off, nothing keeps the bytes
+    // being replaced, and saying otherwise is the confident wrong answer.
+    const keep = enabled
+      ? "The current contents are kept as a version first, so this can be undone."
+      : "Versioning is off for this space, so the current contents will not be kept.";
+    if (!confirm(`Replace ${entry!.name} with ${from}?\n\n${keep}`)) return;
     setBusy(v.id);
     try {
       await api.restoreVersion(spaceId, v.id);
@@ -86,6 +93,23 @@ export function VersionHistory({
         </div>
       )}
 
+      {snapshots?.problem && (
+        <div className="banner warn" style={{ display: "block" }}>
+          Copies from ZFS snapshots are missing from this list. {snapshots.problem}
+        </div>
+      )}
+      {snapshots?.partial && (
+        <div className="banner info" style={{ display: "block" }}>
+          Only the most recent snapshots were searched; older copies may exist.
+        </div>
+      )}
+      {!!snapshots?.unreadable && (
+        <div className="banner info" style={{ display: "block" }}>
+          {snapshots.unreadable} snapshot{snapshots.unreadable === 1 ? " holds" : "s hold"} a copy
+          the server is not allowed to read.
+        </div>
+      )}
+
       {loading ? (
         <div style={{ padding: 20, textAlign: "center" }}><span className="spin" /></div>
       ) : versions.length === 0 ? (
@@ -98,14 +122,21 @@ export function VersionHistory({
         <>
           <table className="table">
             <thead>
-              <tr><th>Replaced</th><th>Size</th><th>By</th><th></th></tr>
+              <tr><th>When</th><th>Size</th><th>From</th><th></th></tr>
             </thead>
             <tbody>
               {versions.map((v) => (
                 <tr key={v.id}>
                   <td style={{ whiteSpace: "nowrap" }}>{formatDate(v.createdAt)}</td>
                   <td>{formatBytes(v.size)}</td>
-                  <td>{v.replacedBy || <span className="hint">&mdash;</span>}</td>
+                  <td>
+                    {v.source === "zfs" ? (
+                      <span title={v.snapshotCount && v.snapshotCount > 1
+                        ? `The same content is in ${v.snapshotCount} snapshots; this is the newest.` : undefined}>
+                        ZFS snapshot <span className="hint">{v.snapshot}</span>
+                      </span>
+                    ) : v.replacedBy ? `Replaced by ${v.replacedBy}` : <span className="hint">&mdash;</span>}
+                  </td>
                   <td style={{ textAlign: "right", whiteSpace: "nowrap" }}>
                     <a className="btn sm" href={api.versionDownloadURL(spaceId, v.id)}>Download</a>{" "}
                     {canEdit && (
@@ -114,10 +145,12 @@ export function VersionHistory({
                           onClick={() => void restore(v)}>
                           {busy === v.id ? <span className="spin" /> : "Restore"}
                         </button>{" "}
-                        <button className="btn sm danger" disabled={busy === v.id}
-                          onClick={() => void remove(v)}>
-                          Delete
-                        </button>
+                        {v.source !== "zfs" && (
+                          <button className="btn sm danger" disabled={busy === v.id}
+                            onClick={() => void remove(v)}>
+                            Delete
+                          </button>
+                        )}
                       </>
                     )}
                   </td>

@@ -416,6 +416,11 @@ func (r *Runner) checkSpaceTree(ctx context.Context, name, root string) Check {
 			}
 			return nil
 		}
+		if d.IsDir() && d.Name() == vfs.SnapshotDir && p != root {
+			// Snapshots are read-only by design; probing them for writes
+			// would report every folder of every snapshot as a problem.
+			return filepath.SkipDir
+		}
 		if d.IsDir() {
 			// Creating a file is the only dependable writability test: mode bits
 			// do not account for ACLs, read-only mounts, or a filesystem that ran

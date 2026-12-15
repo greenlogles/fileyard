@@ -124,7 +124,8 @@ private fun App() {
                     label = { Text("Sync") },
                 )
                 NavigationBarItem(
-                    selected = current is Screen.Home || current is Screen.Browse,
+                    selected = current is Screen.Home || current is Screen.Browse ||
+                        current is Screen.Snapshots || current is Screen.SnapshotBrowse,
                     onClick = { vm.openFiles() },
                     icon = { Icon(Icons.Outlined.Folder, contentDescription = null) },
                     label = { Text("Files") },
@@ -147,6 +148,14 @@ private fun App() {
                     SettingsScreen(vm, onRequestPermissions = { permissions.launch(mediaPermissions()) }, onBack = { vm.closeSettings() })
                 }
                 is Screen.Sync -> SyncScreen(vm, onChooseVault = { vaultPicker.launch(null) })
+                is Screen.Snapshots -> {
+                    BackHandler { vm.openFiles() }
+                    SnapshotsScreen(vm)
+                }
+                is Screen.SnapshotBrowse -> {
+                    BackHandler { vm.snapshotBack() }
+                    SnapshotBrowseScreen(vm, screen.space, screen.snapshot, screen.path)
+                }
                 is Screen.Browse -> {
                     // Built here rather than alongside the view model: a client cannot
                     // be constructed before there is a server address, and on first

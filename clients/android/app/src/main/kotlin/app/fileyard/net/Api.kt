@@ -17,6 +17,12 @@ data class Space(
     val backend: String,
     val isPersonal: Boolean,
     val role: String,
+    /**
+     * The server shows this space's ZFS snapshots (an attach entry with
+     * snapshots=1). Whether they can actually be read is answered when they
+     * are listed, not here.
+     */
+    val snapshots: Boolean = false,
 ) {
     companion object {
         fun from(o: JSONObject) = Space(
@@ -26,6 +32,21 @@ data class Space(
             backend = o.optString("backend", "local"),
             isPersonal = o.optBoolean("isPersonal"),
             role = o.optString("role"),
+            snapshots = o.optBoolean("snapshots"),
+        )
+    }
+}
+
+/** One ZFS snapshot of a space's dataset. Read-only; the server never creates or deletes one. */
+data class Snapshot(
+    val name: String,
+    /** ISO-8601, when the snapshot was taken. */
+    val createdAt: String,
+) {
+    companion object {
+        fun from(o: JSONObject) = Snapshot(
+            name = o.optString("name"),
+            createdAt = o.optString("createdAt"),
         )
     }
 }

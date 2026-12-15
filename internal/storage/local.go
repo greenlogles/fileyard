@@ -118,6 +118,22 @@ func NewLocalAt(root string, opt LocalOptions) (*Local, error) {
 	return l, nil
 }
 
+// NewSnapshotView opens a frozen copy of a tree, such as a ZFS snapshot, for
+// reading only. Unlike NewLocalAt it needs no scratch directory: nothing is
+// cached for a snapshot, so callers list, stat, open and walk it and nothing
+// else. Every read still goes through os.Root, so a symlink inside the
+// snapshot cannot lead out of it.
+func NewSnapshotView(root string) (*Local, error) {
+	fi, err := os.Stat(root)
+	if err != nil {
+		return nil, fmt.Errorf("open snapshot %q: %w", root, err)
+	}
+	if !fi.IsDir() {
+		return nil, fmt.Errorf("open snapshot %q: %w", root, ErrNotDir)
+	}
+	return &Local{root: root, readOnly: true}, nil
+}
+
 func (l *Local) Root() string { return l.root }
 
 // ReadOnly reports whether this backend refuses writes.

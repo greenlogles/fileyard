@@ -39,6 +39,14 @@ export interface Space {
   // user cannot write the folder). Absent when writable.
   readOnly?: "server" | "mount" | "permission";
   noThumbs?: boolean;
+  // The attach entry turned on ZFS snapshot history (snapshots=1). Whether
+  // the snapshots can actually be read is answered per request.
+  snapshots?: boolean;
+}
+
+export interface Snapshot {
+  name: string;
+  createdAt: string;
 }
 
 export function readOnlyReason(sp: Space): string {
@@ -588,11 +596,18 @@ export const api = {
   listVersions: (spaceId: string, path: string) =>
     request<{
       versions: {
-        id: string; path: string; size: number;
-        method: string; createdAt: string; replacedBy?: string;
+        id: string; path: string; size: number; createdAt: string;
+        // "fileyard": kept when the file was replaced through FileYard.
+        // "zfs": found in a ZFS snapshot; never deletable from here.
+        source?: "fileyard" | "zfs";
+        method?: string; replacedBy?: string;
+        snapshot?: string; snapshotCount?: number; modifiedAt?: string;
       }[] | null;
       enabled: boolean;
       note: string;
+      // Present on spaces with snapshot history. problem means snapshot
+      // copies are missing from the list, which is not "no history".
+      snapshots?: { enabled: boolean; partial?: boolean; unreadable?: number; problem?: string };
     }>("GET", `/api/spaces/${spaceId}/versions?path=${encodeURIComponent(path)}`),
   versionDownloadURL: (spaceId: string, versionId: string) =>
     `/api/spaces/${spaceId}/versions/${versionId}?path=`,
@@ -600,6 +615,15 @@ export const api = {
     request<unknown>("POST", `/api/spaces/${spaceId}/versions/${versionId}/restore?path=`),
   deleteVersion: (spaceId: string, versionId: string) =>
     request<void>("DELETE", `/api/spaces/${spaceId}/versions/${versionId}?path=`),
+  // --- ZFS snapshots, read-only
+  listSnapshots: (spaceId: string, path: string) =>
+    request<{ snapshots: Snapshot[] | null }>(
+      "GET", `/api/spaces/${spaceId}/snapshots?path=${encodeURIComponent(path)}`),
+  listSnapshotFiles: (spaceId: string, snapshot: string, path: string) =>
+    request<{ snapshot: Snapshot; path: string; entries: Entry[] | null }>(
+      "GET", `/api/spaces/${spaceId}/snapshots/${encodeURIComponent(snapshot)}/files?path=${encodeURIComponent(path)}`),
+  snapshotFileURL: (spaceId: string, snapshot: string, path: string) =>
+    `/api/spaces/${spaceId}/snapshots/${encodeURIComponent(snapshot)}/file?path=${encodeURIComponent(path)}`,
   spaceVersioning: (spaceId: string) =>
     request<{
       override: boolean | null; serverDefault: boolean; effective: boolean;
@@ -694,7 +718,17 @@ export const api = {
 // The blob is materialized in memory, which is the accepted cost of not being
 // able to authenticate a bare <a href>.
 export async function downloadZip(spaceId: string, paths: string[]) {
-  const res = await fetch(`/api/spaces/${spaceId}/zip`, {
+  return postZip(`/api/spaces/${spaceId}/zip`, paths);
+}
+
+// downloadSnapshotZip is downloadZip from a snapshot: the archive holds the
+// files as they were, and is named after the snapshot.
+export async function downloadSnapshotZip(spaceId: string, snapshot: string, paths: string[]) {
+  return postZip(`/api/spaces/${spaceId}/snapshots/${encodeURIComponent(snapshot)}/zip`, paths);
+}
+
+async function postZip(endpoint: string, paths: string[]) {
+  const res = await fetch(endpoint, {
     method: "POST",
     headers: { "Content-Type": "application/json", "X-CSRF-Token": csrfToken },
     credentials: "same-origin",

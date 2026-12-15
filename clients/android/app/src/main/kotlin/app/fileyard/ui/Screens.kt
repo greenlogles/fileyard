@@ -37,6 +37,7 @@ import androidx.compose.material.icons.outlined.Description
 import androidx.compose.material.icons.automirrored.outlined.NoteAdd
 import androidx.compose.material.icons.outlined.DriveFolderUpload
 import androidx.compose.material.icons.outlined.Folder
+import androidx.compose.material.icons.outlined.History
 import androidx.compose.material.icons.automirrored.outlined.InsertDriveFile
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.automirrored.outlined.ArrowBack
@@ -721,6 +722,7 @@ fun BrowseScreen(
                         sortBy = vm.sortBy,
                         sortDescending = vm.sortDescending,
                         onSort = vm::sort,
+                        onSnapshots = if (space.snapshots) ({ vm.openSnapshotSpace(space, path) }) else null,
                     )
                 }
 
@@ -849,6 +851,7 @@ private fun BrowseTopBar(
     sortBy: SortBy,
     sortDescending: Boolean,
     onSort: (SortBy) -> Unit,
+    onSnapshots: (() -> Unit)? = null,
 ) {
     var sortMenuOpen by remember { mutableStateOf(false) }
     Row(
@@ -865,6 +868,11 @@ private fun BrowseTopBar(
                 modifier = Modifier.weight(1f).padding(horizontal = 4.dp),
             )
             IconButton(onClick = onOpenSearch) { Icon(Icons.Outlined.Search, contentDescription = "Search this space") }
+            if (onSnapshots != null) {
+                IconButton(onClick = onSnapshots) {
+                    Icon(Icons.Outlined.History, contentDescription = "This folder in earlier snapshots")
+                }
+            }
             Box {
                 IconButton(onClick = { sortMenuOpen = true }) { Icon(Icons.AutoMirrored.Outlined.Sort, contentDescription = "Sort") }
                 DropdownMenu(expanded = sortMenuOpen, onDismissRequest = { sortMenuOpen = false }) {
@@ -1012,6 +1020,24 @@ private fun FilesDrawer(vm: AppViewModel, currentSpaceId: String, onNavigate: ()
                             )
                         }
                     }
+                }
+            }
+            if (vm.spaces.any { it.snapshots }) {
+                Row(
+                    Modifier
+                        .fillMaxWidth()
+                        .clickable { vm.openSnapshots(); onNavigate() }
+                        .padding(horizontal = 20.dp, vertical = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    Icon(
+                        Icons.Outlined.History,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.size(20.dp),
+                    )
+                    Text("Snapshots", style = MaterialTheme.typography.bodyLarge)
                 }
             }
         }
@@ -1214,7 +1240,7 @@ private fun NameDialog(title: String, initial: String, label: String, onDismiss:
     )
 }
 
-private fun humanSize(bytes: Long): String {
+internal fun humanSize(bytes: Long): String {
     if (bytes < 1024) return "$bytes B"
     val units = listOf("KB", "MB", "GB", "TB")
     var value = bytes.toDouble() / 1024

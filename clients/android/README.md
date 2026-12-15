@@ -17,6 +17,10 @@ toolchain, or a second runtime to the APK.
   Uploads are resumable and survive the process being killed mid-file.
 - **Browsing.** Spaces, folders, server-rendered thumbnails, and tapping a file
   saves it to Downloads.
+- **ZFS snapshots.** For spaces the server attaches with `snapshots=1`:
+  "Snapshots" in the drawer lists them, and the history button in a folder opens
+  that folder as it was. Tap a file to save it as it was; a selection saves as
+  one zip. Read-only, and untested on a device.
 - **Share sheet.** "Send to FileYard" from any app puts files in `Shared/`.
 - **Full folder sync.** A user-selected Android document tree maps to either a
   folder in an existing space or the root of a new space. Every file is included,

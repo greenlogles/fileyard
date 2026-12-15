@@ -28,6 +28,7 @@ import app.fileyard.net.ApiException
 import app.fileyard.net.FileYardClient
 import app.fileyard.net.Entry
 import app.fileyard.net.SignIn
+import app.fileyard.net.Snapshot
 import app.fileyard.net.Space
 import app.fileyard.SortBy
 import app.fileyard.sortEntries
@@ -48,6 +49,10 @@ sealed interface Screen {
     data object Settings : Screen
     data object Sync : Screen
     data class Browse(val space: Space, val path: String) : Screen
+    /** Every space with ZFS snapshot history, and what was found for each. */
+    data object Snapshots : Screen
+    /** A space as it was in [snapshot]; null while its snapshots are being listed. */
+    data class SnapshotBrowse(val space: Space, val snapshot: Snapshot?, val path: String) : Screen
 }
 
 data class OpenRequest(val uri: Uri, val mimeType: String)
@@ -116,6 +121,19 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     var searchQuery by mutableStateOf("")
         private set
     var uploads by mutableStateOf<List<UploadProgress>>(emptyList())
+        private set
+
+    /**
+     * Per space id, its snapshots or why they could not be listed. A space
+     * missing from the map is still loading. Each space is asked on its own,
+     * so one unreadable dataset does not hide the others.
+     */
+    var snapshotSpaces by mutableStateOf<Map<String, Result<List<Snapshot>>>>(emptyMap())
+        private set
+    /** The snapshots of the space in [Screen.SnapshotBrowse], newest first. */
+    var spaceSnapshots by mutableStateOf<List<Snapshot>>(emptyList())
+        private set
+    var snapshotEntries by mutableStateOf<List<Entry>>(emptyList())
         private set
 
     /** [entries], narrowed to [searchQuery] and in the chosen order. What the file list actually shows. */
@@ -516,6 +534,80 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun cancelDownload(id: UUID) = DownloadWorker.cancel(getApplication(), id)
+
+    // ---- ZFS snapshots, read-only ----------------------------------------
+
+    fun openSnapshots() {
+        screen = Screen.Snapshots
+        selected = emptySet()
+        error = null
+        snapshotSpaces = emptyMap()
+        spaces.filter { it.snapshots }.forEach { space ->
+            viewModelScope.launch {
+                val result = withContext(Dispatchers.IO) { runCatching { client().snapshots(space.id) } }
+                snapshotSpaces = snapshotSpaces + (space.id to result)
+            }
+        }
+    }
+
+    /** Opens [space] at its newest snapshot. Navigates first, as [open] does. */
+    fun openSnapshotSpace(space: Space, path: String = "") {
+        screen = Screen.SnapshotBrowse(space, null, path)
+        spaceSnapshots = emptyList()
+        snapshotEntries = emptyList()
+        selected = emptySet()
+        work {
+            val list = client().snapshots(space.id)
+            spaceSnapshots = list
+            val newest = list.firstOrNull()
+            if (newest == null) {
+                error = "${space.name} has no snapshots yet."
+                return@work
+            }
+            if (screen != Screen.SnapshotBrowse(space, null, path)) return@work
+            screen = Screen.SnapshotBrowse(space, newest, path)
+            snapshotEntries = client().listSnapshot(space.id, newest.name, path)
+        }
+    }
+
+    fun openSnapshot(space: Space, snapshot: Snapshot, path: String) {
+        val target = Screen.SnapshotBrowse(space, snapshot, path)
+        screen = target
+        snapshotEntries = emptyList()
+        selected = emptySet()
+        work {
+            val fresh = client().listSnapshot(space.id, snapshot.name, path)
+            // Dropped if the user moved on while it loaded.
+            if (screen == target) snapshotEntries = fresh
+        }
+    }
+
+    /** Up a folder in the snapshot, or back to the list of spaces at its root. */
+    fun snapshotBack() {
+        val s = screen as? Screen.SnapshotBrowse ?: return
+        if (s.path.isNotEmpty() && s.snapshot != null) openSnapshot(s.space, s.snapshot, parentPath(s.path))
+        else openSnapshots()
+    }
+
+    fun downloadFromSnapshot(space: Space, snapshot: Snapshot, entry: Entry) {
+        DownloadWorker.file(getApplication(), space.id, entry.path, entry.name, entry.mimeType, snapshot.name)
+        notice = "Saving ${entry.name} to Downloads"
+    }
+
+    /** One selected file downloads as itself; anything more as one zip named after the snapshot. */
+    fun bulkDownloadFromSnapshot(space: Space, snapshot: Snapshot) {
+        val paths = selected.toList()
+        if (paths.isEmpty()) return
+        val only = paths.singleOrNull()?.let { p -> snapshotEntries.firstOrNull { it.path == p && !it.isDir } }
+        if (only != null) {
+            downloadFromSnapshot(space, snapshot, only)
+        } else {
+            val name = "${space.slug.ifEmpty { "fileyard" }}-${snapshot.name}.zip".replace(Regex("""[/\\:*?"<>|]"""), "-")
+            DownloadWorker.zip(getApplication(), space.id, paths, name, snapshot.name)
+            notice = "Saving $name to Downloads"
+        }
+        selected = emptySet()
+    }
 
     fun up() {
         val s = screen

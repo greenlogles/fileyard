@@ -14,6 +14,7 @@ import (
 
 	"github.com/greenlogles/fileyard/internal/auth"
 	"github.com/greenlogles/fileyard/internal/db"
+	"github.com/greenlogles/fileyard/internal/snapshot"
 	"github.com/greenlogles/fileyard/internal/storage"
 )
 
@@ -54,6 +55,7 @@ type attachState struct {
 	available bool
 	readOnly  string
 	noThumbs  bool
+	snapshots bool
 }
 
 // EntryStatus reports how one attach entry fared in the last pass.
@@ -128,6 +130,9 @@ func (s *Service) Thumbnails(spaceID string) bool {
 // space is never served writable before anyone has checked that it may be.
 func (s *Service) decorate(sp *Space) bool {
 	if sp.Origin != OriginDiscovered {
+		if s.zfsAll {
+			sp.Snapshots = s.createdOnDataset(sp)
+		}
 		return true
 	}
 	s.mu.RLock()
@@ -138,7 +143,43 @@ func (s *Service) decorate(sp *Space) bool {
 	}
 	sp.ReadOnly = st.readOnly
 	sp.NoThumbs = st.noThumbs
+	sp.Snapshots = st.snapshots
 	return true
+}
+
+// WithSnapshots applies FILEYARD_SNAPSHOTS. "zfs" offers snapshot history on
+// every local space whose folder turns out to be on a ZFS dataset with a
+// snapshot directory, created spaces included; anything else leaves it to
+// the attach entries.
+func (s *Service) WithSnapshots(source string) *Service {
+	s.zfsAll = source == "zfs"
+	return s
+}
+
+// zfsProbeTTL bounds how stale "this created space is on a dataset" may be.
+// A probe is a statfs and a few stats -- never a snapshot mount -- but it
+// runs while listing spaces, so it is not repeated on every request.
+const zfsProbeTTL = time.Minute
+
+type zfsProbe struct {
+	found bool
+	at    time.Time
+}
+
+// createdOnDataset reports whether a created space's folder is on a dataset
+// with snapshots. An S3 space has no folder there, so it never is.
+func (s *Service) createdOnDataset(sp *Space) bool {
+	s.zfsMu.Lock()
+	defer s.zfsMu.Unlock()
+	if p, ok := s.zfsSeen[sp.ID]; ok && time.Since(p.at) < zfsProbeTTL {
+		return p.found
+	}
+	_, err := snapshot.Find(filepath.Join(s.rootDir, sp.Slug))
+	if s.zfsSeen == nil {
+		s.zfsSeen = map[string]zfsProbe{}
+	}
+	s.zfsSeen[sp.ID] = zfsProbe{found: err == nil, at: time.Now()}
+	return err == nil
 }
 
 func (s *Service) visible(in []Space) []Space {
@@ -301,7 +342,11 @@ func (s *Service) discoverLocked(ctx context.Context) ([]EntryStatus, error) {
 				d.log.Info("discovered space is back", "space", k.name, "path", k.path)
 			}
 		}
-		st := attachState{available: true, noThumbs: e.NoThumbs}
+		st := attachState{available: true, noThumbs: e.NoThumbs, snapshots: e.Snapshots}
+		if !st.snapshots && s.zfsAll {
+			_, err := snapshot.Find(k.path)
+			st.snapshots = err == nil
+		}
 		switch {
 		case e.ReadOnly:
 			st.readOnly = ReadOnlyServer
@@ -663,4 +708,30 @@ func displayNames(paths []string) map[string]string {
 		out[p] = label(p, depth[p])
 	}
 	return out
+}
+
+// ErrSnapshotsOff means snapshot history is not turned on for the space:
+// neither its attach entry nor FILEYARD_SNAPSHOTS asked for it.
+var ErrSnapshotsOff = errors.New("snapshot history is not turned on for this space")
+
+// Snapshots returns the ZFS snapshots of a space's dataset. A discovered
+// space has them when its entry says snapshots=1 or FILEYARD_SNAPSHOTS=zfs
+// found its dataset; a created space only with FILEYARD_SNAPSHOTS=zfs.
+func (s *Service) Snapshots(ctx context.Context, spaceID string) (*snapshot.Set, error) {
+	s.mu.RLock()
+	st, discovered := s.attached[spaceID]
+	s.mu.RUnlock()
+	on := st.snapshots || (!discovered && s.zfsAll)
+	if !on {
+		return nil, ErrSnapshotsOff
+	}
+	b, err := s.Backend(ctx, spaceID)
+	if err != nil {
+		return nil, err
+	}
+	tree, ok := b.(storage.LocalTree)
+	if !ok {
+		return nil, ErrSnapshotsOff
+	}
+	return snapshot.Find(tree.Root())
 }
