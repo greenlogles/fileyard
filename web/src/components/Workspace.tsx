@@ -206,15 +206,6 @@ export function Workspace({ user, onSignOut }: { user: User; onSignOut: () => vo
               </button>
             </div>
           ))}
-          {spaces.some((s) => s.snapshots) && (
-            <button
-              className={`nav-item${view?.kind === "snapshots" || view?.kind === "snapshot-spaces" ? " active" : ""}`}
-              onClick={() => go({ kind: "snapshot-spaces" })}
-            >
-              <Icon name="versions" />
-              <span className="grow">Snapshots</span>
-            </button>
-          )}
           <button className="nav-item" onClick={() => setNewSpaceOpen(true)}>
             <Icon name="plus" />
             <span className="grow">New space</span>
@@ -246,16 +237,27 @@ export function Workspace({ user, onSignOut }: { user: User; onSignOut: () => vo
           </div>
         )}
 
-        {activeSpaceId && (
+        {(activeSpaceId || spaces.some((s) => s.snapshots)) && (
           <div className="sidebar-section">
             <div className="sidebar-label">More</div>
-            <button
-              className={`nav-item${view?.kind === "trash" ? " active" : ""}`}
-              onClick={() => go({ kind: "trash", spaceId: activeSpaceId })}
-            >
-              <Icon name="trash" />
-              <span className="grow">Trash</span>
-            </button>
+            {spaces.some((s) => s.snapshots) && (
+              <button
+                className={`nav-item${view?.kind === "snapshots" || view?.kind === "snapshot-spaces" ? " active" : ""}`}
+                onClick={() => go({ kind: "snapshot-spaces" })}
+              >
+                <Icon name="versions" />
+                <span className="grow">Snapshots</span>
+              </button>
+            )}
+            {activeSpaceId && (
+              <button
+                className={`nav-item${view?.kind === "trash" ? " active" : ""}`}
+                onClick={() => go({ kind: "trash", spaceId: activeSpaceId })}
+              >
+                <Icon name="trash" />
+                <span className="grow">Trash</span>
+              </button>
+            )}
           </div>
         )}
 
