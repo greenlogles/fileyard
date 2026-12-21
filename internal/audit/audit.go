@@ -64,6 +64,9 @@ const (
 	ActionSessionRevoked   Action = "session.revoked"
 	ActionReauthenticated  Action = "session.reauthenticated"
 	ActionContentCleared   Action = "content_index.cleared"
+	ActionBackupCreated    Action = "backup.created"
+	ActionBackupChanged    Action = "backup.changed"
+	ActionBackupDeleted    Action = "backup.deleted"
 )
 
 // Entry is one recorded event.

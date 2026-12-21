@@ -88,6 +88,107 @@ export interface DiscoveryStatus {
   missing: MissingSpace[];
 }
 
+export interface BackupSettings {
+  name: string;
+  enabled: boolean;
+  includeNew: boolean;
+  includeServer: boolean;
+  everyHours: number;
+  // Minutes after midnight, server time.
+  atMinute: number;
+  purge: boolean;
+  keepDaily: number;
+  keepWeekly: number;
+  keepMonthly: number;
+  checkPercent: number;
+  limitKiB: number;
+}
+
+export interface BackupDestination {
+  kind: "s3" | "rest";
+  endpoint: string;
+  region?: string;
+  bucket?: string;
+  prefix?: string;
+  pathStyle?: boolean;
+  username?: string;
+  // Goes in and is never returned.
+  secret?: string;
+}
+
+// "partial" is not success: a snapshot exists, but something is missing.
+export type BackupStatus = "" | "running" | "ok" | "partial" | "failed" | "skipped";
+
+export interface BackupProfile extends BackupSettings {
+  id: string;
+  destination: BackupDestination;
+  confirmed: boolean;
+  createdAt: string;
+  lastStartAt?: string;
+  lastOkAt?: string;
+  lastStatus: BackupStatus;
+  lastError?: string;
+  lastPurgeAt?: string;
+  lastCheckAt?: string;
+  nextRunAt?: string;
+  remoteBytes: number;
+  rawBytes: number;
+  snapshots: number;
+  spaces: {
+    spaceId: string; lastOkAt?: string; lastStatus: BackupStatus; lastError?: string;
+    lastFiles: number; hold?: string;
+  }[];
+}
+
+export interface BackupActivity {
+  profileId: string;
+  step: string;
+  spaceName?: string;
+  percent: number;
+  startedAt: string;
+}
+
+export interface BackupSpace {
+  id: string;
+  name: string;
+  slug: string;
+  excluded: boolean;
+  unsupported?: string;
+}
+
+export interface BackupOverview {
+  version: string;
+  unavailable?: string;
+  profiles: BackupProfile[];
+  spaces: BackupSpace[];
+  activity: BackupActivity | null;
+}
+
+export interface BackupRun {
+  id: string;
+  kind: "backup" | "purge" | "check";
+  spaceName?: string;
+  status: BackupStatus;
+  startedAt: string;
+  finishedAt?: string;
+  files: number;
+  changed: number;
+  addedBytes: number;
+  problems: number;
+  error?: string;
+}
+
+export interface BackupSnapshot {
+  id: string;
+  time: string;
+  spaceId?: string;
+  slug?: string;
+  server?: boolean;
+  partial?: boolean;
+  files: number;
+  bytes: number;
+}
+
 export interface Entry {
   path: string;
   name: string;
@@ -214,7 +315,7 @@ export interface MCPConnection {
 
 export interface Notification {
   id: string;
-  kind: "share_grant" | "share_space" | "drop_upload" | "invite_accepted" | "space_owner";
+  kind: "share_grant" | "share_space" | "drop_upload" | "invite_accepted" | "space_owner" | "backup_failed";
   actorName: string;
   spaceId?: string;
   spaceName?: string;
@@ -592,6 +693,42 @@ export const api = {
   adminDiscovery: () => request<DiscoveryStatus>("GET", "/api/admin/discovery"),
   adminAssignDiscovered: (paths: string[], ownerId: string) =>
     request<{ spaces: Space[] }>("POST", "/api/admin/discovery/assign", { paths, ownerId }),
+  // --- backups
+  backupOverview: () => request<BackupOverview>("GET", "/api/admin/backup"),
+  backupActivity: () => request<{ activity: BackupActivity | null }>("GET", "/api/admin/backup/activity"),
+  backupTest: (d: BackupDestination) =>
+    request<{ ok: boolean; message: string }>("POST", "/api/admin/backup/test", d),
+  backupCreate: (settings: BackupSettings, destination: BackupDestination, existingKey: string) =>
+    request<{ profile: BackupProfile; key?: string; kit?: string }>(
+      "POST", "/api/admin/backup/profiles", { settings, destination, existingKey }),
+  backupConfirm: (id: string, check: string) =>
+    request<{ ok: boolean }>("POST", `/api/admin/backup/profiles/${id}/confirm`, { check }),
+  backupUpdate: (id: string, settings: BackupSettings) =>
+    request<{ ok: boolean }>("PUT", `/api/admin/backup/profiles/${id}`, settings),
+  backupCredentials: (id: string, username: string, secret: string) =>
+    request<{ ok: boolean }>("PUT", `/api/admin/backup/profiles/${id}/credentials`, { username, secret }),
+  backupSetSpaces: (id: string, spaceIds: string[]) =>
+    request<{ ok: boolean }>("PUT", `/api/admin/backup/profiles/${id}/spaces`, { spaceIds }),
+  backupDelete: (id: string) => request<{ ok: boolean }>("DELETE", `/api/admin/backup/profiles/${id}`),
+  backupExclude: (spaceId: string, excluded: boolean) =>
+    request<{ ok: boolean }>("PUT", `/api/admin/backup/excluded/${spaceId}`, { excluded }),
+  backupReleaseHold: (id: string, spaceId: string) =>
+    request<{ ok: boolean }>("DELETE", `/api/admin/backup/profiles/${id}/holds/${spaceId}`),
+  backupRun: (id: string) =>
+    request<{ activity: BackupActivity | null }>("POST", `/api/admin/backup/profiles/${id}/run`),
+  backupCheck: (id: string) =>
+    request<{ activity: BackupActivity | null }>("POST", `/api/admin/backup/profiles/${id}/check`),
+  backupStop: () => request<{ ok: boolean }>("POST", "/api/admin/backup/stop"),
+  backupPurgePreview: (id: string, settings: BackupSettings) =>
+    request<{ spaces: { spaceId: string; keep: number; remove: number; paused?: string }[] }>(
+      "POST", `/api/admin/backup/profiles/${id}/purge-preview`, settings),
+  backupSnapshots: (id: string) =>
+    request<{ snapshots: BackupSnapshot[] }>("GET", `/api/admin/backup/profiles/${id}/snapshots`),
+  backupRuns: (id: string) =>
+    request<{ runs: BackupRun[] }>("GET", `/api/admin/backup/profiles/${id}/runs`),
+  spaceBackup: (spaceId: string) =>
+    request<{ backups: { profile: string; lastOkAt?: string; lastStatus: BackupStatus; paused: boolean }[] }>(
+      "GET", `/api/spaces/${spaceId}/backup`),
   // --- file versions
   listVersions: (spaceId: string, path: string) =>
     request<{

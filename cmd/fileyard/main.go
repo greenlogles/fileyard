@@ -18,6 +18,7 @@ import (
 
 	"github.com/greenlogles/fileyard/internal/audit"
 	"github.com/greenlogles/fileyard/internal/auth"
+	"github.com/greenlogles/fileyard/internal/backup"
 	"github.com/greenlogles/fileyard/internal/config"
 	"github.com/greenlogles/fileyard/internal/content"
 	"github.com/greenlogles/fileyard/internal/dav"
@@ -26,6 +27,7 @@ import (
 	"github.com/greenlogles/fileyard/internal/httpapi"
 	"github.com/greenlogles/fileyard/internal/index"
 	"github.com/greenlogles/fileyard/internal/mail"
+	"github.com/greenlogles/fileyard/internal/maint"
 	"github.com/greenlogles/fileyard/internal/mcpauth"
 	"github.com/greenlogles/fileyard/internal/mcpserver"
 	"github.com/greenlogles/fileyard/internal/notify"
@@ -158,6 +160,25 @@ func run(args []string) error {
 	// local directory for staging and thumbnails, which a bucket cannot hold.
 	spaceSvc.WithObjectStorage(box, filepath.Join(cfg.Data, "s3-cache"))
 
+	// Before the bootstrap admin and discovery, so spaces they create are
+	// covered by profiles that include new spaces.
+	backupSvc := backup.New(database, spaceSvc, box, backup.Config{Restic: cfg.Restic, CacheDir: cfg.CacheDir()}, log).
+		WithServerSnapshot(func(ctx context.Context, dir string) error {
+			return maint.StageServer(ctx, database, cfg.DBDSN, cfg.Data, dir)
+		}).
+		WithAlert(func(ctx context.Context, detail string) {
+			users, err := authSvc.ListUsers(ctx)
+			if err != nil {
+				log.Error("could not notify admins about a backup", "error", err)
+				return
+			}
+			for _, u := range users {
+				if u.IsAdmin && !u.Disabled {
+					notifier.Notify(ctx, notify.Event{UserID: u.ID, Kind: notify.KindBackupFailed, Detail: detail, Email: u.Email})
+				}
+			}
+		})
+
 	twoFA := twofa.NewService(database, box, mailer, config.AppName)
 	settingsStore := settings.New(database)
 	auditLog := audit.New(database, log)
@@ -244,6 +265,10 @@ func run(args []string) error {
 	// Its own goroutine rather than a janitor step: a sweep of a large library
 	// runs for hours, and the janitor's other work must not wait behind it.
 	go runHashBackfill(ctx, cfg, idx, fileSvc, log)
+	go backupSvc.Run(ctx)
+	// Lets restic remove its lock before the database closes; the next start
+	// would otherwise find the repository in use.
+	defer backupSvc.Wait(15 * time.Second)
 
 	srv := httpapi.New(httpapi.Deps{
 		Config: cfg, Log: log, Auth: authSvc, Spaces: spaceSvc,
@@ -260,6 +285,7 @@ func run(args []string) error {
 		MCPAuth:   mcpAuthSvc,
 		MCP:       mcpHandler,
 		Content:   contentSvc,
+		Backup:    backupSvc,
 		DAV:       davHandler, UI: webui.Handler(),
 	})
 

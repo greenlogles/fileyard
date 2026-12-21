@@ -20,6 +20,7 @@ import (
 	"github.com/greenlogles/fileyard/internal/apidocs"
 	"github.com/greenlogles/fileyard/internal/audit"
 	"github.com/greenlogles/fileyard/internal/auth"
+	"github.com/greenlogles/fileyard/internal/backup"
 	"github.com/greenlogles/fileyard/internal/config"
 	"github.com/greenlogles/fileyard/internal/content"
 	"github.com/greenlogles/fileyard/internal/dav"
@@ -70,6 +71,7 @@ type Server struct {
 	mcpAuth   *mcpauth.Service
 	mcp       http.Handler
 	content   *content.Service
+	backup    *backup.Service
 	dav       http.Handler
 	ui        http.Handler
 	desktop   *auth.DesktopAuth
@@ -106,6 +108,7 @@ type Deps struct {
 	MCPAuth   *mcpauth.Service
 	MCP       http.Handler
 	Content   *content.Service
+	Backup    *backup.Service
 	DAV       http.Handler
 	UI        http.Handler
 }
@@ -118,7 +121,7 @@ func New(d Deps) *Server {
 		notify: d.Notify, twofa: d.TwoFA, audit: d.Audit, watcher: d.Watcher, settings: d.Settings,
 		oidc: d.OIDC, oidcLink: d.OIDCLink, versions: d.Versions, selfcheck: d.SelfCheck,
 		quota:   d.Quota,
-		mcpAuth: d.MCPAuth, mcp: d.MCP, content: d.Content,
+		mcpAuth: d.MCPAuth, mcp: d.MCP, content: d.Content, backup: d.Backup,
 		dav: d.DAV, ui: d.UI,
 		desktop: auth.NewDesktopAuth(d.Auth),
 	}
@@ -326,6 +329,10 @@ func (s *Server) Handler() http.Handler {
 	authed.HandleFunc("POST /api/admin/users", s.requireAdmin(s.handleAdminCreateUser))
 	authed.HandleFunc("POST /api/admin/users/{userId}/password", s.requireAdmin(s.handleAdminSetPassword))
 
+	if s.backup != nil {
+		s.backupRoutes(authed)
+	}
+
 	mux.Handle("/api/", s.requireSession(authed))
 
 	// WebDAV authenticates with HTTP Basic on its own: clients do not carry
@@ -476,7 +483,7 @@ func tokenScopeFor(r *http.Request) (string, bool) {
 	}
 	if strings.Contains(p, "/members") || strings.Contains(p, "/grants") ||
 		strings.Contains(p, "/versioning") || strings.HasSuffix(p, "/scan") ||
-		strings.HasSuffix(p, "/owner") {
+		strings.HasSuffix(p, "/owner") || strings.HasSuffix(p, "/backup") {
 		return "", false
 	}
 	// Asking how far an upload got is part of uploading: a resuming client

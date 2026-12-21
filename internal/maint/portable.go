@@ -40,6 +40,12 @@ type Dump struct {
 	MCPConnections []map[string]any `json:"mcpConnections"`
 	MCPGrants      []map[string]any `json:"mcpGrants"`
 	MCPTokens      []map[string]any `json:"mcpTokens"`
+
+	// The keys in BackupProfiles are encrypted with the data directory's
+	// secret key, which moves with the files.
+	BackupProfiles []map[string]any `json:"backupProfiles"`
+	SpaceBackups   []map[string]any `json:"spaceBackups"`
+	BackupExcluded []map[string]any `json:"backupExcluded"`
 }
 
 // tableSpec pairs a table with the columns to move. Columns are listed
@@ -79,6 +85,12 @@ func tableSpecs() []tableSpec {
 			func(d *Dump) *[]map[string]any { return &d.MCPGrants }},
 		{"mcp_tokens", []string{"id", "token_hash", "connection_id", "kind", "family_id", "scope", "resource", "created_at", "expires_at", "last_used_at", "revoked_at", "replaced_by"},
 			func(d *Dump) *[]map[string]any { return &d.MCPTokens }},
+		{"backup_profiles", []string{"id", "name", "kind", "endpoint", "region", "bucket", "prefix", "path_style", "username", "secret_enc", "key_enc", "confirmed", "enabled", "include_new", "include_server", "every_hours", "at_minute", "purge", "keep_daily", "keep_weekly", "keep_monthly", "check_percent", "limit_kib", "created_at", "last_start_at", "last_ok_at", "last_status", "last_error", "last_purge_at", "last_check_at", "last_alert_at", "remote_bytes", "raw_bytes", "snapshots"},
+			func(d *Dump) *[]map[string]any { return &d.BackupProfiles }},
+		{"space_backups", []string{"space_id", "profile_id", "created_at", "last_ok_at", "last_status", "last_error", "last_files", "hold"},
+			func(d *Dump) *[]map[string]any { return &d.SpaceBackups }},
+		{"backup_excluded", []string{"space_id", "created_at"},
+			func(d *Dump) *[]map[string]any { return &d.BackupExcluded }},
 	}
 }
 

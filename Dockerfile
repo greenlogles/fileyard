@@ -65,6 +65,25 @@ RUN mkdir -p internal/webui/dist && touch internal/webui/dist/index.html
 CMD ["go", "test", "./...", "-count=1"]
 
 
+# ---- restic, the program that writes backups --------------------------------
+# Pinned by checksum. Bumping the version means running the internal/backup
+# tests against it: its exit codes and JSON output are parsed.
+FROM --platform=$BUILDPLATFORM alpine:3.21 AS restic
+ARG RESTIC_VERSION=0.20.0
+ARG TARGETARCH
+RUN set -eu; \
+    case "${TARGETARCH:-$(apk --print-arch)}" in \
+      amd64|x86_64) arch=amd64; sum=0ccd9fa7885074a24603b051e01bf9bd8b5e45d6a1791e9d9887e9e9372107f7 ;; \
+      arm64|aarch64) arch=arm64; sum=1188daded239bccb5952a01d2ad33e77a0d3dc34f9d9fc1e7fdda618d44938ef ;; \
+      *) echo "no pinned restic for ${TARGETARCH}" >&2; exit 1 ;; \
+    esac; \
+    wget -qO /restic.bz2 "https://github.com/restic/restic/releases/download/v${RESTIC_VERSION}/restic_${RESTIC_VERSION}_linux_${arch}.bz2"; \
+    echo "${sum}  /restic.bz2" | sha256sum -c -; \
+    bunzip2 /restic.bz2; \
+    chmod 755 /restic; \
+    wget -qO /LICENSE "https://raw.githubusercontent.com/restic/restic/v${RESTIC_VERSION}/LICENSE"
+
+
 # ---- stage 4: binary export target ----------------------------------------
 # Extracts just the binary, without a container around it:
 #   docker buildx build --target export -o type=local,dest=./dist .
@@ -85,6 +104,8 @@ RUN apk add --no-cache ca-certificates tzdata wget su-exec && \
     adduser -D -u 1000 -h /data fileyard
 
 COPY --from=go-builder /out/fileyard /usr/local/bin/fileyard
+COPY --from=restic /restic /usr/local/bin/restic
+COPY --from=restic /LICENSE /usr/share/licenses/restic/LICENSE
 COPY docker-entrypoint.sh /usr/local/bin/docker-entrypoint.sh
 RUN chmod +x /usr/local/bin/docker-entrypoint.sh
 

@@ -30,6 +30,7 @@ const (
 	KindDropUpload     Kind = "drop_upload"     // someone uploaded via your file-drop link
 	KindInviteAccepted Kind = "invite_accepted" // someone you invited signed up
 	KindSpaceOwner     Kind = "space_owner"     // someone made you a space's owner
+	KindBackupFailed   Kind = "backup_failed"   // a scheduled backup did not complete (admins)
 )
 
 type Notification struct {
@@ -176,6 +177,9 @@ func render(e Event, baseURL string) (subject, body string) {
 	case KindInviteAccepted:
 		subject = fmt.Sprintf("%s accepted your invitation", who)
 		body = fmt.Sprintf("%s has created an account.", who)
+	case KindBackupFailed:
+		subject = "A FileYard backup did not complete"
+		body = e.Detail + "\n\nIt is retried on its schedule. You are told again in a week if it still fails."
 	default:
 		subject = "Notification from FileYard"
 		body = e.Detail

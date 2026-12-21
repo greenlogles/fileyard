@@ -2,10 +2,10 @@
 // consistent database snapshot for backup, and exporting or importing accounts
 // and sharing state.
 //
-// FileYard deliberately does not implement backup itself. Files are a plain
+// These serve people who back up with their own tools. Files are a plain
 // mirrored tree, so restic, borg, kopia, rclone, rsync, and zfs send already
-// work on them with no integration at all — reimplementing any of that would be
-// strictly worse than the tools that exist.
+// work on them with no integration at all. Scheduled backups from the admin
+// panel are internal/backup, which runs restic rather than reimplementing it.
 //
 // What those tools *cannot* do correctly is copy a live SQLite database. With
 // WAL enabled, fileyard.db on disk is not self-contained: recent commits live in

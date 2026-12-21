@@ -86,7 +86,7 @@ jobs:
             ./internal/db/ ./internal/auth/ ./internal/space/ ./internal/share/ \
             ./internal/index/ ./internal/files/ ./internal/version/ \
             ./internal/notify/ ./internal/audit/ ./internal/twofa/ \
-            ./internal/settings/ ./internal/maint/
+            ./internal/settings/ ./internal/maint/ ./internal/backup/
 
   # The S3 client signs its own requests, so only a real server proves it, and
   # these tests skip silently without one.
@@ -123,6 +123,22 @@ jobs:
           docker logs fileyard-s3 >&2 || true
           exit 1
 
+      # Backups are tested against the restic the image ships, pinned as in the
+      # Dockerfile, writing to a real rest-server and to the S3 server above.
+      - name: Install restic and rest-server
+        run: |
+          set -eu
+          mkdir -p "$RUNNER_TEMP/backup" && cd "$RUNNER_TEMP/backup"
+          curl -fsSLO https://github.com/restic/restic/releases/download/v0.20.0/restic_0.20.0_linux_amd64.bz2
+          curl -fsSLO https://github.com/restic/rest-server/releases/download/v0.15.0/rest-server_0.15.0_linux_amd64.tar.gz
+          echo "0ccd9fa7885074a24603b051e01bf9bd8b5e45d6a1791e9d9887e9e9372107f7  restic_0.20.0_linux_amd64.bz2" | sha256sum -c -
+          echo "822e3d7211077305ec358a8c6548ef46307ae53f71bc6a4a6da72ac53e35e007  rest-server_0.15.0_linux_amd64.tar.gz" | sha256sum -c -
+          bunzip2 -c restic_0.20.0_linux_amd64.bz2 >restic
+          tar xzf rest-server_0.15.0_linux_amd64.tar.gz --strip-components=1
+          chmod +x restic rest-server
+          echo "FILEYARD_TEST_RESTIC=$PWD/restic" >>"$GITHUB_ENV"
+          echo "FILEYARD_TEST_REST_SERVER=$PWD/rest-server" >>"$GITHUB_ENV"
+
       - name: Test against S3
         env:
           FILEYARD_TEST_S3_ENDPOINT: http://127.0.0.1:8333
@@ -132,6 +148,10 @@ jobs:
           set -o pipefail
           go test ./internal/s3/ ./internal/storage/ -count=1 -v 2>&1 | tee out.log
           go test ./internal/space/ -run '^TestS3' -count=1 -v 2>&1 | tee -a out.log
+          # The one test that skips for root is a permission check, which a
+          # containerized runner cannot make.
+          skip=""; [ "$(id -u)" = 0 ] && skip="-skip=TestUnreadableFile"
+          go test ./internal/backup/ -count=1 -v $skip 2>&1 | tee -a out.log
           # A pass with the S3 cases skipped is not a pass.
           if grep -q -- "--- SKIP" out.log; then
             echo "tests skipped despite an endpoint being set:" >&2

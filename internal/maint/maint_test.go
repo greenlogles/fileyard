@@ -44,6 +44,16 @@ func TestExportImportRoundTrip(t *testing.T) {
 	ctx := context.Background()
 	src := dbtest.Open(t)
 	seed(t, src)
+	// Losing the backup key in a move would make the old backups unreadable
+	// to the new install.
+	if _, err := src.ExecContext(ctx, `INSERT INTO backup_profiles (id, name, kind, endpoint, key_enc, confirmed, created_at)
+		VALUES ('b1', 'Offsite', 'rest', 'http://h', 'sealed-key', 1, 1700000000000)`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := src.ExecContext(ctx, `INSERT INTO space_backups (space_id, profile_id, created_at)
+		SELECT id, 'b1', 1 FROM spaces`); err != nil {
+		t.Fatal(err)
+	}
 
 	var buf bytes.Buffer
 	dump, err := Export(ctx, src, &buf)
@@ -97,6 +107,11 @@ func TestExportImportRoundTrip(t *testing.T) {
 	dst.QueryRowContext(ctx, `SELECT password_hash FROM users WHERE id = ?`, "u1").Scan(&hash)
 	if hash != "$argon2id$fake" {
 		t.Errorf("password hash = %q, want it byte-identical", hash)
+	}
+	var key string
+	if err := dst.QueryRowContext(ctx, `SELECT key_enc FROM backup_profiles p
+		JOIN space_backups b ON b.profile_id = p.id`).Scan(&key); err != nil || key != "sealed-key" {
+		t.Errorf("backup key = %q (%v), want it carried over with its spaces", key, err)
 	}
 }
 

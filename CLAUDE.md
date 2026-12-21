@@ -124,6 +124,7 @@ internal/httpapi/    handlers and middleware
 internal/dav/        WebDAV: user-scoped FileSystem + Basic/token auth
 internal/notify/     in-app notifications, optional email copies
 internal/mail/       SMTP sender, disabled when unconfigured
+internal/backup/     scheduled restic backups: profiles, scheduler, purge, checks
 internal/maint/      backup snapshots, export/import for a backend migration
 internal/snapshot/   ZFS snapshots of an attached dataset, read-only
 internal/dbtest/     opens SQLite or Postgres for the shared test suite
@@ -870,6 +871,54 @@ Built-in versioning stays on beside snapshots, deliberately overriding the
 earlier design note: snapshots are typically daily or weekly, and built-in
 versions are what catch overwrites through FileYard in between.
 
+## Backups are restic's, and FileYard decides what and when
+
+`internal/backup` runs the external `restic` binary (bundled in the image,
+pinned by checksum; `FILEYARD_RESTIC` elsewhere). This replaced an earlier
+position that FileYard does no backup at all. What survives of it: **FileYard
+never has a backup format.** A hand-written one fails at restore time, when it
+is too late; restic's can be read with nothing of this server left. Do not
+import restic as a library either (its packages are internal) or write to a
+repository by any other route.
+
+A profile is one repository with one key. Rules that look fussy and are not:
+
+- **Partial is never success.** restic exits 3 when a file was unreadable and
+  still writes a snapshot without it. Such a snapshot is tagged `partial`, which
+  puts it in a retention group of its own (`--group-by tags`): counted among
+  the complete ones it would push out the last good copy of the file it lacks.
+- **Purging waits when something looks wrong**: the space's last run was not
+  complete, or it lost more than half its files (`hold`, cleared only by an
+  admin). Purging is what turns an accident at the source into a loss.
+- **Only spaces still in the profile are purged.** Snapshots of a deleted
+  space may be the last copy.
+- **An empty folder with indexed files is skipped**, the same reasoning as
+  `looksUnmounted`. An empty space with an empty index is fine and makes no
+  snapshot, because restic refuses an empty one.
+- **After each snapshot its listing is compared with the index** (`missing`).
+  A file counts only if it is on disk now and older than the run, since the
+  index may lag.
+- **Secrets go to the child by environment, never argv**, and the child gets
+  an allowlisted environment, not the server's.
+- **Restic retries an unreachable server for many minutes** without failing.
+  Right for a nightly run; interactive calls give up after a few retries and
+  show the reason (`repo.interactive`).
+- **The database is staged through its own connection** (`maint.StageServer`):
+  VACUUM INTO on the server's single write handle would block every write.
+- **No local-path destination in the UI**, for the same reason there is no
+  attach form.
+- **Nothing runs until the admin typed back part of the key.**
+
+The tests need real binaries (`FILEYARD_TEST_RESTIC`,
+`FILEYARD_TEST_REST_SERVER`, plus the S3 variables) and skip without them; the
+CI S3 job supplies all three. Bumping restic means changing the version and
+both checksums in the Dockerfile and both workflows, and running them.
+
+Planned next: FileYard as a receiver speaking restic's REST protocol, so a
+friend's FileYard can be the destination. The receiver should hold deletions
+for some days, because a buddy has no key to purge with and append-only would
+otherwise mean growing forever. Then restore in the app.
+
 ## Product and UI principles
 
 The interface should make four things obvious: **where am I** (always a space,
@@ -1063,6 +1112,12 @@ These are real and currently unfinished. Do not describe them as working.
   source is unavailable or partially listed, journal-ordered tombstones, server
   deletion to trash, and a pause on bulk deletion. A permission loss or a
   reinstall must never read as "delete everything".
+- **Backups cannot be restored in the app**, only with restic and the recovery
+  kit. Spaces on S3 storage are not backed up (restic needs a real folder), nor
+  are trash and versions. S3 destinations were tested against SeaweedFS only,
+  not Backblaze or AWS; nothing was tested on a large library, over a slow or
+  dropping link, or on arm64. After a container is recreated mid-backup,
+  restic's lock can block runs for up to 30 minutes.
 - **No SFTP, S3-compatible API, LDAP or `.deb` package.** SFTP was dropped
   because WebDAV and the sync clients cover interoperability with less protocol
   surface; an S3 API would fight the folder model.

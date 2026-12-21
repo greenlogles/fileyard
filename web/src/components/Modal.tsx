@@ -22,7 +22,9 @@ export function Modal({
     const onKey = (e: KeyboardEvent) => {
       // Marked handled so a full-screen viewer underneath does not close too.
       if (e.key === "Escape") { e.preventDefault(); onClose(); }
-      if (e.key === "Enter" && onConfirm && !(e.target instanceof HTMLTextAreaElement)) onConfirm();
+      // Enter on a button presses that button: on Cancel it must not confirm.
+      if (e.key === "Enter" && onConfirm && !(e.target instanceof HTMLTextAreaElement)
+        && !(e.target instanceof Element && e.target.closest("button, summary"))) onConfirm();
       if (e.key === "Tab" && dialog.current) {
         const items = Array.from(dialog.current.querySelectorAll<HTMLElement>("input, button, select, textarea, [href], [tabindex]:not([tabindex='-1'])")).filter((x) => !x.hasAttribute("disabled"));
         if (!items.length) return;

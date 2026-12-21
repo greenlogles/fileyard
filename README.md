@@ -248,6 +248,7 @@ Every flag has a `FILEYARD_`-prefixed environment variable.
 | `--public-upload-max-bytes` | `FILEYARD_PUBLIC_UPLOAD_MAX_BYTES` | `268435456` | Per-file cap for anonymous file-drop links; `0` disables this additional cap |
 | `--attach` | `FILEYARD_ATTACH` | — | Existing host folders to serve as spaces, `:`-separated. `dir/*` makes each subfolder a space, `dir` makes one. Options: `?readonly=1`, `?thumbs=0`, `?snapshots=1` (combine with `&`). New folders wait in Administration for an owner (or go to the only user). Overlapping entries, or one overlapping the data directory, stop startup. |
 | `--snapshots` | `FILEYARD_SNAPSHOTS` | `off` | `zfs` shows ZFS snapshots as history and as a browsable space for every local space on a dataset with snapshots, created spaces included. See [ZFS snapshots as history](#zfs-snapshots-as-history). |
+| `--restic` | `FILEYARD_RESTIC` | `restic` | The [restic](https://restic.net) binary that [scheduled backups](#scheduled-backups) run, by name or path. The Docker image includes it. |
 | `--personal-spaces` | `FILEYARD_PERSONAL_SPACES` | `true` | Create a personal space for each new account. Turn off when every user gets a named space through `FILEYARD_ATTACH`. Existing personal spaces are kept |
 | `--watch` | `FILEYARD_WATCH` | `auto` | Filesystem watcher. `auto` disables it on NFS/SMB/FUSE, where inotify misses other machines' changes |
 | `--rescan-interval` | `FILEYARD_RESCAN_INTERVAL` | `24h` | Full reconcile with disk, regardless of the watcher. Minimum `1m`. **Editable in Administration when neither the flag nor the variable is set** — set either one and the field becomes read-only, naming what pinned it |
@@ -688,9 +689,74 @@ See `CLAUDE.md`, "Why these clients, and not others".
 
 ## Backup
 
+There are two ways, and they can be combined: scheduled backups set up in the
+browser, or any tool you already use on the files directly.
+
+### Scheduled backups
+
+**Administration > Backups** sends chosen spaces, encrypted, to another machine
+or to cloud storage on a schedule. FileYard runs [restic](https://restic.net)
+for this and has no backup format of its own, so a backup can be read with
+stock restic when nothing of the server is left.
+
+| Destination | Address |
+|---|---|
+| A friend's or your own second machine running [rest-server](https://github.com/restic/rest-server) | `http://buddy.tailnet.ts.net:8000/my-server` |
+| Backblaze B2 | endpoint `s3.<region>.backblazeb2.com`, plus bucket and an application key |
+| Other S3 storage | its endpoint; turn on path-style addressing for MinIO, Garage and Ceph |
+
+Setting one up has three steps: test the destination, choose spaces and
+schedule, and **save the backup key**. The key is shown once, and nothing runs
+until you type back its last characters. Download the recovery kit and keep it
+off the server: without the key nobody can read the backup, you included.
+
+- **Several backups** can exist, each with its own destination, key and spaces.
+  New spaces can join automatically, and a space can be marked "never back up".
+  One key opens every space in its backup; use separate backups to keep spaces
+  apart.
+- **The server itself** is included by default: the database and `secret.key`,
+  which hold accounts, sharing and settings. (On Postgres it is the portable
+  dump that `fileyard import` reads.) A key supplied through
+  `FILEYARD_SECRET_KEY` is not included.
+- **Old snapshots** are deleted by days, weeks and months to keep. restic also
+  keeps the oldest snapshot until there is enough history to fill the policy.
+  Deleting pauses for a space whose last backup was not complete, or that
+  suddenly lost more than half its files, until an administrator resumes it.
+  Snapshots of deleted spaces are never deleted automatically.
+- **"Complete" means checked**: every file in the index was found in the
+  snapshot. A file that could not be read makes the backup *incomplete*, and
+  administrators are notified. Once a week the stored data's structure is
+  checked and a share of it is read back.
+- Times are the server's. In Docker that is UTC unless you set `TZ`.
+
+What is not covered: spaces on S3 storage, trash, and earlier file versions.
+Restoring is done with restic for now; the recovery kit has the commands.
+
+**Protecting the backup from the server.** FileYard holds the destination's
+credentials, so someone who takes over the server could delete the backup too.
+Run rest-server with `--append-only` and turn off "Delete old snapshots", or on
+S3 use a bucket with versioning or Object Lock. On Backblaze, deleted data
+keeps using space until a lifecycle rule removes hidden versions.
+
+A buddy's side, in Docker, with one folder and password per person:
+
+```bash
+docker run -d --name rest-server -p 8000:8000 -v /srv/restic:/data \
+  -e OPTIONS="--private-repos --append-only" restic/rest-server
+docker exec -it rest-server create_user alex
+```
+
+The address is then `http://buddy:8000/alex`. A new user can sign in after about
+half a minute; until then the test reports `401 Unauthorized`. The contents are encrypted, but
+plain `http` shows the password to the network in between; Tailscale or another
+VPN encrypts the connection.
+
+Outside Docker, install restic 0.17 or newer on the server.
+
+### Your own tools
+
 Your files are plain files, so restic, borg, kopia, rclone, rsync, and
-`zfs send` all work on `/data` with no integration at all. FileYard does not try
-to reimplement any of that.
+`zfs send` all work on `/data` with no integration at all.
 
 The one thing an external tool **cannot** do correctly is copy a live SQLite
 database: with WAL enabled, `fileyard.db` on disk is not self-contained, and

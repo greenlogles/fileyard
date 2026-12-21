@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState } from "react";
 import { api, formatBytes, formatDate, type AdminUser, type AllowedNetwork, type AuditEntry, type BlockedIP, type ContentIndexStats, type DiscoveryStatus, type Invite } from "../api";
+import { Backups } from "./Backups";
 import { Icon } from "./Icon";
 
 export function AdminView() {
@@ -372,6 +373,8 @@ export function AdminView() {
             </tbody>
           </table>
         )}
+
+        <Backups />
 
         <ContentIndex />
 
