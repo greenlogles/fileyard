@@ -105,15 +105,40 @@ export interface BackupSettings {
 }
 
 export interface BackupDestination {
-  kind: "s3" | "rest";
+  // "fileyard" is a slot on another FileYard, entered as a pairing code.
+  kind: "s3" | "rest" | "fileyard";
   endpoint: string;
   region?: string;
   bucket?: string;
   prefix?: string;
   pathStyle?: boolean;
   username?: string;
-  // Goes in and is never returned.
+  // These go in and are never returned.
   secret?: string;
+  code?: string;
+}
+
+// Room on this server for someone else's backup.
+export interface BackupSlot {
+  id: string;
+  name: string;
+  limitBytes: number;
+  holdDays: number;
+  enabled: boolean;
+  createdAt: string;
+  storedBytes: number;
+  // Deleted by the sender, kept until holdDays pass. Counts towards the limit.
+  heldBytes: number;
+  snapshots: number;
+  lastSnapshotAt?: string;
+}
+
+// Shown once. All but the code are for someone using plain restic.
+export interface BackupPairing {
+  code: string;
+  repository: string;
+  username: string;
+  password: string;
 }
 
 // "partial" is not success: a snapshot exists, but something is missing.
@@ -705,8 +730,8 @@ export const api = {
     request<{ ok: boolean }>("POST", `/api/admin/backup/profiles/${id}/confirm`, { check }),
   backupUpdate: (id: string, settings: BackupSettings) =>
     request<{ ok: boolean }>("PUT", `/api/admin/backup/profiles/${id}`, settings),
-  backupCredentials: (id: string, username: string, secret: string) =>
-    request<{ ok: boolean }>("PUT", `/api/admin/backup/profiles/${id}/credentials`, { username, secret }),
+  backupCredentials: (id: string, c: { username: string; secret: string; code: string }) =>
+    request<{ ok: boolean }>("PUT", `/api/admin/backup/profiles/${id}/credentials`, c),
   backupSetSpaces: (id: string, spaceIds: string[]) =>
     request<{ ok: boolean }>("PUT", `/api/admin/backup/profiles/${id}/spaces`, { spaceIds }),
   backupDelete: (id: string) => request<{ ok: boolean }>("DELETE", `/api/admin/backup/profiles/${id}`),
@@ -726,6 +751,16 @@ export const api = {
     request<{ snapshots: BackupSnapshot[] }>("GET", `/api/admin/backup/profiles/${id}/snapshots`),
   backupRuns: (id: string) =>
     request<{ runs: BackupRun[] }>("GET", `/api/admin/backup/profiles/${id}/runs`),
+  backupSlots: () => request<{ slots: BackupSlot[]; address: string }>("GET", "/api/admin/backup/slots"),
+  backupSlotCreate: (s: { name: string; limitBytes: number; holdDays: number; address: string }) =>
+    request<{ slot: BackupSlot; pairing: BackupPairing }>("POST", "/api/admin/backup/slots", s),
+  backupSlotUpdate: (id: string, s: { name: string; limitBytes: number; holdDays: number; enabled: boolean }) =>
+    request<{ ok: boolean }>("PUT", `/api/admin/backup/slots/${id}`, s),
+  backupSlotCode: (id: string, address: string) =>
+    request<{ pairing: BackupPairing }>("POST", `/api/admin/backup/slots/${id}/code`, { address }),
+  backupSlotUndelete: (id: string) =>
+    request<{ restored: number }>("POST", `/api/admin/backup/slots/${id}/undelete`),
+  backupSlotDelete: (id: string) => request<{ ok: boolean }>("DELETE", `/api/admin/backup/slots/${id}`),
   spaceBackup: (spaceId: string) =>
     request<{ backups: { profile: string; lastOkAt?: string; lastStatus: BackupStatus; paused: boolean }[] }>(
       "GET", `/api/spaces/${spaceId}/backup`),

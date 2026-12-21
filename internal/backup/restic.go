@@ -130,7 +130,7 @@ func (r *restic) env(rp repo) []string {
 		if rp.dest.Region != "" {
 			env = append(env, "AWS_DEFAULT_REGION="+rp.dest.Region)
 		}
-	case KindREST:
+	case KindREST, KindFileYard:
 		if rp.dest.Username != "" {
 			env = append(env,
 				"RESTIC_REST_USERNAME="+rp.dest.Username,
@@ -222,7 +222,7 @@ func (r *restic) run(ctx context.Context, rp repo, dir string, onLine func([]byt
 	case exitWrongKey:
 		return ErrWrongKey
 	}
-	return &resultError{code: ee.ExitCode(), msg: rp.redact(errorText(stderr.String(), args[0]))}
+	return &resultError{code: ee.ExitCode(), msg: rp.redact(explain(rp.dest.Kind, errorText(stderr.String(), args[0])))}
 }
 
 // output runs a command whose result is one JSON document.
@@ -264,6 +264,20 @@ func retryReason(stderr string) string {
 		return strings.TrimPrefix(reason, "Stat: ")
 	}
 	return line
+}
+
+// explain adds what to do about answers that a rest server gives as a bare
+// status code.
+func explain(kind, msg string) string {
+	switch {
+	case kind == KindFileYard && strings.Contains(msg, "(403)"):
+		return "the other FileYard takes no more data: the space for this backup is full, or its disk is. Its owner can raise the limit"
+	case strings.Contains(msg, "(401)"):
+		return "the destination refused the user name and password or pairing code (" + msg + ")"
+	case strings.Contains(msg, "(413)"):
+		return "the destination is full; its owner can raise the limit (" + msg + ")"
+	}
+	return msg
 }
 
 // errorText picks the useful message out of standard error. With --json restic

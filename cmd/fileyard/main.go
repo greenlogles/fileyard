@@ -33,6 +33,7 @@ import (
 	"github.com/greenlogles/fileyard/internal/notify"
 	"github.com/greenlogles/fileyard/internal/oidc"
 	"github.com/greenlogles/fileyard/internal/quota"
+	"github.com/greenlogles/fileyard/internal/receiver"
 	"github.com/greenlogles/fileyard/internal/secret"
 	"github.com/greenlogles/fileyard/internal/selfcheck"
 	"github.com/greenlogles/fileyard/internal/settings"
@@ -179,6 +180,12 @@ func run(args []string) error {
 			}
 		})
 
+	selfCheck := selfcheck.New(cfg.Data, spaceSvc)
+	receiverSvc := receiver.New(database, cfg.ReceivedDir(), func() (int64, error) {
+		free, _, err := selfCheck.Capacity()
+		return free, err
+	}, log)
+
 	twoFA := twofa.NewService(database, box, mailer, config.AppName)
 	settingsStore := settings.New(database)
 	auditLog := audit.New(database, log)
@@ -261,7 +268,7 @@ func run(args []string) error {
 	watcher := startWatcher(ctx, cfg, idx, spaceSvc, log)
 	go runRescan(ctx, cfg, idx, spaceSvc, settingsStore, log)
 	go runJanitor(ctx, cfg, authSvc, trashSvc, uploadSvc, linkSvc, notifier,
-		twoFA, auditLog, versionSvc, spaceSvc, idx, mcpAuthSvc, log)
+		twoFA, auditLog, versionSvc, spaceSvc, idx, mcpAuthSvc, receiverSvc, log)
 	// Its own goroutine rather than a janitor step: a sweep of a large library
 	// runs for hours, and the janitor's other work must not wait behind it.
 	go runHashBackfill(ctx, cfg, idx, fileSvc, log)
@@ -278,7 +285,7 @@ func run(args []string) error {
 		Watcher:   watcher,
 		Settings:  settingsStore,
 		Versions:  versionSvc,
-		SelfCheck: selfcheck.New(cfg.Data, spaceSvc),
+		SelfCheck: selfCheck,
 		Quota:     quotaSvc,
 		OIDC:      oidcProvider,
 		OIDCLink:  oidcLinker,
@@ -286,6 +293,7 @@ func run(args []string) error {
 		MCP:       mcpHandler,
 		Content:   contentSvc,
 		Backup:    backupSvc,
+		Receiver:  receiverSvc,
 		DAV:       davHandler, UI: webui.Handler(),
 	})
 
@@ -365,7 +373,7 @@ func runJanitor(ctx context.Context, cfg config.Config, authSvc *auth.Service,
 	linkSvc *share.Service, notifier *notify.Service,
 	twoFA *twofa.Service, auditLog *audit.Logger,
 	versionSvc *fileversion.Service, spaceSvc *space.Service,
-	idx *index.Scanner, mcpAuthSvc *mcpauth.Service, log *slog.Logger) {
+	idx *index.Scanner, mcpAuthSvc *mcpauth.Service, receiverSvc *receiver.Service, log *slog.Logger) {
 
 	// Once at startup, then hourly. A homelab server is often powered off
 	// overnight, so waiting a full interval before the first sweep would mean it
@@ -397,6 +405,9 @@ func runJanitor(ctx context.Context, cfg config.Config, authSvc *auth.Service,
 			log.Warn("purge old notifications failed", "error", err)
 		} else if n > 0 {
 			log.Info("purged read notifications", "count", n)
+		}
+		if err := receiverSvc.Sweep(ctx); err != nil {
+			log.Warn("free deleted data of received backups failed", "error", err)
 		}
 		if err := twoFA.PurgeExpired(ctx); err != nil {
 			log.Warn("purge expired login challenges failed", "error", err)

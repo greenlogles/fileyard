@@ -46,6 +46,7 @@ type Dump struct {
 	BackupProfiles []map[string]any `json:"backupProfiles"`
 	SpaceBackups   []map[string]any `json:"spaceBackups"`
 	BackupExcluded []map[string]any `json:"backupExcluded"`
+	BackupSlots    []map[string]any `json:"backupSlots"`
 }
 
 // tableSpec pairs a table with the columns to move. Columns are listed
@@ -91,6 +92,8 @@ func tableSpecs() []tableSpec {
 			func(d *Dump) *[]map[string]any { return &d.SpaceBackups }},
 		{"backup_excluded", []string{"space_id", "created_at"},
 			func(d *Dump) *[]map[string]any { return &d.BackupExcluded }},
+		{"backup_slots", []string{"id", "name", "secret_hash", "limit_bytes", "hold_days", "enabled", "created_at"},
+			func(d *Dump) *[]map[string]any { return &d.BackupSlots }},
 	}
 }
 

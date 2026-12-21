@@ -125,6 +125,7 @@ internal/dav/        WebDAV: user-scoped FileSystem + Basic/token auth
 internal/notify/     in-app notifications, optional email copies
 internal/mail/       SMTP sender, disabled when unconfigured
 internal/backup/     scheduled restic backups: profiles, scheduler, purge, checks
+internal/receiver/   other people's backups stored here, over restic's REST protocol
 internal/maint/      backup snapshots, export/import for a backend migration
 internal/snapshot/   ZFS snapshots of an attached dataset, read-only
 internal/dbtest/     opens SQLite or Postgres for the shared test suite
@@ -914,10 +915,32 @@ The tests need real binaries (`FILEYARD_TEST_RESTIC`,
 CI S3 job supplies all three. Bumping restic means changing the version and
 both checksums in the Dockerfile and both workflows, and running them.
 
-Planned next: FileYard as a receiver speaking restic's REST protocol, so a
-friend's FileYard can be the destination. The receiver should hold deletions
-for some days, because a buddy has no key to purge with and append-only would
-otherwise mean growing forever. Then restore in the app.
+## A received backup is never trusted to its sender alone
+
+`internal/receiver` serves restic's REST protocol at `/restic/<slot>/`, so a
+friend's FileYard, or plain restic, can store a repository here. On disk it is
+`<data>/received/<id>/repo`, a stock layout. Not a space: nothing scans,
+searches or lists it.
+
+- **A delete is a hold.** The sender purges with the same credentials an
+  intruder on its server would wipe the backup with, and this side has no key to
+  tell the two apart. Deleted files move to `held/` for `hold_days`, named with
+  their deletion time so no database row can go missing separately.
+  `Undelete` puts them back; restic accepts the result because files are named
+  by their contents. Locks are the exception and go at once.
+- **Nothing is replaced.** The same file again is a success (a lost answer),
+  a second `config` is refused. Uploads are hashed against their name.
+- **Held bytes count towards the limit**, because they occupy the disk the
+  limit protects. Only `data` is refused when full: restic needs to write locks
+  and indexes to purge.
+- **Full answers 403, not 413.** restic retries a 413 for many minutes; 401 and
+  403 it treats as final.
+- **Slot credentials are their own kind.** They are not app tokens, and
+  `/restic/` accepts neither a session nor a `fyd_` token.
+- A slot's data is deleted only by an admin deleting the slot. Never sweep
+  directories without a row: a lost database would erase other people's backups.
+
+Planned next: restore in the app, then user-owned destinations.
 
 ## Product and UI principles
 

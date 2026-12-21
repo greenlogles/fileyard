@@ -630,6 +630,10 @@ func (c *Config) validate() error {
 // the thumbnails of a read-only discovered space.
 func (c Config) CacheDir() string { return filepath.Join(c.Data, "cache") }
 
+// ReceivedDir holds the backups other people store on this server. Outside
+// SpacesDir, so no scan, search or space ever sees them.
+func (c Config) ReceivedDir() string { return filepath.Join(c.Data, "received") }
+
 // SpacesDir is the root under which every space directory lives.
 func (c Config) SpacesDir() string { return filepath.Join(c.Data, "spaces") }
 

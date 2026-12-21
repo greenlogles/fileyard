@@ -44,7 +44,7 @@ export function Modal({
         {subtitle && <p className="sub">{subtitle}</p>}
         {children}
         <div className="modal-actions">
-          <button className="btn" onClick={onClose}>Cancel</button>
+          <button className="btn" onClick={onClose}>{onConfirm ? "Cancel" : "Close"}</button>
           {onConfirm && (
             <button className={`btn ${danger ? "danger" : "primary"}`} onClick={onConfirm}>
               {confirmLabel}

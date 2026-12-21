@@ -176,13 +176,14 @@ func (s *Server) handleBackupCredentials(w http.ResponseWriter, r *http.Request)
 	var req struct {
 		Username string `json:"username"`
 		Secret   string `json:"secret"`
+		Code     string `json:"code"`
 	}
 	if err := decodeJSON(r, &req); err != nil {
 		writeErr(w, http.StatusBadRequest, "invalid request body")
 		return
 	}
 	s.backupChange(w, r, "credentials", func(ctx context.Context, id string) error {
-		return s.backup.SetCredentials(ctx, id, req.Username, req.Secret)
+		return s.backup.SetCredentials(ctx, id, req.Username, req.Secret, req.Code)
 	})
 }
 

@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState } from "react";
 import { api, formatBytes, formatDate, type AdminUser, type AllowedNetwork, type AuditEntry, type BlockedIP, type ContentIndexStats, type DiscoveryStatus, type Invite } from "../api";
 import { Backups } from "./Backups";
 import { Icon } from "./Icon";
+import { ReceivedBackups } from "./ReceivedBackups";
 
 export function AdminView() {
   const [users, setUsers] = useState<AdminUser[]>([]);
@@ -375,6 +376,7 @@ export function AdminView() {
         )}
 
         <Backups />
+        <ReceivedBackups />
 
         <ContentIndex />
 

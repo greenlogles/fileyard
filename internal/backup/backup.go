@@ -545,8 +545,9 @@ func (s *Service) Update(ctx context.Context, id string, set Settings) error {
 	return nil
 }
 
-// SetCredentials replaces a rotated user name and secret, proving them first.
-func (s *Service) SetCredentials(ctx context.Context, id, username, secretValue string) error {
+// SetCredentials replaces a rotated user name and secret, or pairing code,
+// proving them first.
+func (s *Service) SetCredentials(ctx context.Context, id, username, secretValue, code string) error {
 	p, err := s.Profile(ctx, id)
 	if err != nil {
 		return err
@@ -555,7 +556,20 @@ func (s *Service) SetCredentials(ctx context.Context, id, username, secretValue 
 	if err != nil {
 		return err
 	}
-	rp.dest.Username, rp.dest.Secret = username, secretValue
+	if p.Destination.Kind == KindFileYard {
+		pair, err := ParsePairing(code)
+		if err != nil {
+			return err
+		}
+		// Another slot is another repository. The address may change: the
+		// other server moved.
+		if pair.Slot != p.Destination.Username {
+			return invalid("this code is for a different backup slot; set up a new backup for it")
+		}
+		rp.dest.Code = code
+	} else {
+		rp.dest.Username, rp.dest.Secret = username, secretValue
+	}
 	if rp.dest, err = rp.dest.normalize(); err != nil {
 		return err
 	}
@@ -568,8 +582,8 @@ func (s *Service) SetCredentials(ctx context.Context, id, username, secretValue 
 			return fmt.Errorf("encrypt backup credentials: %w", err)
 		}
 	}
-	if _, err := s.db.ExecContext(ctx, `UPDATE backup_profiles SET username = ?, secret_enc = ? WHERE id = ?`,
-		rp.dest.Username, enc, id); err != nil {
+	if _, err := s.db.ExecContext(ctx, `UPDATE backup_profiles SET endpoint = ?, username = ?, secret_enc = ? WHERE id = ?`,
+		rp.dest.Endpoint, rp.dest.Username, enc, id); err != nil {
 		return fmt.Errorf("update backup credentials: %w", err)
 	}
 	return nil

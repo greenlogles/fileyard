@@ -67,6 +67,7 @@ const (
 	ActionBackupCreated    Action = "backup.created"
 	ActionBackupChanged    Action = "backup.changed"
 	ActionBackupDeleted    Action = "backup.deleted"
+	ActionBackupSlot       Action = "backup.slot"
 )
 
 // Entry is one recorded event.

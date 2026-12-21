@@ -30,6 +30,7 @@ import (
 	"github.com/greenlogles/fileyard/internal/notify"
 	"github.com/greenlogles/fileyard/internal/oidc"
 	"github.com/greenlogles/fileyard/internal/quota"
+	"github.com/greenlogles/fileyard/internal/receiver"
 	"github.com/greenlogles/fileyard/internal/selfcheck"
 	"github.com/greenlogles/fileyard/internal/settings"
 	"github.com/greenlogles/fileyard/internal/share"
@@ -72,6 +73,7 @@ type Server struct {
 	mcp       http.Handler
 	content   *content.Service
 	backup    *backup.Service
+	receiver  *receiver.Service
 	dav       http.Handler
 	ui        http.Handler
 	desktop   *auth.DesktopAuth
@@ -109,6 +111,7 @@ type Deps struct {
 	MCP       http.Handler
 	Content   *content.Service
 	Backup    *backup.Service
+	Receiver  *receiver.Service
 	DAV       http.Handler
 	UI        http.Handler
 }
@@ -121,7 +124,7 @@ func New(d Deps) *Server {
 		notify: d.Notify, twofa: d.TwoFA, audit: d.Audit, watcher: d.Watcher, settings: d.Settings,
 		oidc: d.OIDC, oidcLink: d.OIDCLink, versions: d.Versions, selfcheck: d.SelfCheck,
 		quota:   d.Quota,
-		mcpAuth: d.MCPAuth, mcp: d.MCP, content: d.Content, backup: d.Backup,
+		mcpAuth: d.MCPAuth, mcp: d.MCP, content: d.Content, backup: d.Backup, receiver: d.Receiver,
 		dav: d.DAV, ui: d.UI,
 		desktop: auth.NewDesktopAuth(d.Auth),
 	}
@@ -331,6 +334,13 @@ func (s *Server) Handler() http.Handler {
 
 	if s.backup != nil {
 		s.backupRoutes(authed)
+	}
+
+	if s.receiver != nil {
+		s.receiverRoutes(authed)
+		// Authenticates by itself, with credentials that open one slot and
+		// nothing else on this server.
+		mux.Handle(receiver.Prefix+"/", s.receiver)
 	}
 
 	mux.Handle("/api/", s.requireSession(authed))
@@ -591,6 +601,7 @@ func (s *Server) securityHeaders(next http.Handler) http.Handler {
 		// may replace this with an explicit private revalidation policy.
 		if strings.HasPrefix(r.URL.Path, "/api/") ||
 			r.URL.Path == dav.Prefix || strings.HasPrefix(r.URL.Path, dav.Prefix+"/") ||
+			strings.HasPrefix(r.URL.Path, receiver.Prefix+"/") ||
 			r.URL.Path == "/mcp" || r.URL.Path == "/mcp/files" || strings.HasPrefix(r.URL.Path, "/oauth/") {
 			h.Set("Cache-Control", "private, no-store")
 			h.Add("Vary", "Cookie")
@@ -624,7 +635,12 @@ func (s *Server) logRequests(next http.Handler) http.Handler {
 		if r.URL.Path == "/healthz" {
 			return
 		}
-		s.log.Info("request",
+		level := slog.LevelInfo
+		// One backup is thousands of small requests. Failures stay visible.
+		if strings.HasPrefix(r.URL.Path, receiver.Prefix+"/") && rec.status < 400 {
+			level = slog.LevelDebug
+		}
+		s.log.Log(r.Context(), level, "request",
 			"method", r.Method, "path", r.URL.Path, "status", rec.status,
 			"bytes", rec.written, "took", time.Since(start).Round(time.Millisecond),
 			"ip", s.clientIP(r))

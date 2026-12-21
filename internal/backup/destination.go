@@ -34,11 +34,22 @@ type Destination struct {
 	PathStyle bool   `json:"pathStyle,omitempty"`
 	Username  string `json:"username,omitempty"`
 	Secret    string `json:"secret,omitempty"`
+	// Code is a pairing code, for KindFileYard. It replaces every other field
+	// and is never stored or returned.
+	Code string `json:"code,omitempty"`
 }
 
 var bucketRE = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{1,254}$`)
 
 func (d Destination) normalize() (Destination, error) {
+	if d.Kind == KindFileYard && d.Code != "" {
+		p, err := ParsePairing(d.Code)
+		if err != nil {
+			return d, err
+		}
+		d.Endpoint, d.Username, d.Secret = p.RepoURL(), p.Slot, p.Secret
+	}
+	d.Code = ""
 	d.Endpoint = strings.TrimSpace(d.Endpoint)
 	d.Region = strings.TrimSpace(d.Region)
 	d.Bucket = strings.TrimSpace(d.Bucket)
@@ -65,7 +76,10 @@ func (d Destination) normalize() (Destination, error) {
 		if d.Username == "" || d.Secret == "" {
 			return d, invalid("enter the access key and secret key")
 		}
-	case KindREST:
+	case KindREST, KindFileYard:
+		if d.Kind == KindFileYard && d.Endpoint == "" {
+			return d, invalid("paste the pairing code")
+		}
 		d.Region, d.Bucket, d.Prefix, d.PathStyle = "", "", "", false
 		// Restic's own spelling, which is what a rest-server's guide prints.
 		d.Endpoint = strings.TrimPrefix(d.Endpoint, "rest:")
@@ -88,7 +102,7 @@ func (d Destination) normalize() (Destination, error) {
 
 // repository is the address in restic's syntax, with no credentials in it.
 func (d Destination) repository() string {
-	if d.Kind == KindREST {
+	if d.Kind != KindS3 {
 		return "rest:" + d.Endpoint + "/"
 	}
 	s := "s3:" + d.Endpoint + "/" + d.Bucket
@@ -145,10 +159,18 @@ func RecoveryKit(name string, d Destination, key string) string {
 		if d.PathStyle {
 			opt = " -o s3.bucket-lookup=path"
 		}
+	} else if d.Kind == KindFileYard {
+		// Unlike a cloud key, this password exists nowhere the reader could
+		// look it up again.
+		fmt.Fprintf(&b, "  export RESTIC_REST_USERNAME='%s'\n  export RESTIC_REST_PASSWORD='%s'\n", d.Username, d.Secret)
 	} else if d.Username != "" {
 		b.WriteString("  export RESTIC_REST_USERNAME='...'\n  export RESTIC_REST_PASSWORD='...'\n")
 	}
 	fmt.Fprintf(&b, "  restic%s snapshots\n  restic%s restore SNAPSHOT_ID --target ./restored\n", opt, opt)
+	if d.Kind == KindFileYard {
+		b.WriteString("\nIf the password is refused, ask the owner of the other FileYard for a new\n" +
+			"pairing code. On a new FileYard, paste the code and enter the backup key above.\n")
+	}
 	b.WriteString("\nEach snapshot is one space; the slug: tag is its folder name. The snapshot\n" +
 		"tagged fileyard-server holds the database and the server's secret key.\n")
 	return b.String()

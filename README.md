@@ -701,7 +701,8 @@ stock restic when nothing of the server is left.
 
 | Destination | Address |
 |---|---|
-| A friend's or your own second machine running [rest-server](https://github.com/restic/rest-server) | `http://buddy.tailnet.ts.net:8000/my-server` |
+| **Another FileYard** (a friend's, or your own second one) | a pairing code; see [Buddy backup](#buddy-backup) |
+| A machine running [rest-server](https://github.com/restic/rest-server) | `http://buddy.tailnet.ts.net:8000/my-server` |
 | Backblaze B2 | endpoint `s3.<region>.backblazeb2.com`, plus bucket and an application key |
 | Other S3 storage | its endpoint; turn on path-style addressing for MinIO, Garage and Ceph |
 
@@ -738,7 +739,38 @@ Run rest-server with `--append-only` and turn off "Delete old snapshots", or on
 S3 use a bucket with versioning or Object Lock. On Backblaze, deleted data
 keeps using space until a lifecycle rule removes hidden versions.
 
-A buddy's side, in Docker, with one folder and password per person:
+With another FileYard this is taken care of: what the sender deletes is kept
+for 30 days, and the other side can bring it back.
+
+Outside Docker, install restic 0.17 or newer on the server.
+
+### Buddy backup
+
+Two people with a FileYard each can hold each other's backup. On the receiving
+server:
+
+1. **Administration > Backups stored here > Make room for a friend.** Set how
+   much space it may use, and the address your friend reaches this server at.
+   With [Tailscale](https://tailscale.com) that is the tailnet name, and no port
+   has to be opened to the internet.
+2. Send your friend the pairing code. They choose **Another FileYard** when
+   setting up a backup and paste it.
+
+The receiving side sees sizes and times, never names or contents. The code opens
+that one slot and nothing else on the server. A slot is a plain restic
+repository under `<data>/received/<id>/repo`, and works with restic alone too.
+
+- **Deletions are kept for 30 days** (adjustable) before the space is freed,
+  and count towards the limit meanwhile. If your friend's server is broken into
+  and the backup wiped, pause the slot, choose **Bring back deleted data**, and
+  give them a new pairing code.
+- **A full slot** refuses new data and the sender is told. So does a server
+  with less than 1 GB of free disk.
+- `<data>/received` is not part of your own backups.
+- Files are sent in pieces of about 16 MB, which passes common proxy limits.
+
+Without FileYard on the other side, use rest-server, here with one folder and
+password per person:
 
 ```bash
 docker run -d --name rest-server -p 8000:8000 -v /srv/restic:/data \
@@ -750,8 +782,6 @@ The address is then `http://buddy:8000/alex`. A new user can sign in after about
 half a minute; until then the test reports `401 Unauthorized`. The contents are encrypted, but
 plain `http` shows the password to the network in between; Tailscale or another
 VPN encrypts the connection.
-
-Outside Docker, install restic 0.17 or newer on the server.
 
 ### Your own tools
 

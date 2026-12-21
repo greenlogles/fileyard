@@ -133,7 +133,7 @@ export function Backups() {
   );
 }
 
-function Stat({ label, value }: { label: string; value: string }) {
+export function Stat({ label, value }: { label: string; value: string }) {
   return (
     <div>
       <div className="hint">{label}</div>
@@ -147,7 +147,7 @@ function StatusBadge({ s }: { s: BackupStatus }) {
 }
 
 function where(d: BackupDestination): string {
-  return d.kind === "rest" ? d.endpoint : [d.endpoint, d.bucket, d.prefix].filter(Boolean).join("/");
+  return d.kind !== "s3" ? d.endpoint : [d.endpoint, d.bucket, d.prefix].filter(Boolean).join("/");
 }
 
 function ProfileCard({ p, spaces, activity, busy, unavailable, act, open }: {
@@ -247,7 +247,7 @@ function ProfileCard({ p, spaces, activity, busy, unavailable, act, open }: {
 
 function CreateDialog({ spaces, onClose }: { spaces: BackupSpace[]; onClose: () => void }) {
   const [step, setStep] = useState<1 | 2 | 3>(1);
-  const [dest, setDest] = useState<BackupDestination>({ kind: "rest", endpoint: "" });
+  const [dest, setDest] = useState<BackupDestination>({ kind: "fileyard", endpoint: "" });
   const [existingKey, setExistingKey] = useState("");
   const [set, setSet] = useState<BackupSettings>(defaults);
   const [chosen, setChosen] = useState(() => new Set(spaces.filter((s) => !s.excluded && !s.unsupported).map((s) => s.id)));
@@ -320,22 +320,31 @@ function CreateDialog({ spaces, onClose }: { spaces: BackupSpace[]; onClose: () 
   }
 
   const s3 = dest.kind === "s3";
+  const paired = dest.kind === "fileyard";
   return (
     <Modal title="Where to back up" subtitle="Step 1 of 3" onClose={onClose} confirmLabel="Next"
       onConfirm={test?.ok ? () => setStep(2) : undefined}>
       <Field label="Destination" id="bk-kind">
         <select id="bk-kind" className="input" value={dest.kind}
-          onChange={(e) => { setDest({ kind: e.target.value as "s3" | "rest", endpoint: "" }); setTest(null); }}>
+          onChange={(e) => { setDest({ kind: e.target.value as BackupDestination["kind"], endpoint: "" }); setTest(null); }}>
+          <option value="fileyard">Another FileYard</option>
           <option value="rest">Another machine running restic rest-server</option>
           <option value="s3">Backblaze B2 or other S3 storage</option>
         </select>
       </Field>
-      <Field label={s3 ? "Endpoint" : "Address"} id="bk-endpoint"
+      {paired && (
+        <Field label="Pairing code" id="bk-code"
+          hint="The other server’s administrator creates it under Administration, Backups stored here. They cannot read what you store.">
+          <textarea id="bk-code" className="input" rows={4} spellCheck={false} autoComplete="off"
+            value={dest.code ?? ""} onChange={(e) => change({ code: e.target.value })} />
+        </Field>
+      )}
+      {!paired && <Field label={s3 ? "Endpoint" : "Address"} id="bk-endpoint"
         hint={s3 ? "Leave empty for Amazon S3." : "A friend’s server works too, for example over Tailscale. They cannot read what you store."}>
         <input id="bk-endpoint" className="input" value={dest.endpoint}
           placeholder={s3 ? "s3.us-west-004.backblazeb2.com" : "http://buddy.tailnet.ts.net:8000/my-server"}
           onChange={(e) => change({ endpoint: e.target.value })} />
-      </Field>
+      </Field>}
       {s3 && (
         <>
           <Field label="Bucket" id="bk-bucket">
@@ -349,13 +358,13 @@ function CreateDialog({ spaces, onClose }: { spaces: BackupSpace[]; onClose: () 
           </Field>
         </>
       )}
-      <Field label={s3 ? "Access key" : "User name (optional)"} id="bk-user">
+      {!paired && <Field label={s3 ? "Access key" : "User name (optional)"} id="bk-user">
         <input id="bk-user" className="input" autoComplete="off" value={dest.username ?? ""} onChange={(e) => change({ username: e.target.value })} />
-      </Field>
-      <Field label={s3 ? "Secret key" : "Password (optional)"} id="bk-secret">
+      </Field>}
+      {!paired && <Field label={s3 ? "Secret key" : "Password (optional)"} id="bk-secret">
         <input id="bk-secret" className="input" type="password" autoComplete="new-password" value={dest.secret ?? ""}
           onChange={(e) => change({ secret: e.target.value })} />
-      </Field>
+      </Field>}
       {s3 && (
         <Check checked={dest.pathStyle ?? false} onChange={(v) => change({ pathStyle: v })}>
           Path-style addressing (MinIO, Garage, Ceph)
@@ -562,18 +571,26 @@ function SettingsDialog({ profile, spaces, onClose }: { profile: BackupProfile; 
 function CredentialsDialog({ profile, onClose }: { profile: BackupProfile; onClose: () => void }) {
   const [user, setUser] = useState(profile.destination.username ?? "");
   const [secret, setSecret] = useState("");
+  const [code, setCode] = useState("");
   const [error, setError] = useState("");
   const s3 = profile.destination.kind === "s3";
+  const paired = profile.destination.kind === "fileyard";
   return (
     <Modal title="Sign-in details" subtitle="Tested before they are saved. The backup key does not change." onClose={onClose}
       confirmLabel="Test and save"
-      onConfirm={() => void api.backupCredentials(profile.id, user, secret).then(onClose, (e: any) => setError(e.message || "Could not save"))}>
+      onConfirm={() => void api.backupCredentials(profile.id, { username: user, secret, code }).then(onClose, (e: any) => setError(e.message || "Could not save"))}>
+      {paired ? (
+        <Field label="New pairing code" id="bk-cc" hint="For the same slot on the other FileYard.">
+          <textarea id="bk-cc" className="input" rows={4} spellCheck={false} value={code} onChange={(e) => setCode(e.target.value)} />
+        </Field>
+      ) : <>
       <Field label={s3 ? "Access key" : "User name"} id="bk-cu">
         <input id="bk-cu" className="input" autoComplete="off" value={user} onChange={(e) => setUser(e.target.value)} />
       </Field>
       <Field label={s3 ? "Secret key" : "Password"} id="bk-cs">
         <input id="bk-cs" className="input" type="password" autoComplete="new-password" value={secret} onChange={(e) => setSecret(e.target.value)} />
       </Field>
+      </>}
       {error && <div className="banner error">{error}</div>}
     </Modal>
   );
@@ -654,7 +671,7 @@ function Scroll({ children }: { children: ReactNode }) {
   return <div style={{ maxHeight: 360, overflow: "auto" }}>{children}</div>;
 }
 
-function Field({ label, id, hint, children }: { label: string; id: string; hint?: string; children: ReactNode }) {
+export function Field({ label, id, hint, children }: { label: string; id: string; hint?: string; children: ReactNode }) {
   return (
     <div className="field">
       <label htmlFor={id}>{label}</label>
@@ -664,7 +681,7 @@ function Field({ label, id, hint, children }: { label: string; id: string; hint?
   );
 }
 
-function Check({ checked, disabled, onChange, children }: {
+export function Check({ checked, disabled, onChange, children }: {
   checked: boolean; disabled?: boolean; onChange: (v: boolean) => void; children: ReactNode;
 }) {
   return (
