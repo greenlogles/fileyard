@@ -21,6 +21,8 @@ function describe(n: Notification): string {
       return `${who} made you the owner of "${n.spaceName}"`;
     case "backup_failed":
       return n.detail || "A backup did not complete";
+    case "restore_done":
+      return n.detail || "A restore has ended";
     case "invite_accepted":
       return `${who} accepted your invitation`;
     default:

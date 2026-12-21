@@ -29,7 +29,14 @@ func (s *Server) backupRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("POST "+profile+"/purge-preview", s.requireAdmin(s.handleBackupPurgePreview))
 	mux.HandleFunc("GET "+profile+"/snapshots", s.requireAdmin(s.handleBackupSnapshots))
 	mux.HandleFunc("GET "+profile+"/runs", s.requireAdmin(s.handleBackupRuns))
+	mux.HandleFunc("POST "+profile+"/snapshots/{snapshotId}/restore", s.requireAdmin(s.handleRestoreAsSpace))
+	// Restoring into a space belongs to its managers, not to admins, who are
+	// not entitled to read other people's files.
 	mux.HandleFunc("GET /api/spaces/{id}/backup", s.handleSpaceBackup)
+	mux.HandleFunc("GET /api/spaces/{id}/backup/snapshots", s.handleSpaceSnapshots)
+	mux.HandleFunc("GET /api/spaces/{id}/backup/files", s.handleBackupBrowse)
+	mux.HandleFunc("POST /api/spaces/{id}/backup/restore", s.handleBackupRestore)
+	mux.HandleFunc("DELETE /api/spaces/{id}/backup/restore", s.handleStopRestore)
 }
 
 // writeBackupErr answers an admin. Errors from restic are shown as they are:
@@ -87,7 +94,13 @@ func (s *Server) handleBackupStatus(w http.ResponseWriter, r *http.Request) {
 		spaces = append(spaces, backupSpaceDTO{ID: sp.ID, Name: sp.Name, Slug: sp.Slug,
 			Excluded: excluded[sp.ID], Unsupported: s.backup.Supported(ctx, sp.ID)})
 	}
+	restore, _, err := s.backup.RestoreStatus(ctx, "")
+	if err != nil {
+		s.writeServiceErr(w, r, err)
+		return
+	}
 	body := map[string]any{
+		"restore": restore,
 		"version": version, "profiles": profiles, "spaces": spaces, "activity": s.backup.Activity(),
 	}
 	if verr != nil {
@@ -97,7 +110,12 @@ func (s *Server) handleBackupStatus(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleBackupActivity(w http.ResponseWriter, r *http.Request) {
-	writeJSON(w, http.StatusOK, map[string]any{"activity": s.backup.Activity()})
+	restore, _, err := s.backup.RestoreStatus(r.Context(), "")
+	if err != nil {
+		s.writeServiceErr(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"activity": s.backup.Activity(), "restore": restore})
 }
 
 func (s *Server) handleBackupTest(w http.ResponseWriter, r *http.Request) {
@@ -289,9 +307,9 @@ func (s *Server) handleBackupRuns(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"runs": out})
 }
 
-// handleSpaceBackup tells a space's managers whether it is backed up. It names
-// the profile but not the destination, which is the admin's business.
-func (s *Server) handleSpaceBackup(w http.ResponseWriter, r *http.Request) {
+// spaceManager answers the request itself when the caller does not manage the
+// space.
+func (s *Server) spaceManager(w http.ResponseWriter, r *http.Request) (string, bool) {
 	id := r.PathValue("id")
 	role, err := s.spaces.Resolve(r.Context(), userFrom(r.Context()).ID, id, "")
 	if err == nil && !role.Satisfies(space.RoleManager) {
@@ -299,6 +317,16 @@ func (s *Server) handleSpaceBackup(w http.ResponseWriter, r *http.Request) {
 	}
 	if err != nil {
 		s.writeServiceErr(w, r, err)
+		return "", false
+	}
+	return id, true
+}
+
+// handleSpaceBackup tells a space's managers whether it is backed up. It names
+// the profile but not the destination, which is the admin's business.
+func (s *Server) handleSpaceBackup(w http.ResponseWriter, r *http.Request) {
+	id, ok := s.spaceManager(w, r)
+	if !ok {
 		return
 	}
 	out, err := s.backup.ForSpace(r.Context(), id)
@@ -306,5 +334,116 @@ func (s *Server) handleSpaceBackup(w http.ResponseWriter, r *http.Request) {
 		s.writeServiceErr(w, r, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"backups": out})
+	active, last, err := s.backup.RestoreStatus(r.Context(), id)
+	if err != nil {
+		s.writeServiceErr(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"backups": out, "restore": active, "lastRestore": last})
+}
+
+func (s *Server) handleSpaceSnapshots(w http.ResponseWriter, r *http.Request) {
+	id, ok := s.spaceManager(w, r)
+	if !ok {
+		return
+	}
+	snaps, unreachable, err := s.backup.SpaceSnapshots(r.Context(), id)
+	if err != nil {
+		s.writeServiceErr(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"snapshots": snaps, "unreachable": unreachable})
+}
+
+// writeRestoreErr answers a manager, who is not told about the destination.
+func (s *Server) writeRestoreErr(w http.ResponseWriter, r *http.Request, err error) {
+	switch {
+	case errors.Is(err, backup.ErrNotFound), errors.Is(err, backup.ErrNoSnapshot):
+		writeErr(w, http.StatusNotFound, backup.ErrNoSnapshot.Error())
+	case errors.Is(err, backup.ErrRestoreBusy):
+		writeErr(w, http.StatusConflict, err.Error())
+	case errors.Is(err, backup.ErrUnreachable):
+		writeErr(w, http.StatusBadGateway, err.Error())
+	case errors.Is(err, backup.ErrNoRoom):
+		writeErr(w, http.StatusInsufficientStorage, err.Error())
+	case errors.Is(err, backup.ErrInvalid):
+		writeErr(w, http.StatusBadRequest, err.Error())
+	default:
+		s.writeServiceErr(w, r, err)
+	}
+}
+
+func (s *Server) handleBackupBrowse(w http.ResponseWriter, r *http.Request) {
+	id, ok := s.spaceManager(w, r)
+	if !ok {
+		return
+	}
+	q := r.URL.Query()
+	entries, err := s.backup.Browse(r.Context(), id, q.Get("profile"), q.Get("snapshot"), q.Get("path"))
+	if err != nil {
+		s.writeRestoreErr(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"entries": entries})
+}
+
+func (s *Server) handleBackupRestore(w http.ResponseWriter, r *http.Request) {
+	id, ok := s.spaceManager(w, r)
+	if !ok {
+		return
+	}
+	var req struct {
+		ProfileID  string `json:"profileId"`
+		SnapshotID string `json:"snapshotId"`
+		// Paths is what to restore; empty means everything.
+		Paths []string `json:"paths"`
+	}
+	if err := decodeJSON(r, &req); err != nil {
+		writeErr(w, http.StatusBadRequest, "invalid request body")
+		return
+	}
+	u := userFrom(r.Context())
+	if err := s.backup.StartRestore(r.Context(), u.ID, id, req.ProfileID, req.SnapshotID, req.Paths); err != nil {
+		s.writeRestoreErr(w, r, err)
+		return
+	}
+	s.audit.Record(r.Context(), audit.Entry{UserID: u.ID, Action: audit.ActionBackupRestored, SpaceID: id, IP: s.clientIP(r)})
+	writeJSON(w, http.StatusAccepted, map[string]bool{"ok": true})
+}
+
+func (s *Server) handleStopRestore(w http.ResponseWriter, r *http.Request) {
+	id, ok := s.spaceManager(w, r)
+	if !ok {
+		return
+	}
+	s.backup.StopRestore(id)
+	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
+}
+
+// handleRestoreAsSpace brings a snapshot back as a new space with an owner of
+// the admin's choosing, like assigning a discovered folder. It is audited for
+// the same reason: it decides who may read the files.
+func (s *Server) handleRestoreAsSpace(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Name    string `json:"name"`
+		OwnerID string `json:"ownerId"`
+	}
+	if err := decodeJSON(r, &req); err != nil {
+		writeErr(w, http.StatusBadRequest, "invalid request body")
+		return
+	}
+	owner, err := s.auth.GetUser(r.Context(), req.OwnerID)
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, "no such user")
+		return
+	}
+	u := userFrom(r.Context())
+	sp, err := s.backup.StartRestoreAsSpace(r.Context(), u.ID, r.PathValue("profileId"), r.PathValue("snapshotId"), req.Name, owner.ID)
+	if err != nil {
+		s.writeRestoreErr(w, r, err)
+		return
+	}
+	s.audit.Record(r.Context(), audit.Entry{UserID: u.ID, Action: audit.ActionBackupRestored, SpaceID: sp.ID,
+		Detail: "as a new space: " + sp.Name + " -> " + owner.Email, IP: s.clientIP(r)})
+	writeJSON(w, http.StatusAccepted, map[string]any{"space": sp})
 }

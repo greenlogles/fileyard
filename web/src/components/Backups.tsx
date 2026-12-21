@@ -2,7 +2,7 @@ import { useCallback, useEffect, useState, type ReactNode } from "react";
 import {
   api, formatBytes, formatDate,
   type BackupActivity, type BackupDestination, type BackupOverview, type BackupProfile,
-  type BackupRun, type BackupSettings, type BackupSnapshot, type BackupSpace, type BackupStatus,
+  type AdminUser, type BackupRun, type BackupSettings, type BackupSnapshot, type BackupSpace, type BackupStatus, type RestoreActivity,
 } from "../api";
 import { Modal } from "./Modal";
 
@@ -23,6 +23,7 @@ type Dialog =
 export function Backups() {
   const [data, setData] = useState<BackupOverview | null>(null);
   const [activity, setActivity] = useState<BackupActivity | null>(null);
+  const [restore, setRestore] = useState<RestoreActivity | null>(null);
   const [error, setError] = useState("");
   const [dialog, setDialog] = useState<Dialog | null>(null);
 
@@ -31,6 +32,7 @@ export function Backups() {
       const d = await api.backupOverview();
       setData(d);
       setActivity(d.activity);
+      setRestore(d.restore);
       setError("");
     } catch (e: any) {
       setError(e.message || "Could not load backups");
@@ -40,15 +42,16 @@ export function Backups() {
 
   // Fast while something runs, slow otherwise, so a scheduled backup that
   // starts while the page is open still appears.
-  const running = activity !== null;
+  const running = activity !== null || restore !== null;
   useEffect(() => {
     let gone = false;
     const t = setInterval(async () => {
       try {
-        const { activity: a } = await api.backupActivity();
+        const { activity: a, restore: r } = await api.backupActivity();
         if (gone) return;
         setActivity(a);
-        if (running && !a) void load();
+        setRestore(r);
+        if (running && !a && !r) void load();
       } catch {
         // The next tick retries; the last known state stays on screen.
       }
@@ -96,6 +99,12 @@ export function Backups() {
         <div className="banner info" style={{ marginBottom: 10 }}>
           Not in any backup: {uncovered.slice(0, 5).map((s) => s.name).join(", ")}
           {uncovered.length > 5 && ` and ${uncovered.length - 5} more`}.
+        </div>
+      )}
+
+      {restore && (
+        <div className="banner info" style={{ marginBottom: 10 }} role="status">
+          Restoring files into {restore.spaceName}: {Math.round(restore.percent * 100)}%
         </div>
       )}
 
@@ -598,20 +607,22 @@ function CredentialsDialog({ profile, onClose }: { profile: BackupProfile; onClo
 
 function SnapshotsDialog({ profile, spaces, onClose }: { profile: BackupProfile; spaces: BackupSpace[]; onClose: () => void }) {
   const [items, setItems] = useState<BackupSnapshot[] | null>(null);
+  const [chosen, setChosen] = useState<BackupSnapshot | null>(null);
   const [error, setError] = useState("");
   useEffect(() => {
     api.backupSnapshots(profile.id).then((r) => setItems(r.snapshots), (e: any) => setError(e.message || "Could not read the destination"));
   }, [profile.id]);
+  if (chosen) return <AsSpaceDialog profile={profile} snapshot={chosen} onClose={onClose} />;
   return (
     <Modal title={`Snapshots in “${profile.name}”`} onClose={onClose}
-      subtitle="Restoring is done with restic for now; your recovery kit has the commands.">
+      subtitle="To get files back into an existing space, its managers use Restore files in the space’s settings.">
       {error && <div className="banner error">{error}</div>}
       {!items && !error && <p className="hint">Asking the destination…</p>}
       {items?.length === 0 && <p>No snapshots yet.</p>}
       {items && items.length > 0 && (
         <Scroll>
           <table className="table">
-            <thead><tr><th>When</th><th>What</th><th>Files</th><th>Size</th><th>ID</th></tr></thead>
+            <thead><tr><th>When</th><th>What</th><th>Files</th><th>Size</th><th>ID</th><th></th></tr></thead>
             <tbody>
               {items.map((s) => (
                 <tr key={s.id}>
@@ -619,6 +630,8 @@ function SnapshotsDialog({ profile, spaces, onClose }: { profile: BackupProfile;
                   <td>{s.server ? "Server settings" : spaces.find((x) => x.id === s.spaceId)?.name ?? `${s.slug ?? "unknown"} (deleted)`}
                     {s.partial && <span className="badge warn" style={{ marginLeft: 6 }}>incomplete</span>}</td>
                   <td>{s.files}</td><td>{formatBytes(s.bytes)}</td><td><code>{s.id.slice(0, 8)}</code></td>
+                  <td>{!s.server && <button className="btn sm" onClick={() => setChosen(s)}
+                    aria-label={`Restore ${s.slug ?? "this snapshot"} from ${formatDate(s.time)} as a new space`}>As a new space</button>}</td>
                 </tr>
               ))}
             </tbody>
@@ -629,13 +642,48 @@ function SnapshotsDialog({ profile, spaces, onClose }: { profile: BackupProfile;
   );
 }
 
+// For a deleted space. The owner chosen here is who can read the files.
+function AsSpaceDialog({ profile, snapshot, onClose }: { profile: BackupProfile; snapshot: BackupSnapshot; onClose: () => void }) {
+  const [users, setUsers] = useState<AdminUser[]>([]);
+  const [name, setName] = useState(`${snapshot.slug ?? "Space"} restored`);
+  const [owner, setOwner] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  useEffect(() => {
+    api.adminUsers().then((r) => setUsers((r.users ?? []).filter((u) => !u.disabled)), (e: any) => setError(e.message || "Could not load users"));
+  }, []);
+  async function start() {
+    if (busy || !owner) return;
+    setBusy(true); setError("");
+    try { await api.backupRestoreAsSpace(profile.id, snapshot.id, name, owner); onClose(); }
+    catch (e: any) { setError(e.message || "Could not start the restore"); }
+    finally { setBusy(false); }
+  }
+  return (
+    <Modal title="Restore as a new space" onClose={onClose} confirmLabel={busy ? "Checking the size…" : "Restore"}
+      subtitle={`${snapshot.files} files, ${formatBytes(snapshot.bytes)}, from ${formatDate(snapshot.time)}`}
+      onConfirm={owner ? () => void start() : undefined}>
+      <Field label="Name of the new space" id="bk-as-name">
+        <input id="bk-as-name" className="input" value={name} onChange={(e) => setName(e.target.value)} />
+      </Field>
+      <Field label="Owner" id="bk-as-owner" hint="The owner can read every file in it. The files count towards their storage.">
+        <select id="bk-as-owner" className="input" value={owner} onChange={(e) => setOwner(e.target.value)}>
+          <option value="">Choose who owns it</option>
+          {users.map((u) => <option key={u.id} value={u.id}>{u.email}</option>)}
+        </select>
+      </Field>
+      {error && <div className="banner error">{error}</div>}
+    </Modal>
+  );
+}
+
 function HistoryDialog({ profile, onClose }: { profile: BackupProfile; onClose: () => void }) {
   const [items, setItems] = useState<BackupRun[] | null>(null);
   const [error, setError] = useState("");
   useEffect(() => {
     api.backupRuns(profile.id).then((r) => setItems(r.runs), (e: any) => setError(e.message || "Could not load the history"));
   }, [profile.id]);
-  const what = (r: BackupRun) => r.kind === "backup" ? r.spaceName : r.kind === "purge" ? "Purge" : "Data check";
+  const what = (r: BackupRun) => r.kind === "backup" ? r.spaceName : r.kind === "purge" ? "Purge" : r.kind === "restore" ? `Restore into ${r.spaceName}` : "Data check";
   return (
     <Modal title={`History of “${profile.name}”`} onClose={onClose}>
       {error && <div className="banner error">{error}</div>}
@@ -653,7 +701,8 @@ function HistoryDialog({ profile, onClose }: { profile: BackupProfile; onClose: 
                     <StatusBadge s={r.status} />{" "}
                     {r.error || (r.status !== "ok" ? "" : r.kind === "backup"
                       ? r.files === 0 ? "nothing in it to back up" : `${r.files} files, ${r.changed} new or changed, ${formatBytes(r.addedBytes)} uploaded`
-                      : r.kind === "purge" ? `${r.changed} snapshots deleted` : "no errors found")}
+                      : r.kind === "purge" ? `${r.changed} snapshots deleted`
+                      : r.kind === "restore" ? `${r.files} files` : "no errors found")}
                   </td>
                 </tr>
               ))}

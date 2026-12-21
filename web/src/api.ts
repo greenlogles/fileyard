@@ -173,6 +173,37 @@ export interface BackupActivity {
   startedAt: string;
 }
 
+export interface RestoreActivity {
+  spaceId: string;
+  spaceName: string;
+  percent: number;
+}
+
+export interface SpaceBackupState {
+  backups: { profile: string; lastOkAt?: string; lastStatus: BackupStatus; paused: boolean }[];
+  restore: RestoreActivity | null;
+  // detail is the folder the files went into.
+  lastRestore: { id: string; status: BackupStatus; startedAt: string; files: number; detail?: string } | null;
+}
+
+export interface SpaceSnapshot {
+  id: string;
+  profileId: string;
+  profile: string;
+  time: string;
+  partial?: boolean;
+  files: number;
+  bytes: number;
+}
+
+export interface SnapshotEntry {
+  name: string;
+  path: string;
+  isDir: boolean;
+  size: number;
+  modTime: string;
+}
+
 export interface BackupSpace {
   id: string;
   name: string;
@@ -187,11 +218,12 @@ export interface BackupOverview {
   profiles: BackupProfile[];
   spaces: BackupSpace[];
   activity: BackupActivity | null;
+  restore: RestoreActivity | null;
 }
 
 export interface BackupRun {
   id: string;
-  kind: "backup" | "purge" | "check";
+  kind: "backup" | "purge" | "check" | "restore";
   spaceName?: string;
   status: BackupStatus;
   startedAt: string;
@@ -201,6 +233,7 @@ export interface BackupRun {
   addedBytes: number;
   problems: number;
   error?: string;
+  detail?: string;
 }
 
 export interface BackupSnapshot {
@@ -340,7 +373,7 @@ export interface MCPConnection {
 
 export interface Notification {
   id: string;
-  kind: "share_grant" | "share_space" | "drop_upload" | "invite_accepted" | "space_owner" | "backup_failed";
+  kind: "share_grant" | "share_space" | "drop_upload" | "invite_accepted" | "space_owner" | "backup_failed" | "restore_done";
   actorName: string;
   spaceId?: string;
   spaceName?: string;
@@ -720,7 +753,7 @@ export const api = {
     request<{ spaces: Space[] }>("POST", "/api/admin/discovery/assign", { paths, ownerId }),
   // --- backups
   backupOverview: () => request<BackupOverview>("GET", "/api/admin/backup"),
-  backupActivity: () => request<{ activity: BackupActivity | null }>("GET", "/api/admin/backup/activity"),
+  backupActivity: () => request<{ activity: BackupActivity | null; restore: RestoreActivity | null }>("GET", "/api/admin/backup/activity"),
   backupTest: (d: BackupDestination) =>
     request<{ ok: boolean; message: string }>("POST", "/api/admin/backup/test", d),
   backupCreate: (settings: BackupSettings, destination: BackupDestination, existingKey: string) =>
@@ -761,9 +794,19 @@ export const api = {
   backupSlotUndelete: (id: string) =>
     request<{ restored: number }>("POST", `/api/admin/backup/slots/${id}/undelete`),
   backupSlotDelete: (id: string) => request<{ ok: boolean }>("DELETE", `/api/admin/backup/slots/${id}`),
-  spaceBackup: (spaceId: string) =>
-    request<{ backups: { profile: string; lastOkAt?: string; lastStatus: BackupStatus; paused: boolean }[] }>(
-      "GET", `/api/spaces/${spaceId}/backup`),
+  backupRestoreAsSpace: (id: string, snapshotId: string, name: string, ownerId: string) =>
+    request<{ space: Space }>("POST", `/api/admin/backup/profiles/${id}/snapshots/${snapshotId}/restore`, { name, ownerId }),
+  spaceBackup: (spaceId: string) => request<SpaceBackupState>("GET", `/api/spaces/${spaceId}/backup`),
+  spaceSnapshots: (spaceId: string) =>
+    request<{ snapshots: SpaceSnapshot[]; unreachable: string[] }>("GET", `/api/spaces/${spaceId}/backup/snapshots`),
+  spaceSnapshotFiles: (spaceId: string, sn: SpaceSnapshot, path: string) =>
+    request<{ entries: SnapshotEntry[] }>("GET",
+      `/api/spaces/${spaceId}/backup/files?${new URLSearchParams({ profile: sn.profileId, snapshot: sn.id, path })}`),
+  // No paths means everything.
+  spaceRestore: (spaceId: string, sn: SpaceSnapshot, paths: string[]) =>
+    request<{ ok: boolean }>("POST", `/api/spaces/${spaceId}/backup/restore`,
+      { profileId: sn.profileId, snapshotId: sn.id, paths }),
+  spaceRestoreStop: (spaceId: string) => request<{ ok: boolean }>("DELETE", `/api/spaces/${spaceId}/backup/restore`),
   // --- file versions
   listVersions: (spaceId: string, path: string) =>
     request<{

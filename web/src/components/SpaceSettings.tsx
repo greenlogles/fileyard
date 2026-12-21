@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState } from "react";
-import { api, formatDate, isShareInvite, type Member, type Role, type Space } from "../api";
+import { api, isShareInvite, type Member, type Role, type Space } from "../api";
+import { SpaceBackup } from "./SpaceBackup";
 import { UserPicker } from "./UserPicker";
 
 // Everything about a space that is not its files: who is in it, what it is
@@ -127,7 +128,7 @@ export function SpaceSettings({
         {notice && <div className="banner info" style={{ margin: "0 0 14px", wordBreak: "break-all" }}>{notice}</div>}
 
         {canManage && <VersioningToggle spaceId={space.id} />}
-        {canManage && <BackupStatusLine spaceId={space.id} />}
+        {canManage && <SpaceBackup space={space} onRestored={onChanged} />}
 
         <h3 style={{ fontSize: 13.5, margin: "0 0 8px" }}>People with access</h3>
         <p className="hint" style={{ marginBottom: 10 }}>
@@ -324,39 +325,6 @@ function VersioningToggle({ spaceId }: { spaceId: string }) {
         large files that change often is where it adds up.
       </p>
       {err && <div className="banner error" style={{ marginTop: 8 }}>{err}</div>}
-    </div>
-  );
-}
-
-// Read-only: administrators decide what is backed up and where to. A manager
-// needs to know whether the space would survive the server.
-function BackupStatusLine({ spaceId }: { spaceId: string }) {
-  const [state, setState] = useState<Awaited<ReturnType<typeof api.spaceBackup>>["backups"] | null>(null);
-  const [err, setErr] = useState("");
-  useEffect(() => {
-    let gone = false;
-    api.spaceBackup(spaceId)
-      .then((r) => { if (!gone) setState(r.backups); })
-      .catch((e: any) => { if (!gone) setErr(e.message || "Could not read the backup status"); });
-    return () => { gone = true; };
-  }, [spaceId]);
-
-  if (!state && !err) return null;
-  return (
-    <div style={{ marginBottom: 16 }}>
-      <h3 style={{ fontSize: 13.5, margin: "0 0 8px" }}>Backup</h3>
-      {err && <div className="banner error" style={{ margin: 0 }}>{err}</div>}
-      {state?.length === 0 && (
-        <p className="hint">Not backed up by FileYard. An administrator can add this space to a backup.</p>
-      )}
-      {state?.map((b) => (
-        <p key={b.profile} className="hint" style={{ margin: "0 0 4px" }}>
-          <strong>{b.profile}</strong>:{" "}
-          {b.lastOkAt ? `last complete backup ${formatDate(b.lastOkAt)}` : "no complete backup yet"}
-          {b.lastStatus !== "ok" && b.lastStatus !== "" && " \u2014 the latest attempt was not complete"}
-          {b.paused && " \u2014 paused by an administrator"}
-        </p>
-      ))}
     </div>
   );
 }

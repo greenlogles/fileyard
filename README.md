@@ -731,7 +731,37 @@ off the server: without the key nobody can read the backup, you included.
 - Times are the server's. In Docker that is UTC unless you set `TZ`.
 
 What is not covered: spaces on S3 storage, trash, and earlier file versions.
-Restoring is done with restic for now; the recovery kit has the commands.
+
+### Restoring
+
+- **Files or folders:** a manager of the space opens its settings and chooses
+  **Restore files**, picks a moment, and selects what to bring back. It goes into
+  a new folder, `Restored from <date>`, at the top of the space; nothing that is
+  there is changed. Administrators cannot browse the backups of spaces they do
+  not manage.
+- **A deleted space:** Administration > Backups > Snapshots > **As a new space**,
+  with an owner of your choice.
+- **A lost server:** with the recovery kit, before FileYard is started for the
+  first time on the new machine. **The order matters:** started without its
+  files, FileYard would record them all as deleted, and sync clients would
+  delete their copies too.
+
+```bash
+# The image contains restic. Fill in the values from the recovery kit.
+docker run --rm -it -v fileyard-data:/data --entrypoint sh ghcr.io/greenlogles/fileyard
+
+export RESTIC_REPOSITORY='...' RESTIC_PASSWORD='...'   # and the other exports
+restic restore latest --tag fileyard-server --target /data
+for s in $(restic snapshots --json | grep -o 'slug:[a-z0-9-]*' | sort -u); do
+  restic restore latest --tag "$s" --target "/data/spaces/${s#slug:}"
+done
+exit
+```
+
+Then start FileYard on that volume. Spaces deleted earlier come back as plain
+folders under `spaces/`, unused by FileYard. Folders attached with
+`FILEYARD_ATTACH` belong at their own path instead. On Postgres, the server
+snapshot is a dump for `fileyard import`.
 
 **Protecting the backup from the server.** FileYard holds the destination's
 credentials, so someone who takes over the server could delete the backup too.

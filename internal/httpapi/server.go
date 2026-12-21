@@ -493,7 +493,7 @@ func tokenScopeFor(r *http.Request) (string, bool) {
 	}
 	if strings.Contains(p, "/members") || strings.Contains(p, "/grants") ||
 		strings.Contains(p, "/versioning") || strings.HasSuffix(p, "/scan") ||
-		strings.HasSuffix(p, "/owner") || strings.HasSuffix(p, "/backup") {
+		strings.HasSuffix(p, "/owner") || isSpaceBackup(p) {
 		return "", false
 	}
 	// Asking how far an upload got is part of uploading: a resuming client
@@ -505,6 +505,12 @@ func tokenScopeFor(r *http.Request) (string, bool) {
 		return auth.ScopeFilesRead, strings.HasPrefix(p, "/api/spaces") || p == "/api/search" || p == "/api/shared" || p == "/api/openapi.json"
 	}
 	return auth.ScopeFilesWrite, strings.HasPrefix(p, "/api/spaces") || strings.HasPrefix(p, "/api/uploads/")
+}
+
+// isSpaceBackup matches /api/spaces/{id}/backup and everything below it.
+func isSpaceBackup(p string) bool {
+	parts := strings.Split(p, "/")
+	return len(parts) > 4 && parts[2] == "spaces" && parts[4] == "backup"
 }
 
 // requireAPIDocs gates the API reference on the configured mode.

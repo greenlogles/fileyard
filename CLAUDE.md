@@ -910,6 +910,20 @@ A profile is one repository with one key. Rules that look fussy and are not:
   attach form.
 - **Nothing runs until the admin typed back part of the key.**
 
+Restoring (`restore.go`) has rules of its own:
+
+- **Browsing and restoring into a space belong to its managers.** An admin who
+  is not a member cannot list a snapshot's files. What an admin can do is
+  restore a whole snapshot as a new space with a chosen owner, audited, like
+  assigning a discovered folder.
+- **A snapshot ID from a client is looked up, never passed on**, and must carry
+  the `space:` tag of the space in the request.
+- **A restore only ever adds a new folder.** It is staged in `.yf/tmp` and
+  renamed, so an interrupted one leaves nothing visible.
+- **It runs beside a backup**, not behind it: a first upload can take days.
+  Purging is skipped meanwhile, since it needs the repository to itself.
+- Managers are not shown restic's errors, which name the destination.
+
 The tests need real binaries (`FILEYARD_TEST_RESTIC`,
 `FILEYARD_TEST_REST_SERVER`, plus the S3 variables) and skip without them; the
 CI S3 job supplies all three. Bumping restic means changing the version and
@@ -940,7 +954,7 @@ searches or lists it.
 - A slot's data is deleted only by an admin deleting the slot. Never sweep
   directories without a row: a lost database would erase other people's backups.
 
-Planned next: restore in the app, then user-owned destinations.
+Planned next: user-owned destinations and backing up S3 spaces.
 
 ## Product and UI principles
 
@@ -1135,8 +1149,8 @@ These are real and currently unfinished. Do not describe them as working.
   source is unavailable or partially listed, journal-ordered tombstones, server
   deletion to trash, and a pause on bulk deletion. A permission loss or a
   reinstall must never read as "delete everything".
-- **Backups cannot be restored in the app**, only with restic and the recovery
-  kit. Spaces on S3 storage are not backed up (restic needs a real folder), nor
+- **Backups:** rebuilding a whole server is a documented restic procedure, not a
+  button. Spaces on S3 storage are not backed up (restic needs a real folder), nor
   are trash and versions. S3 destinations were tested against SeaweedFS only,
   not Backblaze or AWS; nothing was tested on a large library, over a slow or
   dropping link, or on arm64. After a container is recreated mid-backup,

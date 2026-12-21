@@ -97,6 +97,7 @@ func (s *Service) Run(ctx context.Context) {
 	if err := s.closeInterrupted(ctx); err != nil {
 		s.log.Warn("could not close interrupted backup runs", "error", err)
 	}
+	s.sweepRestores(ctx)
 	// Not at once: a restart should not add an upload to the startup scan.
 	wait := 2 * time.Minute
 	for {
@@ -137,8 +138,8 @@ func (s *Service) closeInterrupted(ctx context.Context) error {
 	return s.db.Tx(ctx, func(tx *db.Tx) error {
 		if _, err := tx.ExecContext(ctx, `
 			UPDATE backup_profiles SET last_status = ?, last_error = ?
-			WHERE id IN (SELECT profile_id FROM backup_runs WHERE status = ?)`,
-			StatusFailed, interrupted, StatusRunning); err != nil {
+			WHERE id IN (SELECT profile_id FROM backup_runs WHERE status = ? AND kind <> ?)`,
+			StatusFailed, interrupted, StatusRunning, runRestore); err != nil {
 			return err
 		}
 		_, err := tx.ExecContext(ctx, `
@@ -148,17 +149,21 @@ func (s *Service) closeInterrupted(ctx context.Context) error {
 	})
 }
 
-// Wait blocks until a running job has stopped, or for at most d.
+// Wait blocks until running jobs have stopped, or for at most d.
 func (s *Service) Wait(d time.Duration) {
 	s.mu.Lock()
-	done := s.done
+	waitFor := []chan struct{}{s.done, s.restore.done}
 	s.mu.Unlock()
-	if done == nil {
-		return
-	}
-	select {
-	case <-done:
-	case <-time.After(d):
+	timeout := time.After(d)
+	for _, done := range waitFor {
+		if done == nil {
+			continue
+		}
+		select {
+		case <-done:
+		case <-timeout:
+			return
+		}
 	}
 }
 
@@ -365,7 +370,9 @@ func (s *Service) backupAll(ctx context.Context, p *Profile) (status, detail str
 	}
 
 	var housekeeping string
-	if p.Purge && (p.LastPurgeAt == nil || s.now().Sub(*p.LastPurgeAt) >= purgeEvery) {
+	// Purging needs the repository to itself; with a restore reading from it,
+	// the next run will do.
+	if p.Purge && !s.restoringFrom(p.ID) && (p.LastPurgeAt == nil || s.now().Sub(*p.LastPurgeAt) >= purgeEvery) {
 		if err := s.purge(ctx, p, rp); err != nil {
 			housekeeping = "old snapshots could not be purged: " + err.Error()
 		}
@@ -934,6 +941,7 @@ func (s *Service) Snapshots(ctx context.Context, id string) ([]Snapshot, error) 
 	}
 	ctx, cancel := context.WithTimeout(ctx, 2*time.Minute)
 	defer cancel()
+	rp.interactive = true
 	if err := s.bin.output(ctx, rp, &raw, "snapshots", "--no-lock"); err != nil {
 		return nil, err
 	}

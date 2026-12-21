@@ -178,6 +178,17 @@ func run(args []string) error {
 					notifier.Notify(ctx, notify.Event{UserID: u.ID, Kind: notify.KindBackupFailed, Detail: detail, Email: u.Email})
 				}
 			}
+		}).
+		WithRestore(backup.RestoreHooks{
+			Quota: quotaSvc.CheckAdd,
+			Scan: func(ctx context.Context, spaceID string) error {
+				_, err := idx.ScanSpace(ctx, spaceID)
+				return err
+			},
+			Done: func(ctx context.Context, userID string, sp space.Space, detail string) {
+				notifier.Notify(ctx, notify.Event{UserID: userID, Kind: notify.KindRestoreDone,
+					SpaceID: sp.ID, SpaceName: sp.Name, Detail: detail})
+			},
 		})
 
 	selfCheck := selfcheck.New(cfg.Data, spaceSvc)

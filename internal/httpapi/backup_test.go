@@ -121,6 +121,24 @@ func TestBackupAccess(t *testing.T) {
 	if w = do(viewerS, "GET", "/api/spaces/"+sp.ID+"/backup", ""); w.Code != http.StatusForbidden {
 		t.Errorf("a viewer got %d, want 403", w.Code)
 	}
+	for _, c := range [][2]string{
+		{"GET", "/snapshots"}, {"GET", "/files?profile=x&snapshot=y"}, {"POST", "/restore"}, {"DELETE", "/restore"},
+	} {
+		path := "/api/spaces/" + sp.ID + "/backup" + c[1]
+		if w = do(viewerS, c[0], path, "{}"); w.Code != http.StatusForbidden {
+			t.Errorf("%s %s for a viewer = %d, want 403", c[0], c[1], w.Code)
+		}
+		// Administering the server is not a right to read the files.
+		if w = do(admin, c[0], path, "{}"); w.Code == http.StatusOK || w.Code == http.StatusAccepted {
+			t.Errorf("%s %s for an admin who is not a member = %d", c[0], c[1], w.Code)
+		}
+		if _, ok := tokenScopeFor(httptest.NewRequest(c[0], path, nil)); ok {
+			t.Errorf("an app token reaches %s %s", c[0], c[1])
+		}
+	}
+	if _, ok := tokenScopeFor(httptest.NewRequest("GET", "/api/spaces/"+sp.ID+"/snapshots/backup/files", nil)); !ok {
+		t.Error("a ZFS snapshot named backup is closed to tokens")
+	}
 	if _, ok := tokenScopeFor(httptest.NewRequest("GET", "/api/spaces/"+sp.ID+"/backup", nil)); ok {
 		t.Error("an app token can read backup status")
 	}

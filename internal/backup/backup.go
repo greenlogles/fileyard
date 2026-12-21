@@ -143,6 +143,8 @@ type Run struct {
 	Problems   int64      `json:"problems"`
 	SnapshotID string     `json:"snapshotId,omitempty"`
 	Error      string     `json:"error,omitempty"`
+	// Detail is the folder a restore created.
+	Detail string `json:"detail,omitempty"`
 }
 
 // Activity is what is happening right now.
@@ -187,6 +189,13 @@ type Service struct {
 	// done is closed when the current job has stopped.
 	done chan struct{}
 	base context.Context
+
+	// A restore runs beside a backup: someone who lost files should not have
+	// to wait for a first upload that takes days.
+	restore restoreState
+	hooks   RestoreHooks
+	// known caches snapshots by profile and ID.
+	known map[string]Snapshot
 }
 
 func New(database *db.DB, spaces *space.Service, box *secret.Box, cfg Config, log *slog.Logger) *Service {
@@ -196,6 +205,7 @@ func New(database *db.DB, spaces *space.Service, box *secret.Box, cfg Config, lo
 		stage: filepath.Join(cfg.CacheDir, "backup-server"),
 		now:   time.Now,
 		base:  context.Background(),
+		known: map[string]Snapshot{},
 	}
 	spaces.OnCreate(s.assignNew)
 	return s
@@ -591,7 +601,7 @@ func (s *Service) SetCredentials(ctx context.Context, id, username, secretValue,
 
 // Delete forgets a profile. What is stored at the destination stays there.
 func (s *Service) Delete(ctx context.Context, id string) error {
-	if a := s.Activity(); a != nil && a.ProfileID == id {
+	if a := s.Activity(); (a != nil && a.ProfileID == id) || s.restoringFrom(id) {
 		return ErrBusy
 	}
 	res, err := s.db.ExecContext(ctx, `DELETE FROM backup_profiles WHERE id = ?`, id)
@@ -751,7 +761,7 @@ func (s *Service) ForSpace(ctx context.Context, spaceID string) ([]SpaceStatus, 
 func (s *Service) Runs(ctx context.Context, profileID string, limit int) ([]Run, error) {
 	rows, err := s.db.QueryContext(ctx, `
 		SELECT id, kind, space_id, space_name, status, started_at, finished_at, files,
-		       changed, added_bytes, problems, snapshot_id, error
+		       changed, added_bytes, problems, snapshot_id, error, detail
 		FROM backup_runs WHERE profile_id = ? ORDER BY started_at DESC, id LIMIT ?`, profileID, limit)
 	if err != nil {
 		return nil, fmt.Errorf("list backup runs: %w", err)
@@ -763,7 +773,7 @@ func (s *Service) Runs(ctx context.Context, profileID string, limit int) ([]Run,
 		var started int64
 		var finished sql.NullInt64
 		if err := rows.Scan(&r.ID, &r.Kind, &r.SpaceID, &r.SpaceName, &r.Status, &started, &finished,
-			&r.Files, &r.Changed, &r.AddedBytes, &r.Problems, &r.SnapshotID, &r.Error); err != nil {
+			&r.Files, &r.Changed, &r.AddedBytes, &r.Problems, &r.SnapshotID, &r.Error, &r.Detail); err != nil {
 			return nil, fmt.Errorf("read backup run: %w", err)
 		}
 		r.StartedAt, r.FinishedAt = db.ToTime(started), timePtr(finished)
@@ -788,9 +798,9 @@ func (s *Service) startRun(ctx context.Context, profileID, kind, spaceID, spaceN
 func (s *Service) finishRun(ctx context.Context, r *Run) {
 	if _, err := s.db.ExecContext(ctx, `
 		UPDATE backup_runs SET status = ?, finished_at = ?, files = ?, changed = ?,
-			added_bytes = ?, problems = ?, snapshot_id = ?, error = ? WHERE id = ?`,
+			added_bytes = ?, problems = ?, snapshot_id = ?, error = ?, detail = ? WHERE id = ?`,
 		r.Status, s.now().UnixMilli(), r.Files, r.Changed, r.AddedBytes, r.Problems,
-		r.SnapshotID, r.Error, r.ID); err != nil {
+		r.SnapshotID, r.Error, r.Detail, r.ID); err != nil {
 		s.log.Error("could not record backup run", "error", err)
 	}
 }

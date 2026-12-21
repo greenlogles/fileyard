@@ -10,3 +10,11 @@ internal/webui/dist
 *.db-shm
 *.db-wal
 .env
+# Local tooling and build output. The Android SDK alone is 13 GB, and COPY . .
+# would put a copy of it into the build cache on every build.
+.android-sdk
+.claude
+clients/android/.gradle
+clients/android/.kotlin
+clients/android/app/build
+web/dist-android
