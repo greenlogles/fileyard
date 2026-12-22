@@ -38,7 +38,7 @@ func newRig(t *testing.T, limit int64) *rig {
 		func() (int64, error) { return r.free, nil }, slog.New(slog.NewTextHandler(io.Discard, nil)))
 	r.s.now = func() time.Time { return r.now }
 	var err error
-	if r.slot, r.pass, err = r.s.Create(context.Background(), "Buddy", limit, 30); err != nil {
+	if r.slot, r.pass, err = r.s.Create(context.Background(), "Buddy", limit, 30, 7); err != nil {
 		t.Fatal(err)
 	}
 	srv := httptest.NewServer(r.s)
@@ -133,7 +133,7 @@ func TestRefusals(t *testing.T) {
 	}
 
 	// Another slot's credentials, a wrong password, none, and a paused slot.
-	other, pass, err := r.s.Create(context.Background(), "Other", 1<<20, 30)
+	other, pass, err := r.s.Create(context.Background(), "Other", 1<<20, 30, 7)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -149,7 +149,7 @@ func TestRefusals(t *testing.T) {
 			t.Errorf("credentials %q = %d, want 401", c, resp.StatusCode)
 		}
 	}
-	if err := r.s.Update(context.Background(), r.slot.ID, "Buddy", 1<<20, 30, false); err != nil {
+	if err := r.s.Update(context.Background(), r.slot.ID, "Buddy", 1<<20, 30, 7, false); err != nil {
 		t.Fatal(err)
 	}
 	r.want(401, "GET", "/config", nil)
@@ -305,4 +305,87 @@ func hostname(t *testing.T) string {
 		t.Fatal(err)
 	}
 	return h
+}
+
+func TestReceivingShowsWhileDataArrives(t *testing.T) {
+	r := newRig(t, 1<<20)
+	if r.state().Receiving != nil {
+		t.Error("a new slot is receiving")
+	}
+	lock, body := blob("lock")
+	r.want(200, "POST", "/locks/"+lock, body)
+	if r.state().Receiving != nil {
+		t.Error("a lock alone, as a check takes, counts as receiving")
+	}
+	name, data := blob(strings.Repeat("a", 5000))
+	r.want(200, "POST", "/data/"+name, data)
+	if got := r.state().Receiving; got == nil || got.Bytes != 5000 || got.Speed != 5000 {
+		t.Fatalf("receiving = %+v, want 5000 bytes at 5000 B/s", got)
+	}
+	r.now = r.now.Add(time.Minute)
+	if r.state().Receiving != nil {
+		t.Error("still receiving a minute after the last byte")
+	}
+	// A pause for reading unchanged files belongs to the same upload.
+	name, data = blob(strings.Repeat("b", 1000))
+	r.want(200, "POST", "/data/"+name, data)
+	if got := r.state().Receiving; got == nil || got.Bytes != 6000 {
+		t.Errorf("after a short pause: %+v, want 6000 bytes in all", got)
+	}
+	r.now = r.now.Add(time.Hour)
+	name, data = blob("c")
+	r.want(200, "POST", "/data/"+name, data)
+	if got := r.state().Receiving; got == nil || got.Bytes != 1 {
+		t.Errorf("the next upload: %+v, want a count of its own", got)
+	}
+}
+
+func TestSilenceIsReportedOnceAWeek(t *testing.T) {
+	ctx := context.Background()
+	r := newRig(t, 1<<20)
+	var told []string
+	r.s.WithWarning(func(_ context.Context, d string) { told = append(told, d) })
+	step := func(d time.Duration, silent bool, warnings int) {
+		t.Helper()
+		r.now = r.now.Add(d)
+		if got := r.state().Silent; got != silent {
+			t.Errorf("silent = %v, want %v", got, silent)
+		}
+		if err := r.s.WarnSilent(ctx); err != nil {
+			t.Fatal(err)
+		}
+		if len(told) != warnings {
+			t.Errorf("%d warnings, want %d: %q", len(told), warnings, told)
+		}
+	}
+	const day = 24 * time.Hour
+	step(6*day, false, 0)
+	step(2*day+time.Hour, true, 1)
+	if len(told) == 1 && !strings.Contains(told[0], `"Buddy" for 8 days`) {
+		t.Errorf("warning = %q", told[0])
+	}
+	step(time.Hour, true, 1)
+	step(7*day, true, 2)
+
+	name, body := blob("x")
+	r.want(200, "POST", "/data/"+name, body)
+	step(time.Hour, false, 2)
+	// Quiet again: this is news, whenever the last warning was.
+	step(8*day, true, 3)
+
+	// Paused, or told not to watch.
+	if err := r.s.Update(ctx, r.slot.ID, "Buddy", 1<<20, 30, 7, false); err != nil {
+		t.Fatal(err)
+	}
+	step(30*day, false, 3)
+	if err := r.s.Update(ctx, r.slot.ID, "Buddy", 1<<20, 30, 0, true); err != nil {
+		t.Fatal(err)
+	}
+	step(30*day, false, 3)
+
+	// The date survives a restart, because it is read from the files.
+	r.s.usage = map[string]*usage{}
+	if got := r.state().LastReceivedAt; got == nil || time.Since(*got) > time.Hour {
+		t.Errorf("after a restart the last file arrived at %v", got)
+	}
 }

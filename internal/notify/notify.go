@@ -31,6 +31,7 @@ const (
 	KindInviteAccepted Kind = "invite_accepted" // someone you invited signed up
 	KindSpaceOwner     Kind = "space_owner"     // someone made you a space's owner
 	KindBackupFailed   Kind = "backup_failed"   // a scheduled backup did not complete (admins)
+	KindBackupSilent   Kind = "backup_silent"   // a backup stored here stopped arriving (admins)
 	KindRestoreDone    Kind = "restore_done"    // a restore you started has ended
 )
 
@@ -184,6 +185,9 @@ func render(e Event, baseURL string) (subject, body string) {
 	case KindBackupFailed:
 		subject = "A FileYard backup did not complete"
 		body = e.Detail + "\n\nIt is retried on its schedule. You are told again in a week if it still fails."
+	case KindBackupSilent:
+		subject = "A backup stored on your FileYard has gone quiet"
+		body = e.Detail + "\n\nTheir server may be off, or unable to reach this one, and may not be able to tell its owner."
 	default:
 		subject = "Notification from FileYard"
 		body = e.Detail

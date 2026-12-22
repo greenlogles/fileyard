@@ -52,6 +52,8 @@ type repo struct {
 	// trying an unreachable server for many minutes, which suits a nightly
 	// run and not an admin waiting for the answer to "Test connection".
 	interactive bool
+	// sent, if set, is told about bytes as they reach the destination.
+	sent func(n int64)
 }
 
 const interactiveRetries = 3
@@ -190,6 +192,10 @@ func (r *restic) run(ctx context.Context, rp repo, dir string, onLine func([]byt
 	if err := cmd.Start(); err != nil {
 		return fmt.Errorf("start restic: %w", err)
 	}
+	stopWatch := func() {}
+	if rp.sent != nil {
+		stopWatch = watchSent(cmd.Process.Pid, rp.sent)
+	}
 	br := bufio.NewReaderSize(stdout, 64<<10)
 	for {
 		line, rerr := br.ReadBytes('\n')
@@ -200,6 +206,8 @@ func (r *restic) run(ctx context.Context, rp repo, dir string, onLine func([]byt
 			break
 		}
 	}
+	// Before Wait, which frees the process ID for reuse.
+	stopWatch()
 	err = cmd.Wait()
 	if outer.Err() != nil {
 		return outer.Err()

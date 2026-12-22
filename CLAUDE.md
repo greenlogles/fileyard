@@ -904,6 +904,10 @@ A profile is one repository with one key. Rules that look fussy and are not:
 - **Restic retries an unreachable server for many minutes** without failing.
   Right for a nightly run; interactive calls give up after a few retries and
   show the reason (`repo.interactive`).
+- **Upload speed is asked of the kernel** (`sent_linux.go`: bytes acknowledged
+  on restic's own connections), because restic's progress counts bytes read.
+  It only observes: no proxy sits in the data path, and a failure to measure
+  shows no speed and changes nothing else.
 - **The database is staged through its own connection** (`maint.StageServer`):
   VACUUM INTO on the server's single write handle would block every write.
 - **No local-path destination in the UI**, for the same reason there is no
@@ -949,6 +953,10 @@ searches or lists it.
   and indexes to purge.
 - **Full answers 403, not 413.** restic retries a 413 for many minutes; 401 and
   403 it treats as final.
+- **"Receiving" and "quiet" are inferred from bytes, not from locks**: a check
+  takes a lock too, and a crashed restic leaves one behind. Silence counts from
+  the newest file of any kind, since a first upload runs for days before its
+  snapshot exists. That date is read from the files, so a restart keeps it.
 - **Slot credentials are their own kind.** They are not app tokens, and
   `/restic/` accepts neither a session nor a `fyd_` token.
 - A slot's data is deleted only by an admin deleting the slot. Never sweep

@@ -161,13 +161,8 @@ func run(args []string) error {
 	// local directory for staging and thumbnails, which a bucket cannot hold.
 	spaceSvc.WithObjectStorage(box, filepath.Join(cfg.Data, "s3-cache"))
 
-	// Before the bootstrap admin and discovery, so spaces they create are
-	// covered by profiles that include new spaces.
-	backupSvc := backup.New(database, spaceSvc, box, backup.Config{Restic: cfg.Restic, CacheDir: cfg.CacheDir()}, log).
-		WithServerSnapshot(func(ctx context.Context, dir string) error {
-			return maint.StageServer(ctx, database, cfg.DBDSN, cfg.Data, dir)
-		}).
-		WithAlert(func(ctx context.Context, detail string) {
+	notifyAdmins := func(kind notify.Kind) func(context.Context, string) {
+		return func(ctx context.Context, detail string) {
 			users, err := authSvc.ListUsers(ctx)
 			if err != nil {
 				log.Error("could not notify admins about a backup", "error", err)
@@ -175,10 +170,19 @@ func run(args []string) error {
 			}
 			for _, u := range users {
 				if u.IsAdmin && !u.Disabled {
-					notifier.Notify(ctx, notify.Event{UserID: u.ID, Kind: notify.KindBackupFailed, Detail: detail, Email: u.Email})
+					notifier.Notify(ctx, notify.Event{UserID: u.ID, Kind: kind, Detail: detail, Email: u.Email})
 				}
 			}
+		}
+	}
+
+	// Before the bootstrap admin and discovery, so spaces they create are
+	// covered by profiles that include new spaces.
+	backupSvc := backup.New(database, spaceSvc, box, backup.Config{Restic: cfg.Restic, CacheDir: cfg.CacheDir()}, log).
+		WithServerSnapshot(func(ctx context.Context, dir string) error {
+			return maint.StageServer(ctx, database, cfg.DBDSN, cfg.Data, dir)
 		}).
+		WithAlert(notifyAdmins(notify.KindBackupFailed)).
 		WithRestore(backup.RestoreHooks{
 			Quota: quotaSvc.CheckAdd,
 			Scan: func(ctx context.Context, spaceID string) error {
@@ -195,7 +199,7 @@ func run(args []string) error {
 	receiverSvc := receiver.New(database, cfg.ReceivedDir(), func() (int64, error) {
 		free, _, err := selfCheck.Capacity()
 		return free, err
-	}, log)
+	}, log).WithWarning(notifyAdmins(notify.KindBackupSilent))
 
 	twoFA := twofa.NewService(database, box, mailer, config.AppName)
 	settingsStore := settings.New(database)
@@ -419,6 +423,9 @@ func runJanitor(ctx context.Context, cfg config.Config, authSvc *auth.Service,
 		}
 		if err := receiverSvc.Sweep(ctx); err != nil {
 			log.Warn("free deleted data of received backups failed", "error", err)
+		}
+		if err := receiverSvc.WarnSilent(ctx); err != nil {
+			log.Warn("check for received backups that stopped failed", "error", err)
 		}
 		if err := twoFA.PurgeExpired(ctx); err != nil {
 			log.Warn("purge expired login challenges failed", "error", err)

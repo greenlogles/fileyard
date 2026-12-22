@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -115,12 +116,39 @@ func TestPairedServers(t *testing.T) {
 	if p := run(); p.LastStatus != backup.StatusFailed || !strings.Contains(p.LastError, "full") {
 		t.Errorf("a full slot: status %q (%s), want failed saying it is full", p.LastStatus, p.LastError)
 	}
-	if err := buddy.s.Update(ctx, buddy.slot.ID, "Buddy", 1<<30, 30, true); err != nil {
+	if err := buddy.s.Update(ctx, buddy.slot.ID, "Buddy", 1<<30, 30, 7, true); err != nil {
 		t.Fatal(err)
 	}
 	if p := run(); p.LastStatus != backup.StatusOK {
 		t.Errorf("after raising the limit: %q (%s)", p.LastStatus, p.LastError)
 	}
+
+	// Both sides see an upload while it runs, and agree on its size.
+	fill("slow.bin", 6_000_000)
+	set.LimitKiB = 1500
+	buddy.s.uploads = map[string]*upload{} // the runs above were seconds ago
+	buddy.s.now = time.Now
+	if err := svc.Update(ctx, c.Profile.ID, set); err != nil {
+		t.Fatal(err)
+	}
+	if err := svc.StartBackup(ctx, c.Profile.ID); err != nil {
+		t.Fatal(err)
+	}
+	var sent, speed, got, gotSpeed int64
+	for a := svc.Activity(); a != nil; a = svc.Activity() {
+		sent, speed = max(sent, a.SentBytes), max(speed, a.Speed)
+		if rc := buddy.s.receiving(buddy.slot.ID); rc != nil {
+			got, gotSpeed = max(got, rc.Bytes), max(gotSpeed, rc.Speed)
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+	if got < 6_000_000 || gotSpeed < 500_000 || gotSpeed > 4_000_000 {
+		t.Errorf("the receiver saw %d bytes at up to %d B/s, want 6 MB at about 1.5 MB/s", got, gotSpeed)
+	}
+	if runtime.GOOS == "linux" && (sent < 4_500_000 || sent > 7_000_000 || speed < 500_000 || speed > 4_000_000) {
+		t.Errorf("the sender saw %d bytes at up to %d B/s, want 6 MB at about 1.5 MB/s", sent, speed)
+	}
+	t.Logf("sent %d at %d B/s, received %d at %d B/s", sent, speed, got, gotSpeed)
 
 	// A new code cuts the old one off, and is accepted for the same slot only.
 	fresh, err := buddy.s.Renew(ctx, buddy.slot.ID)
@@ -130,7 +158,7 @@ func TestPairedServers(t *testing.T) {
 	if p := run(); p.LastStatus != backup.StatusFailed || !strings.Contains(p.LastError, "pairing code") {
 		t.Errorf("an old code: status %q (%s)", p.LastStatus, p.LastError)
 	}
-	other, pass, err := buddy.s.Create(ctx, "Other", 1<<20, 30)
+	other, pass, err := buddy.s.Create(ctx, "Other", 1<<20, 30, 7)
 	if err != nil {
 		t.Fatal(err)
 	}

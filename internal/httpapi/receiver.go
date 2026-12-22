@@ -64,6 +64,7 @@ func (s *Server) handleCreateSlot(w http.ResponseWriter, r *http.Request) {
 		Name       string `json:"name"`
 		LimitBytes int64  `json:"limitBytes"`
 		HoldDays   int    `json:"holdDays"`
+		WarnDays   int    `json:"warnDays"`
 		Address    string `json:"address"`
 	}
 	if err := decodeJSON(r, &req); err != nil {
@@ -75,7 +76,7 @@ func (s *Server) handleCreateSlot(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, slotAddressHelp)
 		return
 	}
-	sl, secret, err := s.receiver.Create(r.Context(), req.Name, req.LimitBytes, req.HoldDays)
+	sl, secret, err := s.receiver.Create(r.Context(), req.Name, req.LimitBytes, req.HoldDays, req.WarnDays)
 	if err != nil {
 		s.writeSlotErr(w, r, err)
 		return
@@ -89,13 +90,14 @@ func (s *Server) handleUpdateSlot(w http.ResponseWriter, r *http.Request) {
 		Name       string `json:"name"`
 		LimitBytes int64  `json:"limitBytes"`
 		HoldDays   int    `json:"holdDays"`
+		WarnDays   int    `json:"warnDays"`
 		Enabled    bool   `json:"enabled"`
 	}
 	if err := decodeJSON(r, &req); err != nil {
 		writeErr(w, http.StatusBadRequest, "invalid request body")
 		return
 	}
-	if err := s.receiver.Update(r.Context(), r.PathValue("slotId"), req.Name, req.LimitBytes, req.HoldDays, req.Enabled); err != nil {
+	if err := s.receiver.Update(r.Context(), r.PathValue("slotId"), req.Name, req.LimitBytes, req.HoldDays, req.WarnDays, req.Enabled); err != nil {
 		s.writeSlotErr(w, r, err)
 		return
 	}

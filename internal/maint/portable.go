@@ -92,7 +92,7 @@ func tableSpecs() []tableSpec {
 			func(d *Dump) *[]map[string]any { return &d.SpaceBackups }},
 		{"backup_excluded", []string{"space_id", "created_at"},
 			func(d *Dump) *[]map[string]any { return &d.BackupExcluded }},
-		{"backup_slots", []string{"id", "name", "secret_hash", "limit_bytes", "hold_days", "enabled", "created_at"},
+		{"backup_slots", []string{"id", "name", "secret_hash", "limit_bytes", "hold_days", "warn_days", "warned_at", "enabled", "created_at"},
 			func(d *Dump) *[]map[string]any { return &d.BackupSlots }},
 	}
 }

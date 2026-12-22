@@ -4,6 +4,7 @@ import {
   type BackupActivity, type BackupDestination, type BackupOverview, type BackupProfile,
   type AdminUser, type BackupRun, type BackupSettings, type BackupSnapshot, type BackupSpace, type BackupStatus, type RestoreActivity,
 } from "../api";
+import { usePoll } from "../poll";
 import { Modal } from "./Modal";
 
 const defaults: BackupSettings = {
@@ -24,6 +25,8 @@ export function Backups() {
   const [data, setData] = useState<BackupOverview | null>(null);
   const [activity, setActivity] = useState<BackupActivity | null>(null);
   const [restore, setRestore] = useState<RestoreActivity | null>(null);
+  const [loadError, setLoadError] = useState("");
+  // Kept apart, so a refresh does not wipe what an action just reported.
   const [error, setError] = useState("");
   const [dialog, setDialog] = useState<Dialog | null>(null);
 
@@ -33,35 +36,34 @@ export function Backups() {
       setData(d);
       setActivity(d.activity);
       setRestore(d.restore);
-      setError("");
+      setLoadError("");
     } catch (e: any) {
-      setError(e.message || "Could not load backups");
+      setLoadError(e.message || "Could not load backups");
     }
   }, []);
   useEffect(() => { void load(); }, [load]);
 
-  // Fast while something runs, slow otherwise, so a scheduled backup that
-  // starts while the page is open still appears.
+  // The progress alone while something runs, and everything whenever it moves
+  // to the next step or ends. Otherwise everything, now and then, so a backup
+  // that starts on schedule and its results appear by themselves.
   const running = activity !== null || restore !== null;
-  useEffect(() => {
-    let gone = false;
-    const t = setInterval(async () => {
-      try {
-        const { activity: a, restore: r } = await api.backupActivity();
-        if (gone) return;
-        setActivity(a);
-        setRestore(r);
-        if (running && !a && !r) void load();
-      } catch {
-        // The next tick retries; the last known state stays on screen.
-      }
-    }, running ? 1500 : 30_000);
-    return () => { gone = true; clearInterval(t); };
-  }, [running, load]);
+  usePoll(async () => {
+    if (!running) return load();
+    let now;
+    try { now = await api.backupActivity(); } catch (e: any) {
+      return setLoadError(e.message || "the server does not answer");
+    }
+    const { activity: a, restore: r } = now;
+    setLoadError("");
+    setActivity(a);
+    setRestore(r);
+    if ((!a && !r) || a?.step !== activity?.step || a?.spaceName !== activity?.spaceName) await load();
+  }, running ? 1500 : 10_000);
 
   async function act(fn: () => Promise<unknown>) {
     try {
       await fn();
+      setError("");
       await load();
     } catch (e: any) {
       setError(e.message || "That did not work");
@@ -74,7 +76,7 @@ export function Backups() {
     return (
       <>
         <h2 id="backups">Backups</h2>
-        {error ? <div className="banner error">{error}</div> : <p className="hint">Loading…</p>}
+        {loadError ? <div className="banner error">{loadError}</div> : <p className="hint">Loading…</p>}
       </>
     );
   }
@@ -89,6 +91,7 @@ export function Backups() {
         Trash and earlier file versions are not included.
       </p>
       {error && <div className="banner error" style={{ marginBottom: 10 }}>{error}</div>}
+      {loadError && <div className="banner warn" style={{ marginBottom: 10 }}>This may be out of date: {loadError}</div>}
       {data.unavailable && (
         <div className="banner warn" style={{ marginBottom: 10 }}>
           Backups cannot run: {data.unavailable}. The Docker image includes restic; otherwise install
@@ -198,11 +201,18 @@ function ProfileCard({ p, spaces, activity, busy, unavailable, act, open }: {
           </div>
 
           {activity && (
-            <div style={{ marginBottom: 10 }} role="status">
-              <div>{activity.step}{activity.spaceName ? `: ${activity.spaceName}` : ""}</div>
+            <div style={{ marginBottom: 10 }}>
+              <div role="status">{activity.step}{activity.spaceName ? `: ${activity.spaceName}` : ""}</div>
               {activity.step === "backing up" && (
                 <progress max={1} value={activity.percent} style={{ width: "100%" }}
                   aria-label={`Backing up ${activity.spaceName ?? ""}`} />
+              )}
+              {activity.sentBytes > 0 && (
+                <div className="hint">
+                  {activity.step === "backing up" && activity.percent >= 1 && "All files are read, the rest is being sent. "}
+                  {activity.speed > 0 ? `Uploading at ${formatBytes(activity.speed)}/s` : "Nothing to upload at the moment"}
+                  {" \u00b7 "}{formatBytes(activity.sentBytes)} sent in this run
+                </div>
               )}
             </div>
           )}
@@ -680,9 +690,11 @@ function AsSpaceDialog({ profile, snapshot, onClose }: { profile: BackupProfile;
 function HistoryDialog({ profile, onClose }: { profile: BackupProfile; onClose: () => void }) {
   const [items, setItems] = useState<BackupRun[] | null>(null);
   const [error, setError] = useState("");
-  useEffect(() => {
-    api.backupRuns(profile.id).then((r) => setItems(r.runs), (e: any) => setError(e.message || "Could not load the history"));
-  }, [profile.id]);
+  const load = useCallback(() => api.backupRuns(profile.id).then(
+    (r) => { setItems(r.runs); setError(""); },
+    (e: any) => setError(e.message || "Could not load the history")), [profile.id]);
+  useEffect(() => { void load(); }, [load]);
+  usePoll(load, 5000);
   const what = (r: BackupRun) => r.kind === "backup" ? r.spaceName : r.kind === "purge" ? "Purge" : r.kind === "restore" ? `Restore into ${r.spaceName}` : "Data check";
   return (
     <Modal title={`History of “${profile.name}”`} onClose={onClose}>

@@ -234,7 +234,12 @@ func (s *Service) store(w http.ResponseWriter, r *http.Request, sl *Slot, root *
 
 	tmp := tmpDir + "/" + auth.NewID()
 	defer root.Remove(tmp)
-	sum, err := writeTemp(root, tmp, http.MaxBytesReader(w, r.Body, size), size)
+	sum, err := writeTemp(root, tmp, http.MaxBytesReader(w, r.Body, size), size, func(n int64) {
+		// Any restic takes a lock, also one that only reads.
+		if kind != "locks" {
+			s.arrived(sl.ID, n)
+		}
+	})
 	if errors.Is(err, errBody) {
 		http.Error(w, "the upload was incomplete", http.StatusBadRequest)
 		return
@@ -261,6 +266,9 @@ func (s *Service) store(w http.ResponseWriter, r *http.Request, sl *Slot, root *
 	if errors.Is(err, fs.ErrNotExist) {
 		err = root.Rename(tmp, p)
 		stored = err == nil
+		if stored && kind != "locks" {
+			u.last = s.now()
+		}
 	}
 	u.mu.Unlock()
 	switch {
@@ -275,7 +283,7 @@ func (s *Service) store(w http.ResponseWriter, r *http.Request, sl *Slot, root *
 
 var errBody = errors.New("upload ended early")
 
-func writeTemp(root *os.Root, tmp string, body io.Reader, size int64) (string, error) {
+func writeTemp(root *os.Root, tmp string, body io.Reader, size int64, progress func(n int64)) (string, error) {
 	if err := root.MkdirAll(tmpDir, 0o700); err != nil {
 		return "", err
 	}
@@ -285,7 +293,7 @@ func writeTemp(root *os.Root, tmp string, body io.Reader, size int64) (string, e
 	}
 	defer f.Close()
 	h := sha256.New()
-	src := &bodyReader{r: body}
+	src := &bodyReader{r: body, progress: progress}
 	n, err := io.Copy(io.MultiWriter(f, h), src)
 	if src.failed || (err == nil && n != size) {
 		return "", errBody
@@ -304,12 +312,16 @@ func writeTemp(root *os.Root, tmp string, body io.Reader, size int64) (string, e
 
 // bodyReader tells a sender that went away from a disk that failed.
 type bodyReader struct {
-	r      io.Reader
-	failed bool
+	r        io.Reader
+	progress func(n int64)
+	failed   bool
 }
 
 func (b *bodyReader) Read(p []byte) (int, error) {
 	n, err := b.r.Read(p)
+	if n > 0 {
+		b.progress(int64(n))
+	}
 	if err != nil && err != io.EOF {
 		b.failed = true
 	}

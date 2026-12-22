@@ -202,7 +202,7 @@ func (s *Service) start(id string, j job) (<-chan struct{}, error) {
 	s.mu.Lock()
 	ctx, cancel := context.WithCancel(s.base)
 	s.cancel = cancel
-	s.activity = &Activity{ProfileID: id, Step: "starting", StartedAt: s.now()}
+	s.activity = &Activity{ProfileID: id, Step: "starting", StartedAt: s.now(), meter: &Meter{}}
 	s.done = done
 	s.mu.Unlock()
 	go func() {
@@ -310,6 +310,9 @@ func (s *Service) backupAll(ctx context.Context, p *Profile) (status, detail str
 	rp, err := s.openRepo(p)
 	if err != nil {
 		return StatusFailed, err.Error()
+	}
+	if a := s.Activity(); a != nil {
+		rp.sent = func(n int64) { a.meter.Add(s.now(), n) }
 	}
 	// Removes only locks restic itself considers stale, left by a crash.
 	if err := s.bin.run(ctx, rp, "", nil, "unlock"); err != nil {

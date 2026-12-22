@@ -154,6 +154,12 @@ type Activity struct {
 	SpaceName string    `json:"spaceName,omitempty"`
 	Percent   float64   `json:"percent"`
 	StartedAt time.Time `json:"startedAt"`
+	// What has reached the destination in this run, and bytes per second now.
+	// Both stay zero where the system cannot measure it.
+	SentBytes int64 `json:"sentBytes"`
+	Speed     int64 `json:"speed"`
+
+	meter *Meter
 }
 
 // ServerSnapshot writes what a rebuilt server needs beyond the files into dir.
@@ -230,6 +236,7 @@ func (s *Service) Activity() *Activity {
 		return nil
 	}
 	a := *s.activity
+	a.SentBytes, a.Speed = a.meter.Read(s.now())
 	return &a
 }
 

@@ -728,6 +728,9 @@ off the server: without the key nobody can read the backup, you included.
   snapshot. A file that could not be read makes the backup *incomplete*, and
   administrators are notified. Once a week the stored data's structure is
   checked and a share of it is read back.
+- **Upload speed** counts what the destination has acknowledged, not files read:
+  most of a later backup is unchanged and never sent. It is measured on Linux
+  only.
 - Times are the server's. In Docker that is UTC unless you set `TZ`.
 
 What is not covered: spaces on S3 storage, trash, and earlier file versions.
@@ -794,6 +797,12 @@ repository under `<data>/received/<id>/repo`, and works with restic alone too.
   and count towards the limit meanwhile. If your friend's server is broken into
   and the backup wiped, pause the slot, choose **Bring back deleted data**, and
   give them a new pairing code.
+- **Both sides show progress**: the amount sent or received so far and the
+  current speed. Only the sender knows how much is left, and whether a backup
+  was complete; to the receiver an incomplete one looks the same.
+- **A quiet slot is reported.** When nothing has arrived for 7 days
+  (adjustable), the receiving server's administrators are notified, since a
+  server that has died cannot tell its owner.
 - **A full slot** refuses new data and the sender is told. So does a server
   with less than 1 GB of free disk.
 - `<data>/received` is not part of your own backups.

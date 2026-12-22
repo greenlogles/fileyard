@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import {
   api, formatBytes, formatDate, type SnapshotEntry, type Space, type SpaceBackupState, type SpaceSnapshot,
 } from "../api";
+import { usePoll } from "../poll";
 import { Check, Field } from "./Backups";
 import { Modal } from "./Modal";
 
@@ -31,11 +32,7 @@ export function SpaceBackup({ space, onRestored }: { space: Space; onRestored: (
   useEffect(() => { void load(); }, [load]);
 
   const running = !!state?.restore;
-  useEffect(() => {
-    if (!running) return;
-    const t = setInterval(() => void load(), 1500);
-    return () => clearInterval(t);
-  }, [running, load]);
+  usePoll(load, running ? 1500 : 15_000);
 
   if (!state && !err) return null;
   const last = state?.lastRestore;

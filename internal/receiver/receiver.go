@@ -51,20 +51,51 @@ const (
 
 // Slot is room for one repository.
 type Slot struct {
-	ID         string    `json:"id"`
-	Name       string    `json:"name"`
-	LimitBytes int64     `json:"limitBytes"`
-	HoldDays   int       `json:"holdDays"`
-	Enabled    bool      `json:"enabled"`
-	CreatedAt  time.Time `json:"createdAt"`
+	ID         string `json:"id"`
+	Name       string `json:"name"`
+	LimitBytes int64  `json:"limitBytes"`
+	HoldDays   int    `json:"holdDays"`
+	// WarnDays without anything received are worth a warning; 0 is never.
+	WarnDays  int       `json:"warnDays"`
+	Enabled   bool      `json:"enabled"`
+	CreatedAt time.Time `json:"createdAt"`
 
 	// Read from disk. HeldBytes counts towards the limit.
 	StoredBytes    int64      `json:"storedBytes"`
 	HeldBytes      int64      `json:"heldBytes"`
 	Snapshots      int        `json:"snapshots"`
 	LastSnapshotAt *time.Time `json:"lastSnapshotAt,omitempty"`
+	// LastReceivedAt is when anything last arrived. A first upload takes days
+	// to become a snapshot, and is not silence.
+	LastReceivedAt *time.Time `json:"lastReceivedAt,omitempty"`
+	Silent         bool       `json:"silent"`
+	// Receiving is nil while nothing is arriving.
+	Receiving *Receiving `json:"receiving"`
 
 	secretHash string
+	warnedAt   sql.NullInt64
+}
+
+// Receiving is an upload in progress. How much is still to come only the
+// sender knows.
+type Receiving struct {
+	StartedAt time.Time `json:"startedAt"`
+	Bytes     int64     `json:"bytes"`
+	Speed     int64     `json:"speed"`
+}
+
+const (
+	// arriving is how long after the last byte an upload still counts as
+	// running: restic pauses while it reads files that have not changed.
+	arriving = 30 * time.Second
+	// uploadGap separates one backup's total from the next.
+	uploadGap = 5 * time.Minute
+)
+
+// upload is a run of data arriving without a long pause.
+type upload struct {
+	started, last time.Time
+	meter         *backup.Meter
 }
 
 // usage tracks a slot's size between walks of its directory.
@@ -72,6 +103,8 @@ type usage struct {
 	mu           sync.Mutex
 	loaded       bool
 	stored, held int64
+	// last is when the newest file still in the repository arrived.
+	last time.Time
 }
 
 type Service struct {
@@ -80,17 +113,26 @@ type Service struct {
 	free func() (int64, error)
 	log  *slog.Logger
 	now  func() time.Time
+	warn func(ctx context.Context, detail string)
 
-	mu    sync.Mutex
-	usage map[string]*usage
+	mu      sync.Mutex
+	usage   map[string]*usage
+	uploads map[string]*upload
 }
 
 // New serves slots under dir. free reports the bytes available there.
 func New(database *db.DB, dir string, free func() (int64, error), log *slog.Logger) *Service {
-	return &Service{db: database, dir: dir, free: free, log: log, now: time.Now, usage: map[string]*usage{}}
+	return &Service{db: database, dir: dir, free: free, log: log, now: time.Now,
+		usage: map[string]*usage{}, uploads: map[string]*upload{}}
 }
 
-func validate(name string, limit int64, holdDays int) (string, error) {
+// WithWarning sets who hears that a sender has gone quiet.
+func (s *Service) WithWarning(fn func(ctx context.Context, detail string)) *Service {
+	s.warn = fn
+	return s
+}
+
+func validate(name string, limit int64, holdDays, warnDays int) (string, error) {
 	name = strings.TrimSpace(name)
 	switch {
 	case name == "" || len(name) > 100:
@@ -99,6 +141,8 @@ func validate(name string, limit int64, holdDays int) (string, error) {
 		return "", fmt.Errorf("%w: enter how much space may be used", ErrInvalid)
 	case holdDays < 0 || holdDays > 365:
 		return "", fmt.Errorf("%w: deleted data can be kept for up to 365 days", ErrInvalid)
+	case warnDays < 0 || warnDays > 365:
+		return "", fmt.Errorf("%w: a warning can wait for up to 365 days", ErrInvalid)
 	}
 	return name, nil
 }
@@ -112,8 +156,8 @@ func newSecret() (string, error) {
 }
 
 // Create makes a slot. The secret is returned once and stored hashed.
-func (s *Service) Create(ctx context.Context, name string, limit int64, holdDays int) (*Slot, string, error) {
-	name, err := validate(name, limit, holdDays)
+func (s *Service) Create(ctx context.Context, name string, limit int64, holdDays, warnDays int) (*Slot, string, error) {
+	name, err := validate(name, limit, holdDays, warnDays)
 	if err != nil {
 		return nil, "", err
 	}
@@ -123,8 +167,8 @@ func (s *Service) Create(ctx context.Context, name string, limit int64, holdDays
 	}
 	id := auth.NewID()
 	if _, err := s.db.ExecContext(ctx, `
-		INSERT INTO backup_slots (id, name, secret_hash, limit_bytes, hold_days, created_at)
-		VALUES (?, ?, ?, ?, ?, ?)`, id, name, auth.HashToken(secret), limit, holdDays, db.Now()); err != nil {
+		INSERT INTO backup_slots (id, name, secret_hash, limit_bytes, hold_days, warn_days, created_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?)`, id, name, auth.HashToken(secret), limit, holdDays, warnDays, db.Now()); err != nil {
 		return nil, "", fmt.Errorf("store backup slot: %w", err)
 	}
 	sl, err := s.Get(ctx, id)
@@ -140,8 +184,8 @@ func (s *Service) Renew(ctx context.Context, id string) (string, error) {
 	return secret, s.update(ctx, `UPDATE backup_slots SET secret_hash = ? WHERE id = ?`, auth.HashToken(secret), id)
 }
 
-func (s *Service) Update(ctx context.Context, id, name string, limit int64, holdDays int, enabled bool) error {
-	name, err := validate(name, limit, holdDays)
+func (s *Service) Update(ctx context.Context, id, name string, limit int64, holdDays, warnDays int, enabled bool) error {
+	name, err := validate(name, limit, holdDays, warnDays)
 	if err != nil {
 		return err
 	}
@@ -149,8 +193,8 @@ func (s *Service) Update(ctx context.Context, id, name string, limit int64, hold
 	if enabled {
 		on = 1
 	}
-	return s.update(ctx, `UPDATE backup_slots SET name = ?, limit_bytes = ?, hold_days = ?, enabled = ? WHERE id = ?`,
-		name, limit, holdDays, on, id)
+	return s.update(ctx, `UPDATE backup_slots SET name = ?, limit_bytes = ?, hold_days = ?, warn_days = ?, enabled = ? WHERE id = ?`,
+		name, limit, holdDays, warnDays, on, id)
 }
 
 func (s *Service) update(ctx context.Context, q string, args ...any) error {
@@ -164,13 +208,13 @@ func (s *Service) update(ctx context.Context, q string, args ...any) error {
 	return nil
 }
 
-const selectSlot = `SELECT id, name, secret_hash, limit_bytes, hold_days, enabled, created_at FROM backup_slots`
+const selectSlot = `SELECT id, name, secret_hash, limit_bytes, hold_days, warn_days, warned_at, enabled, created_at FROM backup_slots`
 
 func scanSlot(row interface{ Scan(...any) error }) (*Slot, error) {
 	var sl Slot
 	var enabled int
 	var created int64
-	if err := row.Scan(&sl.ID, &sl.Name, &sl.secretHash, &sl.LimitBytes, &sl.HoldDays, &enabled, &created); err != nil {
+	if err := row.Scan(&sl.ID, &sl.Name, &sl.secretHash, &sl.LimitBytes, &sl.HoldDays, &sl.WarnDays, &sl.warnedAt, &enabled, &created); err != nil {
 		return nil, err
 	}
 	sl.Enabled, sl.CreatedAt = enabled == 1, db.ToTime(created)
@@ -278,18 +322,19 @@ func (u *usage) load(r *os.Root) error {
 		return nil
 	}
 	var err error
-	if u.stored, err = dirSize(r, repoDir); err != nil {
+	if u.stored, u.last, err = dirSize(r, repoDir); err != nil {
 		return err
 	}
-	if u.held, err = dirSize(r, heldDir); err != nil {
+	if u.held, _, err = dirSize(r, heldDir); err != nil {
 		return err
 	}
 	u.loaded = true
 	return nil
 }
 
-func dirSize(r *os.Root, dir string) (int64, error) {
-	var n int64
+// dirSize also returns the time of the newest file. Files keep the time they
+// arrived, whatever is renamed or deleted around them.
+func dirSize(r *os.Root, dir string) (n int64, newest time.Time, _ error) {
 	err := fs.WalkDir(r.FS(), dir, func(_ string, e fs.DirEntry, err error) error {
 		if errors.Is(err, fs.ErrNotExist) {
 			return nil
@@ -299,13 +344,16 @@ func dirSize(r *os.Root, dir string) (int64, error) {
 		}
 		if fi, err := e.Info(); err == nil {
 			n += fi.Size()
+			if fi.ModTime().After(newest) {
+				newest = fi.ModTime()
+			}
 		}
 		return nil
 	})
 	if err != nil {
-		return 0, fmt.Errorf("measure backup slot: %w", err)
+		return 0, newest, fmt.Errorf("measure backup slot: %w", err)
 	}
-	return n, nil
+	return n, newest, nil
 }
 
 func (s *Service) measure(sl *Slot) error {
@@ -318,10 +366,16 @@ func (s *Service) measure(sl *Slot) error {
 	u.mu.Lock()
 	err = u.load(r)
 	sl.StoredBytes, sl.HeldBytes = u.stored, u.held
+	last := u.last
 	u.mu.Unlock()
 	if err != nil {
 		return err
 	}
+	if !last.IsZero() {
+		sl.LastReceivedAt = &last
+	}
+	sl.Receiving = s.receiving(sl.ID)
+	sl.Silent = sl.Receiving == nil && s.silence(sl) > 0
 	entries, err := fs.ReadDir(r.FS(), repoDir+"/snapshots")
 	if err != nil && !errors.Is(err, fs.ErrNotExist) {
 		return fmt.Errorf("list snapshots of backup slot: %w", err)
@@ -334,6 +388,75 @@ func (s *Service) measure(sl *Slot) error {
 		sl.Snapshots++
 		if t := fi.ModTime(); sl.LastSnapshotAt == nil || t.After(*sl.LastSnapshotAt) {
 			sl.LastSnapshotAt = &t
+		}
+	}
+	return nil
+}
+
+// arrived counts bytes as they come in, for showing an upload in progress.
+func (s *Service) arrived(id string, n int64) {
+	now := s.now()
+	s.mu.Lock()
+	up := s.uploads[id]
+	if up == nil || now.Sub(up.last) > uploadGap {
+		up = &upload{started: now, meter: &backup.Meter{}}
+		s.uploads[id] = up
+	}
+	up.last = now
+	s.mu.Unlock()
+	up.meter.Add(now, n)
+}
+
+func (s *Service) receiving(id string) *Receiving {
+	now := s.now()
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	up := s.uploads[id]
+	if up == nil || now.Sub(up.last) > arriving {
+		return nil
+	}
+	r := &Receiving{StartedAt: up.started}
+	r.Bytes, r.Speed = up.meter.Read(now)
+	return r
+}
+
+// silence is how long nothing has arrived, or 0 while that is not remarkable.
+func (s *Service) silence(sl *Slot) time.Duration {
+	last := sl.CreatedAt
+	if sl.LastReceivedAt != nil {
+		last = *sl.LastReceivedAt
+	}
+	quiet := s.now().Sub(last)
+	if !sl.Enabled || sl.WarnDays == 0 || quiet < time.Duration(sl.WarnDays)*24*time.Hour {
+		return 0
+	}
+	return quiet
+}
+
+const warnEvery = 7 * 24 * time.Hour
+
+// WarnSilent reports senders that have gone quiet, once and then weekly. A
+// server that has died cannot say so itself, and its owner may be away.
+func (s *Service) WarnSilent(ctx context.Context) error {
+	slots, err := s.List(ctx)
+	if err != nil {
+		return err
+	}
+	for _, sl := range slots {
+		var warned sql.NullInt64
+		switch {
+		case !sl.Silent && sl.warnedAt.Valid:
+		case sl.Silent && (!sl.warnedAt.Valid || s.now().Sub(db.ToTime(sl.warnedAt.Int64)) >= warnEvery):
+			if s.warn != nil {
+				s.warn(ctx, fmt.Sprintf("Nothing has been received from %q for %d days. Their backup may have stopped.",
+					sl.Name, int(s.silence(sl).Hours()/24)))
+			}
+			warned = sql.NullInt64{Int64: s.now().UnixMilli(), Valid: true}
+		default:
+			continue
+		}
+		if err := s.update(ctx, `UPDATE backup_slots SET warned_at = ? WHERE id = ?`, warned, sl.ID); err != nil && !errors.Is(err, ErrNotFound) {
+			return err
 		}
 	}
 	return nil
@@ -523,6 +646,7 @@ func (s *Service) Delete(ctx context.Context, id string) error {
 	}
 	s.mu.Lock()
 	delete(s.usage, id)
+	delete(s.uploads, id)
 	s.mu.Unlock()
 	return nil
 }

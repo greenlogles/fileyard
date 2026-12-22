@@ -131,6 +131,12 @@ export interface BackupSlot {
   heldBytes: number;
   snapshots: number;
   lastSnapshotAt?: string;
+  // The last file of any kind, which a first upload has long before a snapshot.
+  lastReceivedAt?: string;
+  // Days without anything arriving before a warning; 0 is never.
+  warnDays: number;
+  silent: boolean;
+  receiving: { startedAt: string; bytes: number; speed: number } | null;
 }
 
 // Shown once. All but the code are for someone using plain restic.
@@ -171,6 +177,9 @@ export interface BackupActivity {
   spaceName?: string;
   percent: number;
   startedAt: string;
+  // Zero where the server cannot measure it. Speed is bytes per second.
+  sentBytes: number;
+  speed: number;
 }
 
 export interface RestoreActivity {
@@ -373,7 +382,7 @@ export interface MCPConnection {
 
 export interface Notification {
   id: string;
-  kind: "share_grant" | "share_space" | "drop_upload" | "invite_accepted" | "space_owner" | "backup_failed" | "restore_done";
+  kind: "share_grant" | "share_space" | "drop_upload" | "invite_accepted" | "space_owner" | "backup_failed" | "backup_silent" | "restore_done";
   actorName: string;
   spaceId?: string;
   spaceName?: string;
@@ -785,9 +794,9 @@ export const api = {
   backupRuns: (id: string) =>
     request<{ runs: BackupRun[] }>("GET", `/api/admin/backup/profiles/${id}/runs`),
   backupSlots: () => request<{ slots: BackupSlot[]; address: string }>("GET", "/api/admin/backup/slots"),
-  backupSlotCreate: (s: { name: string; limitBytes: number; holdDays: number; address: string }) =>
+  backupSlotCreate: (s: { name: string; limitBytes: number; holdDays: number; warnDays: number; address: string }) =>
     request<{ slot: BackupSlot; pairing: BackupPairing }>("POST", "/api/admin/backup/slots", s),
-  backupSlotUpdate: (id: string, s: { name: string; limitBytes: number; holdDays: number; enabled: boolean }) =>
+  backupSlotUpdate: (id: string, s: { name: string; limitBytes: number; holdDays: number; warnDays: number; enabled: boolean }) =>
     request<{ ok: boolean }>("PUT", `/api/admin/backup/slots/${id}`, s),
   backupSlotCode: (id: string, address: string) =>
     request<{ pairing: BackupPairing }>("POST", `/api/admin/backup/slots/${id}/code`, { address }),

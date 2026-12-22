@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState } from "react";
 import { api, formatBytes, formatDate, type BackupPairing, type BackupSlot } from "../api";
+import { usePoll } from "../poll";
 import { Check, Field, Stat } from "./Backups";
 import { Modal } from "./Modal";
 
@@ -15,6 +16,7 @@ const GB = 2 ** 30;
 export function ReceivedBackups() {
   const [slots, setSlots] = useState<BackupSlot[] | null>(null);
   const [address, setAddress] = useState("");
+  const [loadError, setLoadError] = useState("");
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
   const [dialog, setDialog] = useState<Dialog | null>(null);
@@ -24,13 +26,14 @@ export function ReceivedBackups() {
       const r = await api.backupSlots();
       setSlots(r.slots);
       setAddress(r.address);
-      setError("");
-    } catch (e: any) { setError(e.message || "Could not load received backups"); }
+      setLoadError("");
+    } catch (e: any) { setLoadError(e.message || "Could not load received backups"); }
   }, []);
   useEffect(() => { void load(); }, [load]);
+  usePoll(load, slots?.some((s) => s.receiving) ? 1500 : 10_000);
 
   async function act(fn: () => Promise<string>) {
-    try { const msg = await fn(); await load(); setNotice(msg); }
+    try { const msg = await fn(); await load(); setError(""); setNotice(msg); }
     catch (e: any) { setNotice(""); setError(e.message || "That did not work"); }
     setDialog(null);
   }
@@ -43,6 +46,7 @@ export function ReceivedBackups() {
         store is encrypted: you see its size, never its contents.
       </p>
       {error && <div className="banner error" style={{ marginBottom: 10 }}>{error}</div>}
+      {loadError && <div className="banner warn" style={{ marginBottom: 10 }}>{slots ? "This may be out of date: " : ""}{loadError}</div>}
       {notice && <div className="banner info" style={{ marginBottom: 10 }}>{notice}</div>}
 
       {slots?.map((s) => {
@@ -52,6 +56,8 @@ export function ReceivedBackups() {
           <div key={s.id} className="card" style={{ marginBottom: 14 }}>
             <div style={{ display: "flex", gap: 8, alignItems: "center", flexWrap: "wrap" }}>
               <h3 style={{ margin: 0 }}>{s.name}</h3>
+              {s.receiving && <span className="badge">receiving</span>}
+              {s.silent && <span className="badge warn">quiet</span>}
               {!s.enabled && <span className="badge warn">paused</span>}
               {share >= 0.9 && <span className="badge warn">{share >= 1 ? "full" : "nearly full"}</span>}
             </div>
@@ -59,8 +65,21 @@ export function ReceivedBackups() {
               <Stat label="Used" value={`${formatBytes(used)} of ${formatBytes(s.limitBytes)}`} />
               {s.heldBytes > 0 && <Stat label={`Deleted, kept for ${s.holdDays} days`} value={formatBytes(s.heldBytes)} />}
               <Stat label="Snapshots" value={String(s.snapshots)} />
-              <Stat label="Last received" value={s.lastSnapshotAt ? formatDate(s.lastSnapshotAt) : "nothing yet"} />
+              <Stat label="Latest snapshot" value={s.lastSnapshotAt ? formatDate(s.lastSnapshotAt) : "none yet"} />
+              <Stat label="Last data received" value={s.receiving ? "now" : s.lastReceivedAt ? formatDate(s.lastReceivedAt) : "nothing yet"} />
             </div>
+            {s.receiving && (
+              <p className="hint" style={{ margin: "0 0 10px" }}>
+                Receiving {s.receiving.speed > 0 && `at ${formatBytes(s.receiving.speed)}/s `}
+                {"\u00b7 "}{formatBytes(s.receiving.bytes)} since {formatDate(s.receiving.startedAt)}. How much is left, only their server knows.
+              </p>
+            )}
+            {s.silent && (
+              <div className="banner warn" style={{ margin: "0 0 10px" }}>
+                {s.lastReceivedAt ? `Nothing has arrived since ${formatDate(s.lastReceivedAt)}.` : "Nothing has arrived yet."}{" "}
+                Their server may be off or unable to reach this one. Let them know.
+              </div>
+            )}
             <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
               <button className="btn" onClick={() => setDialog({ kind: "edit", slot: s })}>Settings</button>
               <button className="btn" onClick={() => setDialog({ kind: "code", slot: s })}>New pairing code</button>
@@ -131,11 +150,12 @@ function SlotDialog({ slot, address, onClose, onSaved }: {
   const [name, setName] = useState(slot?.name ?? "");
   const [gb, setGb] = useState(String(slot ? slot.limitBytes / GB : 500));
   const [hold, setHold] = useState(String(slot?.holdDays ?? 30));
+  const [warn, setWarn] = useState(String(slot?.warnDays ?? 7));
   const [enabled, setEnabled] = useState(slot?.enabled ?? true);
   const [addr, setAddr] = useState(address);
   const [error, setError] = useState("");
   async function save() {
-    const base = { name, limitBytes: Math.round((Number(gb) || 0) * GB), holdDays: Math.floor(Number(hold) || 0) };
+    const base = { name, limitBytes: Math.round((Number(gb) || 0) * GB), holdDays: Math.floor(Number(hold) || 0), warnDays: Math.floor(Number(warn) || 0) };
     try {
       if (slot) { await api.backupSlotUpdate(slot.id, { ...base, enabled }); onSaved(); }
       else onSaved((await api.backupSlotCreate({ ...base, address: addr })).pairing);
@@ -153,6 +173,10 @@ function SlotDialog({ slot, address, onClose, onSaved }: {
       <Field label="Days to keep what they delete" id="slot-hold"
         hint="Time to notice if someone breaks into their server and deletes the backup. Kept data counts towards the space above.">
         <input id="slot-hold" className="input" type="number" min={0} max={365} value={hold} onChange={(e) => setHold(e.target.value)} />
+      </Field>
+      <Field label="Warn after this many days without data" id="slot-warn"
+        hint="Administrators here are notified, because a server that has died cannot tell its owner. 0 turns this off.">
+        <input id="slot-warn" className="input" type="number" min={0} max={365} value={warn} onChange={(e) => setWarn(e.target.value)} />
       </Field>
       {slot ? <Check checked={enabled} onChange={setEnabled}>Accept backups</Check>
         : <AddressField value={addr} onChange={setAddr} />}
