@@ -92,7 +92,13 @@ func New(authz *mcpauth.Service, fileSvc *files.Service, trash *files.TrashServi
 		DisableLocalhostProtection:   true, // replaced by the exact origin check below
 		Logger:                       log,
 	})
-	s.handler = s.authenticate(sdkHandler)
+	s.handler = s.authenticate(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/mcp/files" {
+			s.handleBinaryFile(w, r)
+			return
+		}
+		sdkHandler.ServeHTTP(w, r)
+	}))
 	return s
 }
 

@@ -400,6 +400,14 @@ func CreateRootTemp(root *os.Root, dir, prefix string, perm os.FileMode) (*os.Fi
 }
 
 func (l *Local) Create(ctx context.Context, p string) (AtomicWriter, error) {
+	return l.create(ctx, p, true)
+}
+
+func (l *Local) CreateInExistingParent(ctx context.Context, p string) (AtomicWriter, error) {
+	return l.create(ctx, p, false)
+}
+
+func (l *Local) create(ctx context.Context, p string, makeParents bool) (AtomicWriter, error) {
 	if l.readOnly {
 		return nil, ErrReadOnly
 	}
@@ -418,9 +426,24 @@ func (l *Local) Create(ctx context.Context, p string) (AtomicWriter, error) {
 		r.Close()
 		return nil, err
 	}
-	if err := r.MkdirAll(filepath.Dir(name), 0o750); err != nil {
-		r.Close()
-		return nil, fmt.Errorf("create parent of %q: %w", clean, mapRootError(err, clean))
+	if makeParents {
+		if err := r.MkdirAll(filepath.Dir(name), 0o750); err != nil {
+			r.Close()
+			return nil, fmt.Errorf("create parent of %q: %w", clean, mapRootError(err, clean))
+		}
+	} else {
+		parent, err := r.Stat(filepath.Dir(name))
+		if err != nil {
+			r.Close()
+			if os.IsNotExist(err) {
+				return nil, ErrNotFound
+			}
+			return nil, mapRootError(err, clean)
+		}
+		if !parent.IsDir() {
+			r.Close()
+			return nil, ErrNotDir
+		}
 	}
 	if err := RejectSymlinkPath(r, name, true); err != nil {
 		r.Close()

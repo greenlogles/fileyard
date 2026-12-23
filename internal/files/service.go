@@ -338,17 +338,27 @@ func (s *Service) Open(ctx context.Context, spaceID, filePath string, offset, le
 // saw and the write is refused if the file changed underneath. Pass "" to
 // overwrite unconditionally.
 func (s *Service) Write(ctx context.Context, spaceID, filePath string, r io.Reader, expectedETag string) (*Entry, error) {
-	return s.write(ctx, spaceID, filePath, r, expectedETag, false)
+	return s.write(ctx, spaceID, filePath, r, expectedETag, false, false)
 }
 
 // WriteNew stores a new file and refuses to replace anything already at the
 // destination. It exists for automation surfaces such as MCP, where an absent
 // If-Match must never silently mean "overwrite whatever is there".
 func (s *Service) WriteNew(ctx context.Context, spaceID, filePath string, r io.Reader) (*Entry, error) {
-	return s.write(ctx, spaceID, filePath, r, "", true)
+	return s.write(ctx, spaceID, filePath, r, "", true, false)
 }
 
-func (s *Service) write(ctx context.Context, spaceID, filePath string, r io.Reader, expectedETag string, requireAbsent bool) (*Entry, error) {
+// WriteInExistingParent requires an explicit create or replace precondition
+// and an existing destination directory. Unlike ordinary uploads, it never
+// creates intervening directories on behalf of an automation client.
+func (s *Service) WriteInExistingParent(ctx context.Context, spaceID, filePath string, r io.Reader, expectedETag string, requireAbsent bool) (*Entry, error) {
+	if requireAbsent == (expectedETag != "") {
+		return nil, ErrConflict
+	}
+	return s.write(ctx, spaceID, filePath, r, expectedETag, requireAbsent, true)
+}
+
+func (s *Service) write(ctx context.Context, spaceID, filePath string, r io.Reader, expectedETag string, requireAbsent, existingParent bool) (*Entry, error) {
 	clean, err := vfs.CleanPath(filePath)
 	if err != nil {
 		return nil, err
@@ -380,6 +390,9 @@ func (s *Service) write(ctx context.Context, spaceID, filePath string, r io.Read
 		return nil, fmt.Errorf("%w: %q", ErrExists, clean)
 	}
 
+	if existingParent && exists && existingFI.IsDir {
+		return nil, ErrIsDir
+	}
 	if expectedETag != "" {
 		// A file that has since been deleted is a conflict too, not a free
 		// create: the client based its edit on a version someone has removed,
@@ -390,7 +403,20 @@ func (s *Service) write(ctx context.Context, spaceID, filePath string, r io.Read
 		}
 	}
 
-	w, err := backend.Create(ctx, clean)
+	var w storage.AtomicWriter
+	if existingParent {
+		// Fail closed for any future backend that does not explicitly support
+		// this operation; falling back to Create could implicitly create a parent.
+		strict, ok := backend.(interface {
+			CreateInExistingParent(context.Context, string) (storage.AtomicWriter, error)
+		})
+		if !ok {
+			return nil, fmt.Errorf("storage does not support uploads into an existing directory")
+		}
+		w, err = strict.CreateInExistingParent(ctx, clean)
+	} else {
+		w, err = backend.Create(ctx, clean)
+	}
 	if err != nil {
 		return nil, mapStorageErr(err)
 	}
@@ -420,6 +446,21 @@ func (s *Service) write(ctx context.Context, spaceID, filePath string, r io.Read
 		if err := s.checkQuota(ctx, spaceID, n-existingSize); err != nil {
 			w.Abort()
 			return nil, err
+		}
+	}
+	// A binary upload can take time. Recheck the observed destination
+	// immediately before publication to catch changes from external storage
+	// writers during streaming (the path lock serializes FileYard writers).
+	if existingParent {
+		current, statErr := backend.Stat(ctx, clean)
+		if statErr != nil && !errors.Is(statErr, storage.ErrNotFound) {
+			w.Abort()
+			return nil, mapStorageErr(statErr)
+		}
+		if (requireAbsent && statErr == nil) ||
+			(!requireAbsent && (statErr != nil || current.IsDir || makeETag(current) != expectedETag)) {
+			w.Abort()
+			return nil, ErrConflict
 		}
 	}
 	if err := w.Close(); err != nil {
