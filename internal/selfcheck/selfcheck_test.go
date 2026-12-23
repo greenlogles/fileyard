@@ -6,6 +6,10 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/greenlogles/fileyard/internal/auth"
+	"github.com/greenlogles/fileyard/internal/dbtest"
+	"github.com/greenlogles/fileyard/internal/space"
 )
 
 func TestCheckSpaceTreeFindsUnwritableChild(t *testing.T) {
@@ -84,4 +88,49 @@ func TestDirectoryBytesCountsNestedRegularFiles(t *testing.T) {
 	if got != 7 {
 		t.Fatalf("directoryBytes = %d, want 7", got)
 	}
+}
+
+func TestMeasuredUsageIsKeptUntilRefreshed(t *testing.T) {
+	ctx := context.Background()
+	d := dbtest.Open(t)
+	dataDir := t.TempDir()
+	owner, err := auth.NewService(d).CreateUser(ctx, "alice@example.com", "password123", "Alice", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	spaces := space.NewService(d, filepath.Join(dataDir, "spaces"))
+	sp, err := spaces.Create(ctx, "Alice", owner.ID, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	thumbs := filepath.Join(dataDir, "spaces", sp.Slug, ".yf", "thumbs")
+	if err := os.MkdirAll(thumbs, 0o750); err != nil {
+		t.Fatal(err)
+	}
+	r := New(dataDir, spaces)
+
+	write := func(name string) {
+		if err := os.WriteFile(filepath.Join(thumbs, name), make([]byte, 100), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	measure := func(ctx context.Context, refresh bool, want int64) {
+		t.Helper()
+		got, err := r.MeasuredUsage(ctx, refresh)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got.PreviewBytes != want {
+			t.Errorf("refresh=%v: previews = %d bytes, want %d", refresh, got.PreviewBytes, want)
+		}
+	}
+
+	write("a.jpg")
+	// The visitor has already left; the result must be there for the next one.
+	gone, cancel := context.WithCancel(ctx)
+	cancel()
+	measure(gone, false, 100)
+	write("b.jpg")
+	measure(ctx, false, 100)
+	measure(ctx, true, 200)
 }

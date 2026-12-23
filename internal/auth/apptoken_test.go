@@ -186,3 +186,45 @@ func TestPasswordChangeRevokesAllTokens(t *testing.T) {
 		}
 	}
 }
+
+// The same rule as TestValidateSessionDoesNotWaitForBusyWriter, for the
+// credential the phone and the sync clients use on every request.
+func TestVerifyAppTokenDoesNotWaitForBusyWriter(t *testing.T) {
+	ctx := context.Background()
+	s := newTestService(t)
+	u, _ := s.CreateUser(ctx, "busy@example.com", "password123", "", false)
+	tok, err := s.CreateAppToken(ctx, u.ID, "phone", 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	holding := make(chan struct{})
+	release := make(chan struct{})
+	done := make(chan error, 1)
+	go func() {
+		done <- s.db.Tx(ctx, func(tx *db.Tx) error {
+			close(holding)
+			<-release
+			return nil
+		})
+	}()
+	<-holding
+	// Released on a timer too, so that a regression fails instead of hanging.
+	timer := time.AfterFunc(20*sessionWriteTimeout, func() { close(release) })
+	defer func() {
+		if timer.Stop() {
+			close(release)
+		}
+		if err := <-done; err != nil {
+			t.Errorf("holding transaction: %v", err)
+		}
+	}()
+
+	start := time.Now()
+	if _, err := s.VerifyAppToken(ctx, tok.Token); err != nil {
+		t.Fatalf("verify with the writer busy: %v", err)
+	}
+	if took := time.Since(start); took > 5*sessionWriteTimeout {
+		t.Errorf("verification took %s with the writer busy; it waited for the write", took)
+	}
+}

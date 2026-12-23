@@ -146,7 +146,7 @@ func (s *Service) VerifyAppTokenScoped(ctx context.Context, token string) (*User
 	// Throttled to once a minute: a syncing client would otherwise write on
 	// every request and serialize the server behind SQLite's single writer.
 	if !lastUsed.Valid || now-lastUsed.Int64 > time.Minute.Milliseconds() {
-		s.db.ExecContext(ctx, `UPDATE app_tokens SET last_used_at = ? WHERE id = ?`, now, tokenID)
+		s.bestEffortWrite(ctx, `UPDATE app_tokens SET last_used_at = ? WHERE id = ?`, now, tokenID)
 	}
 
 	u.IsAdmin = isAdmin == 1

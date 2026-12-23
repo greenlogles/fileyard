@@ -255,8 +255,8 @@ rules now, each with a test:
   rows at a time, each row with its journal entry. A batch boundary is
   indistinguishable from a scan interrupted by a crash, which the next scan
   already converges. Clearing the content index batches the same way.
-- **Request-path bookkeeping never waits for the writer.** The session touch
-  and expired-session delete run under a 250 ms deadline and are skipped when
+- **Request-path bookkeeping never waits for the writer.** The session and
+  app-token touch and expired-session delete run under a 250 ms deadline and are skipped when
   it passes; the next request a minute later tries again. Do not make them
   plain `ExecContext` calls again.
 

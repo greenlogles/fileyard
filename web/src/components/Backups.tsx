@@ -5,6 +5,7 @@ import {
   type AdminUser, type BackupRun, type BackupSettings, type BackupSnapshot, type BackupSpace, type BackupStatus, type RestoreActivity,
 } from "../api";
 import { usePoll } from "../poll";
+import { Loading } from "./Loading";
 import { Modal } from "./Modal";
 
 const defaults: BackupSettings = {
@@ -76,7 +77,7 @@ export function Backups() {
     return (
       <>
         <h2 id="backups">Backups</h2>
-        {loadError ? <div className="banner error">{loadError}</div> : <p className="hint">Loading…</p>}
+        {loadError ? <div className="banner error">{loadError}</div> : <Loading>Loading backups…</Loading>}
       </>
     );
   }

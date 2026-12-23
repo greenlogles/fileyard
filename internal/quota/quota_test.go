@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/greenlogles/fileyard/internal/auth"
@@ -185,5 +186,34 @@ func TestCheckAddNeverRefusesAShrink(t *testing.T) {
 	}
 	if err := f.svc.CheckAdd(ctx, f.ownerID, -50); err != nil {
 		t.Fatalf("CheckAdd(-50) at full quota: %v", err)
+	}
+}
+
+func TestUsageIsReadFromIndexesAlone(t *testing.T) {
+	if dbtest.IsPostgres() {
+		t.Skip("the plan text is SQLite's")
+	}
+	f := newFixture(t)
+	rows, err := f.db.QueryContext(context.Background(), "EXPLAIN QUERY PLAN "+usageQuery, f.ownerID, f.ownerID, f.ownerID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rows.Close()
+	var plan strings.Builder
+	for rows.Next() {
+		var id, parent, unused int
+		var detail string
+		if err := rows.Scan(&id, &parent, &unused, &detail); err != nil {
+			t.Fatal(err)
+		}
+		plan.WriteString(detail + "\n")
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatal(err)
+	}
+	for _, index := range []string{"idx_files_usage", "idx_file_versions_usage"} {
+		if !strings.Contains(plan.String(), "COVERING INDEX "+index) {
+			t.Errorf("usage does not read %s alone:\n%s", index, plan.String())
+		}
 	}
 }

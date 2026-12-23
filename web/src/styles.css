@@ -773,6 +773,14 @@ a:hover { text-decoration: underline; }
 }
 @keyframes spin { to { transform: rotate(360deg); } }
 
+.loading {
+  display: flex; align-items: center; gap: 10px;
+  margin: 0 0 14px; padding: 12px 14px;
+  border: 1px solid var(--border); border-radius: 8px;
+  background: var(--bg-subtle); color: var(--text-muted);
+}
+.loading .spin { flex: none; }
+
 /* The sidebar toggle only exists on narrow screens, where the sidebar slides
    over the content instead of sitting beside it. */
 .menu-btn { display: none; }

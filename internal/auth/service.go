@@ -615,7 +615,7 @@ func (s *Service) CreateSession(ctx context.Context, userID, userAgent, ip strin
 // sessions and disabled accounts. The disabled check happens here, on every
 // request, so an admin disabling an account takes effect immediately.
 // sessionWriteTimeout bounds the bookkeeping writes made while validating a
-// session. SQLite has one writer, and a scan committing a large batch or a
+// session or an app token. SQLite has one writer, and a scan committing a large batch or a
 // backup holds it for seconds; without a bound every authenticated request
 // queues behind that for a timestamp nobody is waiting on. Skipping it costs
 // nothing: the next request a minute later tries again.
@@ -625,7 +625,7 @@ func (s *Service) bestEffortWrite(ctx context.Context, q string, args ...any) {
 	ctx, cancel := context.WithTimeout(ctx, sessionWriteTimeout)
 	defer cancel()
 	if _, err := s.db.ExecContext(ctx, q, args...); err != nil && s.log != nil {
-		s.log.Debug("skipped session bookkeeping write", "error", err)
+		s.log.Debug("skipped sign-in bookkeeping write", "error", err)
 	}
 }
 

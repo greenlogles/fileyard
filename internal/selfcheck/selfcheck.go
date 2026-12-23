@@ -22,6 +22,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/greenlogles/fileyard/internal/space"
@@ -67,18 +68,29 @@ const maxUnreadableListed = 10
 type Runner struct {
 	dataDir string
 	spaces  *space.Service
+
+	// usageMu is held for a whole measurement, so that requests arriving
+	// during one wait for its result instead of walking the disk again.
+	usageMu   sync.Mutex
+	usageLast *MeasuredStorage
 }
 
 // StorageBreakdown reports FileYard's on-disk overhead that is not represented
 // by the live-file index. User data totals come from the database; walking only
-// sidecars keeps the admin stats request proportional to generated/history data
-// rather than every file in a large library.
+// sidecars keeps the measurement proportional to generated/history data rather
+// than every file in a large library.
 type StorageBreakdown struct {
 	TrashBytes     int64 `json:"trashBytes"`
 	VersionBytes   int64 `json:"versionBytes"`
 	PreviewBytes   int64 `json:"previewBytes"`
 	TemporaryBytes int64 `json:"temporaryBytes"`
 	DatabaseBytes  int64 `json:"databaseBytes"`
+}
+
+// MeasuredStorage is a StorageBreakdown and when it was taken.
+type MeasuredStorage struct {
+	StorageBreakdown
+	MeasuredAt time.Time `json:"measuredAt"`
 }
 
 func New(dataDir string, spaces *space.Service) *Runner {
@@ -90,6 +102,26 @@ func New(dataDir string, spaces *space.Service) *Runner {
 // health check: reserved blocks that this process cannot write are not free.
 func (r *Runner) Capacity() (free, total int64, err error) {
 	return DiskFree(r.dataDir)
+}
+
+// MeasuredUsage returns the last measurement, taking one if there is none or
+// refresh asks for it. Statting every preview and version took over half a
+// minute on spinning disks, so the result is kept and shown with its age. A
+// measurement outlives the request that started it: whoever left the page
+// finds it done on their return.
+func (r *Runner) MeasuredUsage(ctx context.Context, refresh bool) (MeasuredStorage, error) {
+	asked := time.Now()
+	r.usageMu.Lock()
+	defer r.usageMu.Unlock()
+	if last := r.usageLast; last != nil && (!refresh || last.MeasuredAt.After(asked)) {
+		return *last, nil
+	}
+	usage, err := r.StorageUsage(context.WithoutCancel(ctx))
+	if err != nil {
+		return MeasuredStorage{}, err
+	}
+	r.usageLast = &MeasuredStorage{StorageBreakdown: usage, MeasuredAt: time.Now()}
+	return *r.usageLast, nil
 }
 
 // StorageUsage measures local sidecars and database files. Object-store data
