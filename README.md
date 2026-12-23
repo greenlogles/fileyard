@@ -665,23 +665,21 @@ been opened or pinned, currently Windows-only and unverified on real hardware
 running virtual mount, which asks the platform to dehydrate the whole tree in
 one call rather than iterating files.
 
-**Android** backs up a phone's camera roll in the background — optionally into
-a per-device subfolder, so two phones backing up to one space don't collide —
-and can browse, download, and upload to any space you belong to. It can also
-keep a user-selected document tree, including a complete Obsidian vault, in
-two-way sync with a space or subfolder. Remote changes arrive through the change
-journal before local edits are scanned and pushed; conflicts are held for an
-explicit choice rather than silently overwriting either copy. Tracked deletions
-are conditional too, so an offline device cannot delete a newer server edit when
-it reconnects. A share-sheet
-target ("Send to FileYard") uploads from any other app. Folder sync is currently
-verified only with the API 35 emulator document provider, not physical/vendor
-providers. Long runs use cancellable foreground data-sync work and isolate a
-failed mount from the others; the physical-device failure matrix remains a
-release gate. Per-mount status and errors survive process death, failed mounts
-can be retried alone, and Markdown conflicts can be compared before resolving.
-CI attaches a debug APK to every build as an artifact; there is no
-Play Store listing yet (see `clients/android/README.md`).
+**Android** backs up a phone's camera roll in the background — optionally into a
+per-device subfolder, so two phones backing up to one space don't collide — and
+can browse, download, and upload to any space you belong to. It can also keep a
+user-selected document tree, including a complete Obsidian vault, in two-way
+sync with a space or subfolder. Remote changes arrive through the change journal
+before local edits are scanned and pushed; conflicts are held for an explicit
+choice rather than silently overwriting either copy. Tracked deletions are
+conditional too, so an offline device cannot delete a newer server edit when it
+reconnects. A share-sheet target ("Send to FileYard") uploads from any other
+app. Long runs use cancellable foreground data-sync work and isolate a failed
+mount from the others. Per-mount status and errors survive process death, failed
+mounts can be retried alone, and Markdown conflicts can be compared before
+resolving. Each [release](https://github.com/greenlogles/fileyard/releases)
+includes a signed `fileyard-android.apk` for Android 10 and later; there is no
+public Play Store listing yet (see `clients/android/README.md`).
 
 Neither client exists on iOS. Mimicking an existing sync protocol such as
 Nextcloud's was rejected: it is a large surface that is not a stable contract.
@@ -1146,7 +1144,7 @@ Not built, and not promised. The full list with design notes is in `CLAUDE.md`
 under "Known gaps".
 
 - Manual verification: screen-reader and TalkBack passes, and Android folder sync
-  on physical devices from more than one vendor (emulator only so far).
+  on devices from more than one vendor.
 - Restic repository detection for attached folders.
 - Two-way photo sync on Android (camera-roll transfer is one-way today).
 - Virtual "online only" drives on macOS and Linux; the Windows one needs

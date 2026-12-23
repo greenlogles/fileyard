@@ -295,7 +295,7 @@ jobs:
     if: needs.detect-android-changes.outputs.android == 'true'
     runs-on: ubuntu-latest
     env:
-      HAS_PLAY: ${{ secrets.PLAY_SERVICE_ACCOUNT_JSON != '' && secrets.UPLOAD_KEYSTORE_B64 != '' }}
+      HAS_KEYSTORE: ${{ secrets.UPLOAD_KEYSTORE_B64 != '' }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -346,10 +346,12 @@ jobs:
           path: apk/
           retention-days: 30
 
-      # Tags only, to the internal track; promoting to production stays a
-      # deliberate click in the Play console.
-      - name: Bundle for Play
-        if: github.ref_type == 'tag' && env.HAS_PLAY == 'true'
+      # Tags only. Signed with the upload key, so a sideloaded release updates in
+      # place, which the debug APK above cannot: each run signs it with a new key.
+      # The versionCode is the commit count, which only grows on linear history, as
+      # Play and Android's own updates both require.
+      - name: Build the signed release
+        if: github.ref_type == 'tag' && env.HAS_KEYSTORE == 'true'
         working-directory: clients/android
         env:
           UPLOAD_KEYSTORE_B64: ${{ secrets.UPLOAD_KEYSTORE_B64 }}
@@ -362,21 +364,57 @@ jobs:
             -PversionCode="$(git rev-list --count HEAD)" \
             -PfileyardUploadStore="$RUNNER_TEMP/upload.jks" \
             -PfileyardUploadStorePassword="$UPLOAD_KEYSTORE_PASSWORD" \
-            bundleRelease
+            assembleRelease bundleRelease
           rm -f "$RUNNER_TEMP/upload.jks"
+          # Without a version in its name, like the other binaries, so that
+          # releases/latest/download/ is a stable link.
+          mkdir -p "$GITHUB_WORKSPACE/release-apk"
+          cp app/build/outputs/apk/release/app-release.apk \
+             "$GITHUB_WORKSPACE/release-apk/fileyard-android.apk"
+          cd "$GITHUB_WORKSPACE/release-apk"
+          sha256sum fileyard-android.apk >SHA256SUMS-android
+
+      - uses: actions/upload-artifact@v4
+        if: github.ref_type == 'tag' && env.HAS_KEYSTORE == 'true'
+        with:
+          name: fileyard-android-release
+          path: release-apk/
+
+      - uses: actions/upload-artifact@v4
+        if: github.ref_type == 'tag' && env.HAS_KEYSTORE == 'true'
+        with:
+          name: android-play-bundle
+          path: clients/android/app/build/outputs/bundle/release/app-release.aab
+          retention-days: 7
+
+  # To the internal track; promoting to production stays a deliberate click in
+  # the Play console. Its own job, so that a refusal by Play does not hold up the
+  # release.
+  play:
+    needs: [android]
+    if: github.event_name == 'push' && github.ref_type == 'tag'
+    runs-on: ubuntu-latest
+    env:
+      HAS_PLAY: ${{ secrets.PLAY_SERVICE_ACCOUNT_JSON != '' && secrets.UPLOAD_KEYSTORE_B64 != '' }}
+    steps:
+      - uses: actions/download-artifact@v4
+        if: env.HAS_PLAY == 'true'
+        with:
+          name: android-play-bundle
+          path: bundle
 
       - name: Upload to Play (internal track)
-        if: github.ref_type == 'tag' && env.HAS_PLAY == 'true'
+        if: env.HAS_PLAY == 'true'
         uses: r0adkll/upload-google-play@v1
         with:
           serviceAccountJsonPlainText: ${{ secrets.PLAY_SERVICE_ACCOUNT_JSON }}
           packageName: app.fileyard
-          releaseFiles: clients/android/app/build/outputs/bundle/release/app-release.aab
+          releaseFiles: bundle/app-release.aab
           track: internal
           status: completed
 
   release:
-    needs: [clients, binaries, test, test-postgres, test-s3]
+    needs: [android, clients, binaries, test, test-postgres, test-s3]
     if: github.event_name == 'push' && github.ref_type == 'tag'
     runs-on: ubuntu-latest
     permissions:
@@ -385,7 +423,7 @@ jobs:
       - uses: actions/download-artifact@v4
         with:
           path: artifacts
-          pattern: fileyard-{binaries,clients}
+          pattern: fileyard-{binaries,clients,android-release}
           merge-multiple: true
 
       - name: Publish the release

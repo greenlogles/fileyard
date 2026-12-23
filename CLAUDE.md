@@ -720,7 +720,8 @@ conflict forking, following the journal -- is not what a camera-roll uploader
 does, and gomobile would put an NDK toolchain and a Go runtime in the APK to
 reuse the parts that do not apply. It needs a JDK and an Android SDK that no
 other part of this repo needs, so it is outside `make`; CI has its own `android`
-job that installs them and uploads a debug APK as an artifact. See
+job that installs them, uploads a debug APK as an artifact, and on a tag builds
+the signed `fileyard-android.apk` for the release. See
 `clients/android/README.md`.
 
 Three things there are load-bearing:
@@ -1083,8 +1084,7 @@ These are real and currently unfinished. Do not describe them as working.
   last scan does not resolve yet, and a missing wikilink looks like an ordinary
   link while editing until it is clicked. Public share links show a note as
   plain text. The read-only (viewer role) editor, and on Android the image
-  picker, paste and the conflict banner, have not been exercised; the Android
-  editor has run on an emulator (API 35) only.
+  picker, paste and the conflict banner, have not been exercised.
 - **The virtual drive**: implemented for Windows (`clients/vfs/cfapi`), wired
   into `cmd/fileyard-sync`'s `startRunner` behind a GOOS split
   (`virtual_windows.go` / `virtual_other.go`), but **not proven on real
@@ -1131,8 +1131,8 @@ These are real and currently unfinished. Do not describe them as working.
   order, which an object store cannot serve without buffering whole objects.
 - **Moving a space between backends**: there is no convert-in-place. A space is
   created local or S3 and stays that way.
-- **The Android app has only run on an emulator** (API 35). Vendor behaviour
-  around background execution varies enormously and is untested. Its browsing is
+- **The Android app** is in daily use, but not on phones from several vendors, and
+  background execution varies enormously between them. Its browsing is
   read-only apart from downloading, and each sign-in mints a token that is never
   cleaned up. See `clients/android/README.md` for the full list.
 - **iOS**: nothing. Background upload there is its own project.
