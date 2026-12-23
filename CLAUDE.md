@@ -912,6 +912,9 @@ A profile is one repository with one key. Rules that look fussy and are not:
   VACUUM INTO on the server's single write handle would block every write.
 - **No local-path destination in the UI**, for the same reason there is no
   attach form.
+- **Only a scheduled run alerts.** One started by hand is being watched, and its
+  alert would use up the weekly one. `email_alerts` switches off the email, never
+  the in-app notice.
 - **Nothing runs until the admin typed back part of the key.**
 
 Restoring (`restore.go`) has rules of its own:

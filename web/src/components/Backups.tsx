@@ -9,7 +9,7 @@ import { Modal } from "./Modal";
 
 const defaults: BackupSettings = {
   name: "", enabled: true, includeNew: true, includeServer: true, everyHours: 24, atMinute: 120,
-  purge: true, keepDaily: 7, keepWeekly: 4, keepMonthly: 12, checkPercent: 2, limitKiB: 0,
+  purge: true, keepDaily: 7, keepWeekly: 4, keepMonthly: 12, checkPercent: 2, limitKiB: 0, emailAlerts: true,
 };
 
 const statusText: Record<BackupStatus, string> = {
@@ -120,9 +120,9 @@ export function Backups() {
         Set up a backup
       </button>
 
-      {dialog?.kind === "create" && <CreateDialog spaces={data.spaces} onClose={close} />}
+      {dialog?.kind === "create" && <CreateDialog spaces={data.spaces} mailEnabled={data.mailEnabled} onClose={close} />}
       {dialog?.kind === "spaces" && <SpacesDialog profile={dialog.profile} spaces={data.spaces} onClose={close} />}
-      {dialog?.kind === "settings" && <SettingsDialog profile={dialog.profile} spaces={data.spaces} onClose={close} />}
+      {dialog?.kind === "settings" && <SettingsDialog profile={dialog.profile} spaces={data.spaces} mailEnabled={data.mailEnabled} onClose={close} />}
       {dialog?.kind === "credentials" && <CredentialsDialog profile={dialog.profile} onClose={close} />}
       {dialog?.kind === "snapshots" && <SnapshotsDialog profile={dialog.profile} spaces={data.spaces} onClose={close} />}
       {dialog?.kind === "history" && <HistoryDialog profile={dialog.profile} onClose={close} />}
@@ -264,7 +264,7 @@ function ProfileCard({ p, spaces, activity, busy, unavailable, act, open }: {
 
 // ------------------------------------------------------------------- set up
 
-function CreateDialog({ spaces, onClose }: { spaces: BackupSpace[]; onClose: () => void }) {
+function CreateDialog({ spaces, mailEnabled, onClose }: { spaces: BackupSpace[]; mailEnabled: boolean; onClose: () => void }) {
   const [step, setStep] = useState<1 | 2 | 3>(1);
   const [dest, setDest] = useState<BackupDestination>({ kind: "fileyard", endpoint: "" });
   const [existingKey, setExistingKey] = useState("");
@@ -329,7 +329,7 @@ function CreateDialog({ spaces, onClose }: { spaces: BackupSpace[]; onClose: () 
       <Modal title="What and when" subtitle="Step 2 of 3" onClose={onClose}
         confirmLabel={busy ? "Setting up…" : existingKey ? "Connect" : "Create backup key"}
         onConfirm={() => void create()}>
-        <SettingsForm value={set} onChange={setSet} />
+        <SettingsForm value={set} mailEnabled={mailEnabled} onChange={setSet} />
         <h3>Spaces</h3>
         <SpacePicker spaces={spaces} chosen={chosen} onChange={setChosen} />
         {error && <div className="banner error" style={{ marginTop: 10 }}>{error}</div>}
@@ -434,7 +434,7 @@ function SpacesDialog({ profile, spaces, onClose }: { profile: BackupProfile; sp
   return (
     <Modal title={`Spaces in “${profile.name}”`} onClose={onClose} confirmLabel="Save"
       onConfirm={() => void api.backupSetSpaces(profile.id, [...chosen]).then(onClose, (e: any) => setError(e.message || "Could not save"))}>
-      <SpacePicker spaces={spaces} chosen={chosen} onChange={setChosen} exclusions />
+      <SpacePicker spaces={spaces} chosen={chosen} onChange={setChosen} covered={profile.spaces} />
       <p className="hint" role="status" style={{ marginTop: 8 }}>
         {added === 0 && removed === 0 ? "No changes." : `${added} added, ${removed} removed.`}
         {removed > 0 && " Snapshots of removed spaces stay at the destination."}
@@ -444,8 +444,10 @@ function SpacesDialog({ profile, spaces, onClose }: { profile: BackupProfile; sp
   );
 }
 
-function SpacePicker({ spaces, chosen, onChange, exclusions }: {
-  spaces: BackupSpace[]; chosen: Set<string>; onChange: (s: Set<string>) => void; exclusions?: boolean;
+function SpacePicker({ spaces, chosen, onChange, covered }: {
+  spaces: BackupSpace[]; chosen: Set<string>; onChange: (s: Set<string>) => void;
+  // The spaces of an existing backup, to show how each one is doing.
+  covered?: BackupProfile["spaces"];
 }) {
   const [excluded, setExcluded] = useState(() => new Set(spaces.filter((s) => s.excluded).map((s) => s.id)));
   const [error, setError] = useState("");
@@ -467,6 +469,13 @@ function SpacePicker({ spaces, chosen, onChange, exclusions }: {
     } catch (e: any) { setError(e.message || "Could not change that"); }
   }
 
+  function status(id: string): string {
+    const c = covered?.find((x) => x.spaceId === id);
+    if (!c) return "";
+    const last = c.lastOkAt ? `backed up ${formatDate(c.lastOkAt)}` : "not backed up yet";
+    return c.lastStatus === "" || c.lastStatus === "ok" ? last : `${statusText[c.lastStatus]}, ${last}`;
+  }
+
   return (
     <>
       <div style={{ display: "flex", gap: 6, marginBottom: 8, alignItems: "center", flexWrap: "wrap" }}>
@@ -479,24 +488,30 @@ function SpacePicker({ spaces, chosen, onChange, exclusions }: {
           <div key={s.id} style={{ display: "flex", justifyContent: "space-between", gap: 8, alignItems: "center", padding: "3px 0" }}>
             <Check checked={chosen.has(s.id)} disabled={!!s.unsupported || excluded.has(s.id)} onChange={(v) => toggle(s.id, v)}>
               {s.name} <span className="hint">
-                {s.unsupported ? "on object storage, not supported yet" : excluded.has(s.id) ? "never backed up" : s.slug}
+                {s.unsupported ? "on object storage, not supported yet" : excluded.has(s.id) ? "excluded from all backups" : s.slug}
+                {status(s.id) && <><br />{status(s.id)}</>}
               </span>
             </Check>
-            {exclusions && !s.unsupported && (
+            {covered && !s.unsupported && !chosen.has(s.id) && (
               <button type="button" className="btn sm" onClick={() => void exclude(s.id, !excluded.has(s.id))}
-                aria-label={`${excluded.has(s.id) ? "Allow backups of" : "Never back up"} ${s.name}`}>
-                {excluded.has(s.id) ? "Allow" : "Never back up"}
+                aria-label={`${excluded.has(s.id) ? "Allow backups of" : "Exclude from all backups:"} ${s.name}`}>
+                {excluded.has(s.id) ? "Allow" : "Exclude"}
               </button>
             )}
           </div>
         ))}
       </div>
+      {covered && (
+        <p className="hint" style={{ marginTop: 8 }}>
+          Exclude keeps a space out of every backup, also when new spaces are added automatically. It applies at once.
+        </p>
+      )}
       {error && <div className="banner error">{error}</div>}
     </>
   );
 }
 
-function SettingsForm({ value: v, onChange }: { value: BackupSettings; onChange: (s: BackupSettings) => void }) {
+function SettingsForm({ value: v, mailEnabled, onChange }: { value: BackupSettings; mailEnabled: boolean; onChange: (s: BackupSettings) => void }) {
   const set = (d: Partial<BackupSettings>) => onChange({ ...v, ...d });
   const num = (s: string) => Math.max(0, Math.floor(Number(s) || 0));
   const time = `${String(Math.floor(v.atMinute / 60)).padStart(2, "0")}:${String(v.atMinute % 60).padStart(2, "0")}`;
@@ -546,11 +561,19 @@ function SettingsForm({ value: v, onChange }: { value: BackupSettings; onChange:
       <Check checked={v.includeServer} onChange={(on) => set({ includeServer: on })}>
         Include accounts, sharing and settings <span className="hint">(needed to rebuild this server)</span>
       </Check>
+      <Check checked={v.emailAlerts} onChange={(on) => set({ emailAlerts: on })}>
+        Email administrators when a scheduled backup fails
+      </Check>
+      <p className="hint">
+        {mailEnabled ? "They are always notified in FileYard."
+          : "Email is not set up on this server, so for now they are only notified in FileYard."}
+        {" "}While it keeps failing, they are told again once a week.
+      </p>
     </>
   );
 }
 
-function SettingsDialog({ profile, spaces, onClose }: { profile: BackupProfile; spaces: BackupSpace[]; onClose: () => void }) {
+function SettingsDialog({ profile, spaces, mailEnabled, onClose }: { profile: BackupProfile; spaces: BackupSpace[]; mailEnabled: boolean; onClose: () => void }) {
   const [v, setV] = useState<BackupSettings>(() => Object.fromEntries(
     Object.keys(defaults).map((k) => [k, profile[k as keyof BackupSettings]])) as unknown as BackupSettings);
   const [error, setError] = useState("");
@@ -560,7 +583,7 @@ function SettingsDialog({ profile, spaces, onClose }: { profile: BackupProfile; 
     <Modal title={`Settings for “${profile.name}”`} onClose={onClose} confirmLabel="Save"
       onConfirm={() => void api.backupUpdate(profile.id, v).then(onClose, (e: any) => setError(e.message || "Could not save"))}>
       <Check checked={v.enabled} onChange={(on) => setV({ ...v, enabled: on })}>Run on schedule</Check>
-      <SettingsForm value={v} onChange={(n) => { setV(n); setPreview(null); }} />
+      <SettingsForm value={v} mailEnabled={mailEnabled} onChange={(n) => { setV(n); setPreview(null); }} />
       {v.purge && (
         <div style={{ marginTop: 8 }}>
           <button type="button" className="btn sm" disabled={busy} onClick={async () => {
@@ -624,14 +647,14 @@ function SnapshotsDialog({ profile, spaces, onClose }: { profile: BackupProfile;
   }, [profile.id]);
   if (chosen) return <AsSpaceDialog profile={profile} snapshot={chosen} onClose={onClose} />;
   return (
-    <Modal title={`Snapshots in “${profile.name}”`} onClose={onClose}
+    <Modal title={`Snapshots in “${profile.name}”`} onClose={onClose} wide
       subtitle="To get files back into an existing space, its managers use Restore files in the space’s settings.">
       {error && <div className="banner error">{error}</div>}
       {!items && !error && <p className="hint">Asking the destination…</p>}
       {items?.length === 0 && <p>No snapshots yet.</p>}
       {items && items.length > 0 && (
         <Scroll>
-          <table className="table">
+          <table className="table stack">
             <thead><tr><th>When</th><th>What</th><th>Files</th><th>Size</th><th>ID</th><th></th></tr></thead>
             <tbody>
               {items.map((s) => (
@@ -639,7 +662,7 @@ function SnapshotsDialog({ profile, spaces, onClose }: { profile: BackupProfile;
                   <td>{formatDate(s.time)}</td>
                   <td>{s.server ? "Server settings" : spaces.find((x) => x.id === s.spaceId)?.name ?? `${s.slug ?? "unknown"} (deleted)`}
                     {s.partial && <span className="badge warn" style={{ marginLeft: 6 }}>incomplete</span>}</td>
-                  <td>{s.files}</td><td>{formatBytes(s.bytes)}</td><td><code>{s.id.slice(0, 8)}</code></td>
+                  <td>{s.files}<span className="stack-label"> files</span></td><td>{formatBytes(s.bytes)}</td><td><code>{s.id.slice(0, 8)}</code></td>
                   <td>{!s.server && <button className="btn sm" onClick={() => setChosen(s)}
                     aria-label={`Restore ${s.slug ?? "this snapshot"} from ${formatDate(s.time)} as a new space`}>As a new space</button>}</td>
                 </tr>
@@ -697,7 +720,7 @@ function HistoryDialog({ profile, onClose }: { profile: BackupProfile; onClose: 
   usePoll(load, 5000);
   const what = (r: BackupRun) => r.kind === "backup" ? r.spaceName : r.kind === "purge" ? "Purge" : r.kind === "restore" ? `Restore into ${r.spaceName}` : "Data check";
   return (
-    <Modal title={`History of “${profile.name}”`} onClose={onClose}>
+    <Modal title={`History of “${profile.name}”`} onClose={onClose} wide>
       {error && <div className="banner error">{error}</div>}
       {items?.length === 0 && <p>Nothing has run yet.</p>}
       {items && items.length > 0 && (

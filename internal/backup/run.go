@@ -116,7 +116,7 @@ func (s *Service) Run(ctx context.Context) {
 			if !p.due(s.now()) {
 				continue
 			}
-			if done, err := s.start(p.ID, jobBackup); err == nil {
+			if done, err := s.start(p.ID, jobScheduled); err == nil {
 				<-done
 			}
 			if ctx.Err() != nil {
@@ -171,6 +171,7 @@ type job int
 
 const (
 	jobBackup job = iota
+	jobScheduled
 	jobCheck
 )
 
@@ -218,7 +219,7 @@ func (s *Service) start(id string, j job) (<-chan struct{}, error) {
 		if j == jobCheck {
 			err = s.checkOnly(ctx, id)
 		} else {
-			err = s.backup(ctx, id)
+			err = s.backup(ctx, id, j == jobScheduled)
 		}
 		if err != nil && ctx.Err() == nil {
 			s.log.Error("backup job failed", "profile", id, "error", err)
@@ -248,7 +249,7 @@ func (s *Service) exclusive(fn func() error) error {
 
 // ---------------------------------------------------------------- one run
 
-func (s *Service) backup(ctx context.Context, id string) error {
+func (s *Service) backup(ctx context.Context, id string, scheduled bool) error {
 	p, err := s.Profile(ctx, id)
 	if err != nil {
 		return err
@@ -282,10 +283,12 @@ func (s *Service) backup(ctx context.Context, id string) error {
 	}
 	s.log.Info("backup finished", "profile", p.Name, "status", status, "detail", detail)
 
-	if !stopping && (status == StatusFailed || status == StatusPartial) {
+	// Whoever started a run by hand sees how it ended. Alerting for it would
+	// also use up the week's alert before the schedule has failed once.
+	if scheduled && !stopping && (status == StatusFailed || status == StatusPartial) {
 		if p.lastAlertAt == nil || s.now().Sub(*p.lastAlertAt) >= alertEvery {
 			if s.alert != nil {
-				s.alert(fin, fmt.Sprintf("Backup %q did not complete: %s", p.Name, detail))
+				s.alert(fin, fmt.Sprintf("Backup %q did not complete: %s", p.Name, detail), p.EmailAlerts)
 			}
 			if _, err := s.db.ExecContext(fin, `UPDATE backup_profiles SET last_alert_at = ? WHERE id = ?`,
 				s.now().UnixMilli(), id); err != nil {

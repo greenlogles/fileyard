@@ -161,8 +161,8 @@ func run(args []string) error {
 	// local directory for staging and thumbnails, which a bucket cannot hold.
 	spaceSvc.WithObjectStorage(box, filepath.Join(cfg.Data, "s3-cache"))
 
-	notifyAdmins := func(kind notify.Kind) func(context.Context, string) {
-		return func(ctx context.Context, detail string) {
+	notifyAdmins := func(kind notify.Kind) func(context.Context, string, bool) {
+		return func(ctx context.Context, detail string, email bool) {
 			users, err := authSvc.ListUsers(ctx)
 			if err != nil {
 				log.Error("could not notify admins about a backup", "error", err)
@@ -170,7 +170,11 @@ func run(args []string) error {
 			}
 			for _, u := range users {
 				if u.IsAdmin && !u.Disabled {
-					notifier.Notify(ctx, notify.Event{UserID: u.ID, Kind: kind, Detail: detail, Email: u.Email})
+					e := notify.Event{UserID: u.ID, Kind: kind, Detail: detail}
+					if email {
+						e.Email = u.Email
+					}
+					notifier.Notify(ctx, e)
 				}
 			}
 		}
@@ -199,7 +203,9 @@ func run(args []string) error {
 	receiverSvc := receiver.New(database, cfg.ReceivedDir(), func() (int64, error) {
 		free, _, err := selfCheck.Capacity()
 		return free, err
-	}, log).WithWarning(notifyAdmins(notify.KindBackupSilent))
+	}, log).WithWarning(func(ctx context.Context, detail string) {
+		notifyAdmins(notify.KindBackupSilent)(ctx, detail, true)
+	})
 
 	twoFA := twofa.NewService(database, box, mailer, config.AppName)
 	settingsStore := settings.New(database)

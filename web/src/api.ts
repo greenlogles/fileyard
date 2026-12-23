@@ -102,6 +102,7 @@ export interface BackupSettings {
   keepMonthly: number;
   checkPercent: number;
   limitKiB: number;
+  emailAlerts: boolean;
 }
 
 export interface BackupDestination {
@@ -224,6 +225,7 @@ export interface BackupSpace {
 export interface BackupOverview {
   version: string;
   unavailable?: string;
+  mailEnabled: boolean;
   profiles: BackupProfile[];
   spaces: BackupSpace[];
   activity: BackupActivity | null;

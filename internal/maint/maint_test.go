@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"strings"
 	"testing"
@@ -236,5 +237,37 @@ func TestBackupAdviceMatchesBackend(t *testing.T) {
 		}
 	} else if !strings.Contains(advice, "fileyard backup") {
 		t.Error("sqlite advice does not mention the snapshot command")
+	}
+}
+
+func TestImportAcceptsBackupsFromBeforeTheEmailSetting(t *testing.T) {
+	ctx := context.Background()
+	src := dbtest.Open(t)
+	if _, err := src.ExecContext(ctx, `INSERT INTO backup_profiles (id, name, kind, endpoint, key_enc, email_alerts, created_at)
+		VALUES ('p', 'Offsite', 'rest', 'http://x', 'k', 0, 1)`); err != nil {
+		t.Fatal(err)
+	}
+	var out bytes.Buffer
+	if _, err := Export(ctx, src, &out); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		dump string
+		want int
+	}{
+		{out.String(), 0},
+		{regexp.MustCompile(`"email_alerts":\s*0,?`).ReplaceAllString(out.String(), ""), 1},
+	} {
+		dst := dbtest.Open(t)
+		if _, err := Import(ctx, dst, strings.NewReader(tc.dump)); err != nil {
+			t.Fatal(err)
+		}
+		var got int
+		if err := dst.QueryRowContext(ctx, `SELECT email_alerts FROM backup_profiles`).Scan(&got); err != nil {
+			t.Fatal(err)
+		}
+		if got != tc.want {
+			t.Errorf("email_alerts = %d, want %d", got, tc.want)
+		}
 	}
 }

@@ -61,6 +61,8 @@ type Settings struct {
 	KeepMonthly   int    `json:"keepMonthly"`
 	CheckPercent  int    `json:"checkPercent"`
 	LimitKiB      int    `json:"limitKiB"`
+	// EmailAlerts adds an email to the in-app notice of a failed scheduled run.
+	EmailAlerts bool `json:"emailAlerts"`
 }
 
 func (s *Settings) validate() error {
@@ -181,7 +183,7 @@ type Service struct {
 	stage  string
 
 	server ServerSnapshot
-	alert  func(ctx context.Context, detail string)
+	alert  func(ctx context.Context, detail string, email bool)
 	now    func() time.Time
 
 	// busy is held for the whole of any restic job. One at a time: two would
@@ -220,8 +222,9 @@ func New(database *db.DB, spaces *space.Service, box *secret.Box, cfg Config, lo
 // WithServerSnapshot sets how the database and secret key are staged.
 func (s *Service) WithServerSnapshot(fn ServerSnapshot) *Service { s.server = fn; return s }
 
-// WithAlert sets who hears about a failing backup.
-func (s *Service) WithAlert(fn func(ctx context.Context, detail string)) *Service {
+// WithAlert sets who hears about a failing scheduled backup, and whether by
+// email too.
+func (s *Service) WithAlert(fn func(ctx context.Context, detail string, email bool)) *Service {
 	s.alert = fn
 	return s
 }
@@ -254,7 +257,7 @@ const selectProfile = `
 	SELECT id, name, kind, endpoint, region, bucket, prefix, path_style, username,
 	       secret_enc, key_enc, confirmed, enabled, include_new, include_server,
 	       every_hours, at_minute, purge, keep_daily, keep_weekly, keep_monthly,
-	       check_percent, limit_kib, created_at, last_start_at, last_ok_at,
+	       check_percent, limit_kib, email_alerts, created_at, last_start_at, last_ok_at,
 	       last_status, last_error, last_purge_at, last_check_at, last_alert_at,
 	       remote_bytes, raw_bytes, snapshots
 	FROM backup_profiles`
@@ -263,7 +266,7 @@ func (s *Service) scanProfile(row interface{ Scan(...any) error }) (*Profile, er
 	var (
 		p                                            Profile
 		pathStyle, confirmed, enabled, incNew        int
-		incServer, purge                             int
+		incServer, purge, email                      int
 		created                                      int64
 		lastStart, lastOK, lastPurge, lastCheck, alt sql.NullInt64
 	)
@@ -271,13 +274,14 @@ func (s *Service) scanProfile(row interface{ Scan(...any) error }) (*Profile, er
 	if err := row.Scan(&p.ID, &p.Name, &d.Kind, &d.Endpoint, &d.Region, &d.Bucket, &d.Prefix,
 		&pathStyle, &d.Username, &p.secretEnc, &p.keyEnc, &confirmed, &enabled, &incNew, &incServer,
 		&p.EveryHours, &p.AtMinute, &purge, &p.KeepDaily, &p.KeepWeekly, &p.KeepMonthly,
-		&p.CheckPercent, &p.LimitKiB, &created, &lastStart, &lastOK,
+		&p.CheckPercent, &p.LimitKiB, &email, &created, &lastStart, &lastOK,
 		&p.LastStatus, &p.LastError, &lastPurge, &lastCheck, &alt,
 		&p.RemoteBytes, &p.RawBytes, &p.Snapshots); err != nil {
 		return nil, err
 	}
 	d.PathStyle, p.Confirmed, p.Enabled = pathStyle == 1, confirmed == 1, enabled == 1
 	p.IncludeNew, p.IncludeServer, p.Purge = incNew == 1, incServer == 1, purge == 1
+	p.EmailAlerts = email == 1
 	p.CreatedAt = db.ToTime(created)
 	p.LastStartAt, p.LastOKAt = timePtr(lastStart), timePtr(lastOK)
 	p.LastPurgeAt, p.LastCheckAt, p.lastAlertAt = timePtr(lastPurge), timePtr(lastCheck), timePtr(alt)
@@ -474,12 +478,12 @@ func (s *Service) Create(ctx context.Context, set Settings, d Destination, exist
 		INSERT INTO backup_profiles (id, name, kind, endpoint, region, bucket, prefix, path_style,
 			username, secret_enc, key_enc, confirmed, enabled, include_new, include_server,
 			every_hours, at_minute, purge, keep_daily, keep_weekly, keep_monthly,
-			check_percent, limit_kib, created_at)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+			check_percent, limit_kib, email_alerts, created_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		id, set.Name, d.Kind, d.Endpoint, d.Region, d.Bucket, d.Prefix, flag(d.PathStyle),
 		d.Username, secretEnc, keyEnc, flag(!isNew), flag(set.Enabled), flag(set.IncludeNew),
 		flag(set.IncludeServer), set.EveryHours, set.AtMinute, flag(set.Purge),
-		set.KeepDaily, set.KeepWeekly, set.KeepMonthly, set.CheckPercent, set.LimitKiB, db.Now()); err != nil {
+		set.KeepDaily, set.KeepWeekly, set.KeepMonthly, set.CheckPercent, set.LimitKiB, flag(set.EmailAlerts), db.Now()); err != nil {
 		return nil, fmt.Errorf("store backup profile: %w", err)
 	}
 	p, err := s.Profile(ctx, id)
@@ -548,11 +552,11 @@ func (s *Service) Update(ctx context.Context, id string, set Settings) error {
 	res, err := s.db.ExecContext(ctx, `
 		UPDATE backup_profiles SET name = ?, enabled = ?, include_new = ?, include_server = ?,
 			every_hours = ?, at_minute = ?, purge = ?, keep_daily = ?, keep_weekly = ?,
-			keep_monthly = ?, check_percent = ?, limit_kib = ?
+			keep_monthly = ?, check_percent = ?, limit_kib = ?, email_alerts = ?
 		WHERE id = ?`,
 		set.Name, flag(set.Enabled), flag(set.IncludeNew), flag(set.IncludeServer),
 		set.EveryHours, set.AtMinute, flag(set.Purge), set.KeepDaily, set.KeepWeekly,
-		set.KeepMonthly, set.CheckPercent, set.LimitKiB, id)
+		set.KeepMonthly, set.CheckPercent, set.LimitKiB, flag(set.EmailAlerts), id)
 	if err != nil {
 		return fmt.Errorf("update backup profile: %w", err)
 	}
@@ -648,7 +652,7 @@ func (s *Service) SetSpaces(ctx context.Context, id string, spaceIDs []string) e
 	want := map[string]bool{}
 	for _, sid := range spaceIDs {
 		if excluded[sid] {
-			return invalid("a space marked never back up cannot be added; clear the mark first")
+			return invalid("a space excluded from backups cannot be added; allow it first")
 		}
 		want[sid] = true
 	}

@@ -86,7 +86,7 @@ func tableSpecs() []tableSpec {
 			func(d *Dump) *[]map[string]any { return &d.MCPGrants }},
 		{"mcp_tokens", []string{"id", "token_hash", "connection_id", "kind", "family_id", "scope", "resource", "created_at", "expires_at", "last_used_at", "revoked_at", "replaced_by"},
 			func(d *Dump) *[]map[string]any { return &d.MCPTokens }},
-		{"backup_profiles", []string{"id", "name", "kind", "endpoint", "region", "bucket", "prefix", "path_style", "username", "secret_enc", "key_enc", "confirmed", "enabled", "include_new", "include_server", "every_hours", "at_minute", "purge", "keep_daily", "keep_weekly", "keep_monthly", "check_percent", "limit_kib", "created_at", "last_start_at", "last_ok_at", "last_status", "last_error", "last_purge_at", "last_check_at", "last_alert_at", "remote_bytes", "raw_bytes", "snapshots"},
+		{"backup_profiles", []string{"id", "name", "kind", "endpoint", "region", "bucket", "prefix", "path_style", "username", "secret_enc", "key_enc", "confirmed", "enabled", "include_new", "include_server", "every_hours", "at_minute", "purge", "keep_daily", "keep_weekly", "keep_monthly", "check_percent", "limit_kib", "email_alerts", "created_at", "last_start_at", "last_ok_at", "last_status", "last_error", "last_purge_at", "last_check_at", "last_alert_at", "remote_bytes", "raw_bytes", "snapshots"},
 			func(d *Dump) *[]map[string]any { return &d.BackupProfiles }},
 		{"space_backups", []string{"space_id", "profile_id", "created_at", "last_ok_at", "last_status", "last_error", "last_files", "hold"},
 			func(d *Dump) *[]map[string]any { return &d.SpaceBackups }},
@@ -195,6 +195,13 @@ func Import(ctx context.Context, d *db.DB, r io.Reader) (*ImportResult, error) {
 	default:
 		return nil, fmt.Errorf("dump is version %d, this build understands versions 1 through %d",
 			dump.Version, DumpVersion)
+	}
+
+	// Dumps from 0.8.0 lack the column; those backups always sent email.
+	for _, p := range dump.BackupProfiles {
+		if _, ok := p["email_alerts"]; !ok {
+			p["email_alerts"] = 1
+		}
 	}
 
 	// Dumps written before email verification existed lack the column; every
