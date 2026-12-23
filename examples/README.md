@@ -1,14 +1,16 @@
 # Deployment examples
 
-Three take-and-run setups, one per storage backend. Each is self-contained —
-copy the directory, run the one command its README shows, and you have a
-working server with no other config to write first.
+Take-and-run setups: one per storage backend, and one for reaching the server
+over Tailscale. Each is self-contained — copy the directory, run the commands
+its README shows, and you have a working server. Only the Tailscale one has
+settings to fill in first.
 
 | Example | What it's for |
 |---|---|
 | [`sqlite/`](sqlite/) | The default, and the one to start with. No extra services. |
 | [`postgres/`](postgres/) | FileYard plus a Postgres container, for people who already run one or want it from day one. |
 | [`s3-garage/`](s3-garage/) | FileYard plus [Garage](https://garagehq.deuxfleurs.fr/), a self-hosted S3-compatible store — the cheapest way to try an S3 space with no cloud account and no AWS bill. |
+| [`tailscale/`](tailscale/) | FileYard on your tailnet with HTTPS and no open ports, ready for two people to hold each other's backup. |
 
 These are deliberately separate from the two compose files at the repository
 root, which have different jobs: `docker-compose.yaml` there is what an
@@ -41,6 +43,7 @@ whichever you'd rather do. Leave it unset and the containers fall back to
 ## Cleaning up
 
 Every example writes only to its own `./data` (and `./garage-data` /
-`./garage-meta` in the S3 one). `docker compose down` stops the containers;
+`./garage-meta` in the S3 one, and a small volume for the machine's identity in
+the Tailscale one). `docker compose down` stops the containers;
 `rm -rf data` throws the data away. Nothing here touches anything outside
 its own directory.
