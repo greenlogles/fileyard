@@ -100,7 +100,7 @@ func (s *Server) handleBackupStatus(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	body := map[string]any{
-		"restore": restore,
+		"restore": restore, "mailEnabled": s.notify.MailEnabled(),
 		"version": version, "profiles": profiles, "spaces": spaces, "activity": s.backup.Activity(),
 	}
 	if verr != nil {

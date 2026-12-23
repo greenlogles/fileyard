@@ -42,6 +42,7 @@ type fixture struct {
 	owner  string
 	dir    string
 	alerts []string
+	emails int
 }
 
 func newFixture(t *testing.T) *fixture {
@@ -71,7 +72,12 @@ func newFixtureWith(t *testing.T, bin string) *fixture {
 	f.spaces = space.NewService(f.db, filepath.Join(f.dir, "sp[a]ces*"))
 	f.idx = index.NewScanner(f.db, f.spaces, log)
 	f.svc = New(f.db, f.spaces, box, Config{Restic: bin, CacheDir: filepath.Join(f.dir, "cache")}, log).
-		WithAlert(func(_ context.Context, d string) { f.alerts = append(f.alerts, d) })
+		WithAlert(func(_ context.Context, d string, email bool) {
+			f.alerts = append(f.alerts, d)
+			if email {
+				f.emails++
+			}
+		})
 	return f
 }
 
@@ -136,7 +142,7 @@ func (f *fixture) assign(p *Profile, sps ...*space.Space) {
 
 func (f *fixture) run(p *Profile) *Profile {
 	f.t.Helper()
-	if err := f.svc.backup(f.ctx, p.ID); err != nil {
+	if err := f.svc.backup(f.ctx, p.ID, true); err != nil {
 		f.t.Fatal(err)
 	}
 	return f.reload(p)
@@ -640,6 +646,49 @@ func TestStopInterruptsAndReleasesTheRepository(t *testing.T) {
 }
 
 // ---------------------------------------------------- without restic
+
+func TestAlertsAreForScheduledRuns(t *testing.T) {
+	f := newFixtureWith(t, "no-such-restic")
+	for _, tc := range []struct {
+		id    string
+		email bool
+	}{{"mailed", true}, {"quiet", false}} {
+		f.alerts, f.emails = nil, 0
+		if _, err := f.db.ExecContext(f.ctx, `INSERT INTO backup_profiles
+			(id, name, kind, endpoint, key_enc, confirmed, created_at) VALUES (?, ?, 'rest', ?, 'x', 1, 1)`,
+			tc.id, tc.id, "http://"+tc.id); err != nil {
+			t.Fatal(err)
+		}
+		p, err := f.svc.Profile(f.ctx, tc.id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !p.EmailAlerts {
+			t.Error("a profile from before the setting existed lost its emails")
+		}
+		set := settings(tc.id)
+		set.EmailAlerts = tc.email
+		if err := f.svc.Update(f.ctx, tc.id, set); err != nil {
+			t.Fatal(err)
+		}
+
+		if err := f.svc.StartBackup(f.ctx, tc.id); err != nil {
+			t.Fatal(err)
+		}
+		f.svc.Wait(10 * time.Second)
+		if got := f.reload(p); got.LastStatus != StatusFailed || len(f.alerts) != 0 {
+			t.Errorf("%s: run by hand: status %q, alerts %v; want failed and none", tc.id, got.LastStatus, f.alerts)
+		}
+		done, err := f.svc.start(tc.id, jobScheduled)
+		if err != nil {
+			t.Fatal(err)
+		}
+		<-done
+		if len(f.alerts) != 1 || (f.emails == 1) != tc.email {
+			t.Errorf("%s: scheduled run: alerts %v, emails %d; want one alert, email %v", tc.id, f.alerts, f.emails, tc.email)
+		}
+	}
+}
 
 func TestNewSpacesAndExclusions(t *testing.T) {
 	f := newFixtureWith(t, "no-such-restic")

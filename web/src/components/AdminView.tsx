@@ -89,7 +89,7 @@ export function AdminView() {
 
   return (
     <div className="content">
-      <div className="page">
+      <div className="page admin">
         <h1>Administration</h1>
         {error && <div className="banner error">{error}</div>}
         {notice && <div className="banner info">{notice}</div>}
@@ -232,7 +232,7 @@ export function AdminView() {
             Create account
           </button>
         </div>
-        <table className="table">
+        <table className="table stack">
           <thead>
             <tr><th>Email</th><th>Name</th><th>Role</th><th>Status</th><th>Storage</th><th></th></tr>
           </thead>
@@ -266,7 +266,7 @@ export function AdminView() {
                     Set
                   </button>
                 </td>
-                <td style={{ textAlign: "right", whiteSpace: "nowrap" }}>
+                <td><div className="row-actions">
                   <button className="btn sm"
                     onClick={() => act(() => api.adminSetAdmin(u.id, !u.isAdmin),
                       u.isAdmin ? "Admin rights removed." : "Admin rights granted.")}>
@@ -298,7 +298,7 @@ export function AdminView() {
                       "Account deleted. Their files remain on disk.")}>
                     Delete
                   </button>
-                </td>
+                </div></td>
               </tr>
             ))}
           </tbody>

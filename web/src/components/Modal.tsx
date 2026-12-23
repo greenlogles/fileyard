@@ -1,7 +1,7 @@
 import { useEffect, useRef, type ReactNode } from "react";
 
 export function Modal({
-  title, subtitle, children, onClose, onConfirm, confirmLabel = "OK", danger,
+  title, subtitle, children, onClose, onConfirm, confirmLabel = "OK", danger, wide,
 }: {
   title: string;
   subtitle?: string;
@@ -10,6 +10,7 @@ export function Modal({
   onConfirm?: () => void;
   confirmLabel?: string;
   danger?: boolean;
+  wide?: boolean;
 }) {
   const dialog = useRef<HTMLDivElement>(null);
   useEffect(() => {
@@ -39,7 +40,7 @@ export function Modal({
 
   return (
     <div className="modal-backdrop" onClick={(e) => { if (e.target === e.currentTarget) onClose(); }}>
-      <div ref={dialog} className="modal" role="dialog" aria-modal="true" aria-label={title}>
+      <div ref={dialog} className={`modal${wide ? " wide" : ""}`} role="dialog" aria-modal="true" aria-label={title}>
         <h2>{title}</h2>
         {subtitle && <p className="sub">{subtitle}</p>}
         {children}

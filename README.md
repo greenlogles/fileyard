@@ -712,7 +712,7 @@ until you type back its last characters. Download the recovery kit and keep it
 off the server: without the key nobody can read the backup, you included.
 
 - **Several backups** can exist, each with its own destination, key and spaces.
-  New spaces can join automatically, and a space can be marked "never back up".
+  New spaces can join automatically, and a space can be excluded from all of them.
   One key opens every space in its backup; use separate backups to keep spaces
   apart.
 - **The server itself** is included by default: the database and `secret.key`,
@@ -725,9 +725,12 @@ off the server: without the key nobody can read the backup, you included.
   suddenly lost more than half its files, until an administrator resumes it.
   Snapshots of deleted spaces are never deleted automatically.
 - **"Complete" means checked**: every file in the index was found in the
-  snapshot. A file that could not be read makes the backup *incomplete*, and
-  administrators are notified. Once a week the stored data's structure is
+  snapshot. A file that could not be read makes the backup *incomplete*. Once a week the stored data's structure is
   checked and a share of it is read back.
+- **When a scheduled backup fails** or is incomplete, administrators are notified
+  in FileYard and, if [email](#configuration) is set up, by email. The email can be
+  turned off for each backup in its settings. While it keeps failing they are
+  told again once a week. A run started by hand sends nothing.
 - **Upload speed** counts what the destination has acknowledged, not files read:
   most of a later backup is unchanged and never sent. It is measured on Linux
   only.
