@@ -124,6 +124,8 @@ internal/httpapi/    handlers and middleware
 internal/dav/        WebDAV: user-scoped FileSystem + Basic/token auth
 internal/notify/     in-app notifications, optional email copies
 internal/mail/       SMTP sender, disabled when unconfigured
+internal/backup/     scheduled restic backups: profiles, scheduler, purge, checks
+internal/receiver/   other people's backups stored here, over restic's REST protocol
 internal/maint/      backup snapshots, export/import for a backend migration
 internal/snapshot/   ZFS snapshots of an attached dataset, read-only
 internal/dbtest/     opens SQLite or Postgres for the shared test suite
@@ -870,6 +872,98 @@ Built-in versioning stays on beside snapshots, deliberately overriding the
 earlier design note: snapshots are typically daily or weekly, and built-in
 versions are what catch overwrites through FileYard in between.
 
+## Backups are restic's, and FileYard decides what and when
+
+`internal/backup` runs the external `restic` binary (bundled in the image,
+pinned by checksum; `FILEYARD_RESTIC` elsewhere). This replaced an earlier
+position that FileYard does no backup at all. What survives of it: **FileYard
+never has a backup format.** A hand-written one fails at restore time, when it
+is too late; restic's can be read with nothing of this server left. Do not
+import restic as a library either (its packages are internal) or write to a
+repository by any other route.
+
+A profile is one repository with one key. Rules that look fussy and are not:
+
+- **Partial is never success.** restic exits 3 when a file was unreadable and
+  still writes a snapshot without it. Such a snapshot is tagged `partial`, which
+  puts it in a retention group of its own (`--group-by tags`): counted among
+  the complete ones it would push out the last good copy of the file it lacks.
+- **Purging waits when something looks wrong**: the space's last run was not
+  complete, or it lost more than half its files (`hold`, cleared only by an
+  admin). Purging is what turns an accident at the source into a loss.
+- **Only spaces still in the profile are purged.** Snapshots of a deleted
+  space may be the last copy.
+- **An empty folder with indexed files is skipped**, the same reasoning as
+  `looksUnmounted`. An empty space with an empty index is fine and makes no
+  snapshot, because restic refuses an empty one.
+- **After each snapshot its listing is compared with the index** (`missing`).
+  A file counts only if it is on disk now and older than the run, since the
+  index may lag.
+- **Secrets go to the child by environment, never argv**, and the child gets
+  an allowlisted environment, not the server's.
+- **Restic retries an unreachable server for many minutes** without failing.
+  Right for a nightly run; interactive calls give up after a few retries and
+  show the reason (`repo.interactive`).
+- **Upload speed is asked of the kernel** (`sent_linux.go`: bytes acknowledged
+  on restic's own connections), because restic's progress counts bytes read.
+  It only observes: no proxy sits in the data path, and a failure to measure
+  shows no speed and changes nothing else.
+- **The database is staged through its own connection** (`maint.StageServer`):
+  VACUUM INTO on the server's single write handle would block every write.
+- **No local-path destination in the UI**, for the same reason there is no
+  attach form.
+- **Nothing runs until the admin typed back part of the key.**
+
+Restoring (`restore.go`) has rules of its own:
+
+- **Browsing and restoring into a space belong to its managers.** An admin who
+  is not a member cannot list a snapshot's files. What an admin can do is
+  restore a whole snapshot as a new space with a chosen owner, audited, like
+  assigning a discovered folder.
+- **A snapshot ID from a client is looked up, never passed on**, and must carry
+  the `space:` tag of the space in the request.
+- **A restore only ever adds a new folder.** It is staged in `.yf/tmp` and
+  renamed, so an interrupted one leaves nothing visible.
+- **It runs beside a backup**, not behind it: a first upload can take days.
+  Purging is skipped meanwhile, since it needs the repository to itself.
+- Managers are not shown restic's errors, which name the destination.
+
+The tests need real binaries (`FILEYARD_TEST_RESTIC`,
+`FILEYARD_TEST_REST_SERVER`, plus the S3 variables) and skip without them; the
+CI S3 job supplies all three. Bumping restic means changing the version and
+both checksums in the Dockerfile and both workflows, and running them.
+
+## A received backup is never trusted to its sender alone
+
+`internal/receiver` serves restic's REST protocol at `/restic/<slot>/`, so a
+friend's FileYard, or plain restic, can store a repository here. On disk it is
+`<data>/received/<id>/repo`, a stock layout. Not a space: nothing scans,
+searches or lists it.
+
+- **A delete is a hold.** The sender purges with the same credentials an
+  intruder on its server would wipe the backup with, and this side has no key to
+  tell the two apart. Deleted files move to `held/` for `hold_days`, named with
+  their deletion time so no database row can go missing separately.
+  `Undelete` puts them back; restic accepts the result because files are named
+  by their contents. Locks are the exception and go at once.
+- **Nothing is replaced.** The same file again is a success (a lost answer),
+  a second `config` is refused. Uploads are hashed against their name.
+- **Held bytes count towards the limit**, because they occupy the disk the
+  limit protects. Only `data` is refused when full: restic needs to write locks
+  and indexes to purge.
+- **Full answers 403, not 413.** restic retries a 413 for many minutes; 401 and
+  403 it treats as final.
+- **"Receiving" and "quiet" are inferred from bytes, not from locks**: a check
+  takes a lock too, and a crashed restic leaves one behind. Silence counts from
+  the newest file of any kind, since a first upload runs for days before its
+  snapshot exists. That date is read from the files, so a restart keeps it.
+- **Slot credentials are their own kind.** They are not app tokens, and
+  `/restic/` accepts neither a session nor a `fyd_` token.
+- A slot's data is deleted only by an admin deleting the slot. Never sweep
+  directories without a row: a lost database would erase other people's backups.
+
+Planned next: user-owned destinations and backing up S3 spaces.
+
 ## Product and UI principles
 
 The interface should make four things obvious: **where am I** (always a space,
@@ -1063,6 +1157,12 @@ These are real and currently unfinished. Do not describe them as working.
   source is unavailable or partially listed, journal-ordered tombstones, server
   deletion to trash, and a pause on bulk deletion. A permission loss or a
   reinstall must never read as "delete everything".
+- **Backups:** rebuilding a whole server is a documented restic procedure, not a
+  button. Spaces on S3 storage are not backed up (restic needs a real folder), nor
+  are trash and versions. S3 destinations were tested against SeaweedFS only,
+  not Backblaze or AWS; nothing was tested on a large library, over a slow or
+  dropping link, or on arm64. After a container is recreated mid-backup,
+  restic's lock can block runs for up to 30 minutes.
 - **No SFTP, S3-compatible API, LDAP or `.deb` package.** SFTP was dropped
   because WebDAV and the sync clients cover interoperability with less protocol
   surface; an S3 API would fight the folder model.

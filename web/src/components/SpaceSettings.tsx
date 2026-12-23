@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState } from "react";
 import { api, isShareInvite, type Member, type Role, type Space } from "../api";
+import { SpaceBackup } from "./SpaceBackup";
 import { UserPicker } from "./UserPicker";
 
 // Everything about a space that is not its files: who is in it, what it is
@@ -127,6 +128,7 @@ export function SpaceSettings({
         {notice && <div className="banner info" style={{ margin: "0 0 14px", wordBreak: "break-all" }}>{notice}</div>}
 
         {canManage && <VersioningToggle spaceId={space.id} />}
+        {canManage && <SpaceBackup space={space} onRestored={onChanged} />}
 
         <h3 style={{ fontSize: 13.5, margin: "0 0 8px" }}>People with access</h3>
         <p className="hint" style={{ marginBottom: 10 }}>

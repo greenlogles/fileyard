@@ -89,7 +89,7 @@ func New(dataDir string, spaces *space.Service) *Runner {
 // on Runner so API consumers use the same Bavail-based definition as the
 // health check: reserved blocks that this process cannot write are not free.
 func (r *Runner) Capacity() (free, total int64, err error) {
-	return diskFree(r.dataDir)
+	return DiskFree(r.dataDir)
 }
 
 // StorageUsage measures local sidecars and database files. Object-store data
@@ -260,7 +260,7 @@ func (r *Runner) checkAtomicWrite() Check {
 }
 
 func (r *Runner) checkFreeSpace() Check {
-	free, total, err := diskFree(r.dataDir)
+	free, total, err := DiskFree(r.dataDir)
 	if err != nil {
 		return Check{
 			Name: "Free space", Status: StatusWarn,

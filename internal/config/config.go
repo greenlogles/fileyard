@@ -257,6 +257,8 @@ type Config struct {
 	// is on a dataset with snapshots, created spaces included: "zfs", or ""
 	// / "off". Attach entries can still turn it on one at a time.
 	Snapshots string
+	// Restic is the restic binary that backups run, by name or path.
+	Restic string
 	// PersonalSpaces gives every new account its own space. Off suits an
 	// install where each user is given a named space through Attach, so a
 	// second, empty home space would only be clutter. Existing personal spaces
@@ -301,6 +303,7 @@ func Default() Config {
 		AuditArchive:         true,
 		SMTPPort:             587,
 		PersonalSpaces:       true,
+		Restic:               "restic",
 	}
 }
 
@@ -364,6 +367,7 @@ func LoadWith(args []string, register func(*flag.FlagSet)) (Config, error) {
 	envBool("FILEYARD_MCP", &c.MCP)
 	envStr("FILEYARD_ATTACH", &c.Attach)
 	envStr("FILEYARD_SNAPSHOTS", &c.Snapshots)
+	envStr("FILEYARD_RESTIC", &c.Restic)
 	envBool("FILEYARD_PERSONAL_SPACES", &c.PersonalSpaces)
 	envInt("FILEYARD_MCP_WORKERS", &c.MCPWorkers)
 	envInt64("FILEYARD_MCP_MAX_ANALYZE_BYTES", &c.MCPMaxAnalyzeBytes)
@@ -410,6 +414,7 @@ func LoadWith(args []string, register func(*flag.FlagSet)) (Config, error) {
 	fs.BoolVar(&c.MCP, "mcp", c.MCP, "expose the OAuth-protected remote MCP endpoint")
 	fs.StringVar(&c.Attach, "attach", c.Attach, "host folders to serve as spaces, e.g. /mnt/backups/*?readonly=1:/srv/media")
 	fs.StringVar(&c.Snapshots, "snapshots", c.Snapshots, "show filesystem snapshots as history for every space on one: zfs, or off")
+	fs.StringVar(&c.Restic, "restic", c.Restic, "restic binary used for backups, by name or path")
 	fs.BoolVar(&c.PersonalSpaces, "personal-spaces", c.PersonalSpaces, "create a personal space for every new account")
 	fs.IntVar(&c.MCPWorkers, "mcp-workers", c.MCPWorkers, "concurrent MCP metadata and text extraction workers")
 	fs.Int64Var(&c.MCPMaxAnalyzeBytes, "mcp-max-analyze-bytes", c.MCPMaxAnalyzeBytes, "largest file analyzed for MCP search, 0 for unlimited")
@@ -624,6 +629,10 @@ func (c *Config) validate() error {
 // CacheDir holds rebuildable caches that cannot live inside a space, such as
 // the thumbnails of a read-only discovered space.
 func (c Config) CacheDir() string { return filepath.Join(c.Data, "cache") }
+
+// ReceivedDir holds the backups other people store on this server. Outside
+// SpacesDir, so no scan, search or space ever sees them.
+func (c Config) ReceivedDir() string { return filepath.Join(c.Data, "received") }
 
 // SpacesDir is the root under which every space directory lives.
 func (c Config) SpacesDir() string { return filepath.Join(c.Data, "spaces") }

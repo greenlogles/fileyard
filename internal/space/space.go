@@ -142,6 +142,22 @@ type Service struct {
 	zfsAll  bool
 	zfsMu   sync.Mutex
 	zfsSeen map[string]zfsProbe
+
+	// onCreate runs inside the transaction that creates a space.
+	onCreate func(ctx context.Context, tx *db.Tx, spaceID string) error
+}
+
+// OnCreate registers work that must happen together with creating any space,
+// discovered ones included. The caller owns the tables it touches.
+func (s *Service) OnCreate(fn func(ctx context.Context, tx *db.Tx, spaceID string) error) {
+	s.onCreate = fn
+}
+
+func (s *Service) created(ctx context.Context, tx *db.Tx, spaceID string) error {
+	if s.onCreate == nil {
+		return nil
+	}
+	return s.onCreate(ctx, tx, spaceID)
 }
 
 func NewService(database *db.DB, spacesDir string) *Service {
@@ -211,10 +227,12 @@ func (s *Service) CreateWith(ctx context.Context, name, ownerID string, isPerson
 		}
 		// The owner is a member too, so membership queries need no special case
 		// for ownership.
-		_, err := tx.ExecContext(ctx, `
+		if _, err := tx.ExecContext(ctx, `
 			INSERT INTO space_members (space_id, user_id, role, created_at)
-			VALUES (?, ?, ?, ?)`, sp.ID, ownerID, string(RoleManager), now)
-		return err
+			VALUES (?, ?, ?, ?)`, sp.ID, ownerID, string(RoleManager), now); err != nil {
+			return err
+		}
+		return s.created(ctx, tx, sp.ID)
 	})
 	if err != nil {
 		return nil, err

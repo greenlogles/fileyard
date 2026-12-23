@@ -11,6 +11,6 @@ import "errors"
 // deployed to -- it ships as a Linux container and a Linux binary. The caller
 // downgrades an error to a warning, so a build for another platform still runs
 // and simply does not report free space.
-func diskFree(string) (free, total int64, err error) {
+func DiskFree(string) (free, total int64, err error) {
 	return 0, 0, errors.New("not supported on this platform")
 }

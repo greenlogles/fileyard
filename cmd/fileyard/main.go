@@ -18,6 +18,7 @@ import (
 
 	"github.com/greenlogles/fileyard/internal/audit"
 	"github.com/greenlogles/fileyard/internal/auth"
+	"github.com/greenlogles/fileyard/internal/backup"
 	"github.com/greenlogles/fileyard/internal/config"
 	"github.com/greenlogles/fileyard/internal/content"
 	"github.com/greenlogles/fileyard/internal/dav"
@@ -26,11 +27,13 @@ import (
 	"github.com/greenlogles/fileyard/internal/httpapi"
 	"github.com/greenlogles/fileyard/internal/index"
 	"github.com/greenlogles/fileyard/internal/mail"
+	"github.com/greenlogles/fileyard/internal/maint"
 	"github.com/greenlogles/fileyard/internal/mcpauth"
 	"github.com/greenlogles/fileyard/internal/mcpserver"
 	"github.com/greenlogles/fileyard/internal/notify"
 	"github.com/greenlogles/fileyard/internal/oidc"
 	"github.com/greenlogles/fileyard/internal/quota"
+	"github.com/greenlogles/fileyard/internal/receiver"
 	"github.com/greenlogles/fileyard/internal/secret"
 	"github.com/greenlogles/fileyard/internal/selfcheck"
 	"github.com/greenlogles/fileyard/internal/settings"
@@ -158,6 +161,46 @@ func run(args []string) error {
 	// local directory for staging and thumbnails, which a bucket cannot hold.
 	spaceSvc.WithObjectStorage(box, filepath.Join(cfg.Data, "s3-cache"))
 
+	notifyAdmins := func(kind notify.Kind) func(context.Context, string) {
+		return func(ctx context.Context, detail string) {
+			users, err := authSvc.ListUsers(ctx)
+			if err != nil {
+				log.Error("could not notify admins about a backup", "error", err)
+				return
+			}
+			for _, u := range users {
+				if u.IsAdmin && !u.Disabled {
+					notifier.Notify(ctx, notify.Event{UserID: u.ID, Kind: kind, Detail: detail, Email: u.Email})
+				}
+			}
+		}
+	}
+
+	// Before the bootstrap admin and discovery, so spaces they create are
+	// covered by profiles that include new spaces.
+	backupSvc := backup.New(database, spaceSvc, box, backup.Config{Restic: cfg.Restic, CacheDir: cfg.CacheDir()}, log).
+		WithServerSnapshot(func(ctx context.Context, dir string) error {
+			return maint.StageServer(ctx, database, cfg.DBDSN, cfg.Data, dir)
+		}).
+		WithAlert(notifyAdmins(notify.KindBackupFailed)).
+		WithRestore(backup.RestoreHooks{
+			Quota: quotaSvc.CheckAdd,
+			Scan: func(ctx context.Context, spaceID string) error {
+				_, err := idx.ScanSpace(ctx, spaceID)
+				return err
+			},
+			Done: func(ctx context.Context, userID string, sp space.Space, detail string) {
+				notifier.Notify(ctx, notify.Event{UserID: userID, Kind: notify.KindRestoreDone,
+					SpaceID: sp.ID, SpaceName: sp.Name, Detail: detail})
+			},
+		})
+
+	selfCheck := selfcheck.New(cfg.Data, spaceSvc)
+	receiverSvc := receiver.New(database, cfg.ReceivedDir(), func() (int64, error) {
+		free, _, err := selfCheck.Capacity()
+		return free, err
+	}, log).WithWarning(notifyAdmins(notify.KindBackupSilent))
+
 	twoFA := twofa.NewService(database, box, mailer, config.AppName)
 	settingsStore := settings.New(database)
 	auditLog := audit.New(database, log)
@@ -240,10 +283,14 @@ func run(args []string) error {
 	watcher := startWatcher(ctx, cfg, idx, spaceSvc, log)
 	go runRescan(ctx, cfg, idx, spaceSvc, settingsStore, log)
 	go runJanitor(ctx, cfg, authSvc, trashSvc, uploadSvc, linkSvc, notifier,
-		twoFA, auditLog, versionSvc, spaceSvc, idx, mcpAuthSvc, log)
+		twoFA, auditLog, versionSvc, spaceSvc, idx, mcpAuthSvc, receiverSvc, log)
 	// Its own goroutine rather than a janitor step: a sweep of a large library
 	// runs for hours, and the janitor's other work must not wait behind it.
 	go runHashBackfill(ctx, cfg, idx, fileSvc, log)
+	go backupSvc.Run(ctx)
+	// Lets restic remove its lock before the database closes; the next start
+	// would otherwise find the repository in use.
+	defer backupSvc.Wait(15 * time.Second)
 
 	srv := httpapi.New(httpapi.Deps{
 		Config: cfg, Log: log, Auth: authSvc, Spaces: spaceSvc,
@@ -253,13 +300,15 @@ func run(args []string) error {
 		Watcher:   watcher,
 		Settings:  settingsStore,
 		Versions:  versionSvc,
-		SelfCheck: selfcheck.New(cfg.Data, spaceSvc),
+		SelfCheck: selfCheck,
 		Quota:     quotaSvc,
 		OIDC:      oidcProvider,
 		OIDCLink:  oidcLinker,
 		MCPAuth:   mcpAuthSvc,
 		MCP:       mcpHandler,
 		Content:   contentSvc,
+		Backup:    backupSvc,
+		Receiver:  receiverSvc,
 		DAV:       davHandler, UI: webui.Handler(),
 	})
 
@@ -339,7 +388,7 @@ func runJanitor(ctx context.Context, cfg config.Config, authSvc *auth.Service,
 	linkSvc *share.Service, notifier *notify.Service,
 	twoFA *twofa.Service, auditLog *audit.Logger,
 	versionSvc *fileversion.Service, spaceSvc *space.Service,
-	idx *index.Scanner, mcpAuthSvc *mcpauth.Service, log *slog.Logger) {
+	idx *index.Scanner, mcpAuthSvc *mcpauth.Service, receiverSvc *receiver.Service, log *slog.Logger) {
 
 	// Once at startup, then hourly. A homelab server is often powered off
 	// overnight, so waiting a full interval before the first sweep would mean it
@@ -371,6 +420,12 @@ func runJanitor(ctx context.Context, cfg config.Config, authSvc *auth.Service,
 			log.Warn("purge old notifications failed", "error", err)
 		} else if n > 0 {
 			log.Info("purged read notifications", "count", n)
+		}
+		if err := receiverSvc.Sweep(ctx); err != nil {
+			log.Warn("free deleted data of received backups failed", "error", err)
+		}
+		if err := receiverSvc.WarnSilent(ctx); err != nil {
+			log.Warn("check for received backups that stopped failed", "error", err)
 		}
 		if err := twoFA.PurgeExpired(ctx); err != nil {
 			log.Warn("purge expired login challenges failed", "error", err)

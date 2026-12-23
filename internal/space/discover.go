@@ -617,6 +617,9 @@ func (s *Service) assignOne(ctx context.Context, p PendingSpace, ownerID string)
 			VALUES (?, ?, ?, ?)`, sp.ID, ownerID, string(RoleManager), now); err != nil {
 			return fmt.Errorf("add owner: %w", err)
 		}
+		if err := s.created(ctx, tx, sp.ID); err != nil {
+			return err
+		}
 		_, err := tx.ExecContext(ctx, `DELETE FROM pending_spaces WHERE disk_path = ?`, p.Path)
 		return err
 	})

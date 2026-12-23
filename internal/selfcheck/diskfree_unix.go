@@ -12,7 +12,7 @@ import "syscall"
 //
 // The field widths differ between platforms -- Bsize is int64 on Linux and
 // uint32 on macOS -- so both are converted rather than assumed.
-func diskFree(path string) (free, total int64, err error) {
+func DiskFree(path string) (free, total int64, err error) {
 	var st syscall.Statfs_t
 	if err := syscall.Statfs(path, &st); err != nil {
 		return 0, 0, err
