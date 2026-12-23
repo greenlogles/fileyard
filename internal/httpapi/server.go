@@ -312,6 +312,7 @@ func (s *Server) Handler() http.Handler {
 	authed.HandleFunc("POST /api/admin/mail/test", s.requireAdmin(s.handleAdminTestEmail))
 	authed.HandleFunc("DELETE /api/admin/invites/{inviteId}", s.requireAdmin(s.handleAdminRevokeInvite))
 	authed.HandleFunc("GET /api/admin/stats", s.requireAdmin(s.handleAdminStats))
+	authed.HandleFunc("GET /api/admin/disk-usage", s.requireAdmin(s.handleAdminDiskUsage))
 	authed.HandleFunc("POST /api/admin/scan", s.requireAdmin(s.handleAdminScanAll))
 	authed.HandleFunc("GET /api/admin/scan/status", s.requireAdmin(s.handleAdminScanStatus))
 	authed.HandleFunc("GET /api/admin/content-index", s.requireAdmin(s.handleAdminContentIndex))

@@ -738,10 +738,6 @@ export const api = {
       localLiveBytes: number;
       diskFreeBytes: number;
       diskTotalBytes: number;
-      overhead: {
-        trashBytes: number; versionBytes: number; previewBytes: number;
-        temporaryBytes: number; databaseBytes: number;
-      } | null;
       spaces: {
         id: string; name: string; slug: string; bytes: number; scannedAt?: string;
         ownerId: string; isPersonal: boolean;
@@ -751,6 +747,12 @@ export const api = {
       watchMode: string;
       rescanInterval: string;
     }>("GET", "/api/admin/stats"),
+  /** Slow the first time: the server walks its trash, versions and previews. Later calls return that result unless refresh is set. */
+  adminDiskUsage: (refresh = false) =>
+    request<{
+      trashBytes: number; versionBytes: number; previewBytes: number;
+      temporaryBytes: number; databaseBytes: number; measuredAt: string;
+    }>("GET", `/api/admin/disk-usage${refresh ? "?refresh=1" : ""}`),
   adminScanAll: () => request<{ results: unknown[] }>("POST", "/api/admin/scan"),
   adminScanStatus: () =>
     request<{

@@ -374,15 +374,8 @@ func (s *Server) handleAdminStats(w http.ResponseWriter, r *http.Request) {
 	}
 
 	var freeBytes, diskBytes int64
-	var overhead any
 	if s.selfcheck != nil {
 		freeBytes, diskBytes, _ = s.selfcheck.Capacity()
-		measured, measureErr := s.selfcheck.StorageUsage(r.Context())
-		if measureErr != nil {
-			s.writeServiceErr(w, r, measureErr)
-			return
-		}
-		overhead = measured
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"appName":        config.AppName,
@@ -392,12 +385,26 @@ func (s *Server) handleAdminStats(w http.ResponseWriter, r *http.Request) {
 		"localLiveBytes": localLive,
 		"diskFreeBytes":  freeBytes,
 		"diskTotalBytes": diskBytes,
-		"overhead":       overhead,
 		"spaces":         stats,
 		"watcher":        watcher,
 		"watchMode":      s.cfg.Watch,
 		"rescanInterval": s.cfg.RescanInterval.String(),
 	})
+}
+
+// handleAdminDiskUsage is apart from the stats call because it walks the disk:
+// nothing else on the admin page may wait for it.
+func (s *Server) handleAdminDiskUsage(w http.ResponseWriter, r *http.Request) {
+	if s.selfcheck == nil {
+		writeErr(w, http.StatusNotFound, "disk usage is not available")
+		return
+	}
+	usage, err := s.selfcheck.MeasuredUsage(r.Context(), r.URL.Query().Get("refresh") == "1")
+	if err != nil {
+		s.writeServiceErr(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, usage)
 }
 
 func (s *Server) handleAdminScanAll(w http.ResponseWriter, r *http.Request) {

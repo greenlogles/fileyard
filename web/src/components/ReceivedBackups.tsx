@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState } from "react";
 import { api, formatBytes, formatDate, type BackupPairing, type BackupSlot } from "../api";
 import { usePoll } from "../poll";
 import { Check, Field, Stat } from "./Backups";
+import { Loading } from "./Loading";
 import { Modal } from "./Modal";
 
 type Dialog =
@@ -49,6 +50,7 @@ export function ReceivedBackups() {
       {loadError && <div className="banner warn" style={{ marginBottom: 10 }}>{slots ? "This may be out of date: " : ""}{loadError}</div>}
       {notice && <div className="banner info" style={{ marginBottom: 10 }}>{notice}</div>}
 
+      {!slots && !loadError && <Loading>Loading backups stored here…</Loading>}
       {slots?.map((s) => {
         const used = s.storedBytes + s.heldBytes;
         const share = used / s.limitBytes;

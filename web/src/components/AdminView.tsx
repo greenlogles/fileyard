@@ -2,21 +2,25 @@ import { useCallback, useEffect, useState } from "react";
 import { api, formatBytes, formatDate, type AdminUser, type AllowedNetwork, type AuditEntry, type BlockedIP, type ContentIndexStats, type DiscoveryStatus, type Invite } from "../api";
 import { Backups } from "./Backups";
 import { Icon } from "./Icon";
+import { Loading } from "./Loading";
 import { ReceivedBackups } from "./ReceivedBackups";
 
 export function AdminView() {
-  const [users, setUsers] = useState<AdminUser[]>([]);
+  // Null until loaded, as for the other sections: "none" and "not yet" differ.
+  const [loadedUsers, setUsers] = useState<AdminUser[] | null>(null);
+  const users = loadedUsers ?? [];
   // Keyed by user id, GB as typed so far. Only present while a row's quota
   // field has been touched -- otherwise the cell shows the server's value.
   // `load()` reruns after every admin action (disabling a different user,
   // say), and without this an in-progress edit on one row would be wiped out
   // by an unrelated click on another.
   const [quotaEdits, setQuotaEdits] = useState<Record<string, string>>({});
-  const [invites, setInvites] = useState<Invite[]>([]);
+  const [invites, setInvites] = useState<Invite[] | null>(null);
   const [stats, setStats] = useState<Awaited<ReturnType<typeof api.adminStats>> | null>(null);
   const [discovery, setDiscovery] = useState<DiscoveryStatus | null>(null);
   const [settings, setSettings] = useState<Setting[]>([]);
   const [newUser, setNewUser] = useState({ email: "", password: "", displayName: "", isAdmin: false });
+  const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
 
@@ -27,20 +31,28 @@ export function AdminView() {
   const [testEmailTo, setTestEmailTo] = useState("");
   const [testEmailBusy, setTestEmailBusy] = useState(false);
 
+  // Each section appears when its own answer arrives, and one that fails
+  // leaves the others alone.
   const load = useCallback(async () => {
-    try {
-      const [u, i, s, cfg, d] = await Promise.all([
-        api.adminUsers(), api.adminInvites(), api.adminStats(), api.adminSettings(), api.adminDiscovery(),
-      ]);
-      setDiscovery(d);
-      setUsers(u.users ?? []);
-      setInvites(i.invites ?? []);
-      setStats(s);
-      setSettings(cfg.settings ?? []);
-      setError("");
-    } catch (err: any) {
-      setError(err.message || "Could not load administration data");
-    }
+    setLoading(true);
+    const failed: string[] = [];
+    const section = async <T,>(what: string, req: Promise<T>, apply: (v: T) => void) => {
+      try {
+        apply(await req);
+      } catch (err: any) {
+        failed.push(`Could not load ${what}: ${err.message || "no answer"}`);
+        setError(failed.join(". "));
+      }
+    };
+    await Promise.all([
+      section("users", api.adminUsers(), (r) => setUsers(r.users ?? [])),
+      section("invitations", api.adminInvites(), (r) => setInvites(r.invites ?? [])),
+      section("server statistics", api.adminStats(), setStats),
+      section("settings", api.adminSettings(), (r) => setSettings(r.settings ?? [])),
+      section("discovered folders", api.adminDiscovery(), setDiscovery),
+    ]);
+    if (failed.length === 0) setError("");
+    setLoading(false);
   }, []);
 
   useEffect(() => { void load(); }, [load]);
@@ -101,6 +113,7 @@ export function AdminView() {
           </div>
         )}
 
+        {!stats && loading && <Loading>Calculating server statistics…</Loading>}
         {stats && (
           <div style={{ display: "flex", gap: 24, marginBottom: 8, flexWrap: "wrap" }}>
             <Stat label="Users" value={String(stats.userCount)} />
@@ -175,7 +188,8 @@ export function AdminView() {
           </div>
         )}
 
-        {invites.length > 0 && (
+        {!invites && loading && <Loading>Loading invitations…</Loading>}
+        {invites && invites.length > 0 && (
           <table className="table">
             <thead>
               <tr><th>Email</th><th>Role</th><th>Expires</th><th>Status</th><th></th></tr>
@@ -232,7 +246,8 @@ export function AdminView() {
             Create account
           </button>
         </div>
-        <table className="table stack">
+        {!loadedUsers && loading && <Loading>Loading users and their storage…</Loading>}
+        {loadedUsers && <table className="table stack">
           <thead>
             <tr><th>Email</th><th>Name</th><th>Role</th><th>Status</th><th>Storage</th><th></th></tr>
           </thead>
@@ -302,22 +317,10 @@ export function AdminView() {
               </tr>
             ))}
           </tbody>
-        </table>
+        </table>}
 
         <h2>Storage</h2>
-        {stats?.overhead && (
-          <div className="card" style={{ marginBottom: 14 }}>
-            <h3 style={{ marginTop: 0 }}>FileYard disk breakdown</h3>
-            <div style={{ display: "flex", gap: 24, flexWrap: "wrap" }}>
-              <Stat label="Live files on this server" value={formatBytes(stats.localLiveBytes)} />
-              <Stat label="Trash" value={formatBytes(stats.overhead.trashBytes)} />
-              <Stat label="Versions" value={formatBytes(stats.overhead.versionBytes)} />
-              <Stat label="Generated previews" value={formatBytes(stats.overhead.previewBytes)} />
-              <Stat label="Temporary uploads" value={formatBytes(stats.overhead.temporaryBytes)} />
-              <Stat label="Database and index" value={formatBytes(stats.overhead.databaseBytes)} />
-            </div>
-          </div>
-        )}
+        <DiskBreakdown liveBytes={stats?.localLiveBytes} />
         {stats && <ScanStatus spaces={stats.spaces} onFinished={load} />}
         <div style={{ marginBottom: 10 }}>
           <button className="btn" onClick={() => act(() => api.adminScanAll(), "Rescan complete.")}>
@@ -327,6 +330,7 @@ export function AdminView() {
             Picks up files added or removed outside FileYard, and new folders from FILEYARD_ATTACH.
           </span>
         </div>
+        {!stats && loading && <Loading>Calculating the size of each space…</Loading>}
         {stats && (
           <table className="table">
             <thead>
@@ -392,6 +396,53 @@ export function AdminView() {
 
         <AuditLog />
       </div>
+    </div>
+  );
+}
+
+// On its own because the server walks the disk for it. It is not reloaded with
+// the page after every admin action, and says how old its figures are.
+function DiskBreakdown({ liveBytes }: { liveBytes?: number }) {
+  const [usage, setUsage] = useState<Awaited<ReturnType<typeof api.adminDiskUsage>> | null>(null);
+  const [busy, setBusy] = useState(true);
+  const [error, setError] = useState("");
+
+  const load = useCallback(async (refresh: boolean) => {
+    setBusy(true);
+    try {
+      setUsage(await api.adminDiskUsage(refresh));
+      setError("");
+    } catch (err: any) {
+      setError(err.message || "Could not measure disk usage");
+    } finally {
+      setBusy(false);
+    }
+  }, []);
+  useEffect(() => { void load(false); }, [load]);
+
+  return (
+    <div className="card" style={{ marginBottom: 14 }}>
+      <h3 style={{ marginTop: 0 }}>FileYard disk breakdown</h3>
+      {error && <div className="banner error">{error}</div>}
+      {busy && (
+        <Loading>Measuring trash, versions and previews on disk. This can take a minute on a large library.</Loading>
+      )}
+      {usage && (
+        <div style={{ display: "flex", gap: 24, flexWrap: "wrap", marginBottom: 10 }}>
+          <Stat label="Live files on this server" value={liveBytes === undefined ? "…" : formatBytes(liveBytes)} />
+          <Stat label="Trash" value={formatBytes(usage.trashBytes)} />
+          <Stat label="Versions" value={formatBytes(usage.versionBytes)} />
+          <Stat label="Generated previews" value={formatBytes(usage.previewBytes)} />
+          <Stat label="Temporary uploads" value={formatBytes(usage.temporaryBytes)} />
+          <Stat label="Database and index" value={formatBytes(usage.databaseBytes)} />
+        </div>
+      )}
+      {!busy && (
+        <div style={{ display: "flex", gap: 10, alignItems: "center", flexWrap: "wrap" }}>
+          <button className="btn sm" onClick={() => void load(true)}>{usage ? "Measure again" : "Try again"}</button>
+          {usage && <span className="hint">Measured {formatDate(usage.measuredAt)}</span>}
+        </div>
+      )}
     </div>
   );
 }
@@ -1044,6 +1095,7 @@ function ContentIndex() {
       <h2>Content index</h2>
       {error && <div className="banner error">{error}</div>}
       {message && <div className="banner">{message}</div>}
+      {!stats && !error && <Loading>Measuring the content index…</Loading>}
       {stats && (
         <div className="card" style={{ marginBottom: 14 }}>
           <div style={{ display: "flex", gap: 24, flexWrap: "wrap", marginBottom: 10 }}>
