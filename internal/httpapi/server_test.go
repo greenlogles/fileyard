@@ -23,7 +23,7 @@ func TestDisabledMCPRoutesDoNotFallThroughToTheSPA(t *testing.T) {
 		}),
 	}
 	h := s.Handler()
-	for _, target := range []string{"/mcp", "/oauth/token", "/.well-known/oauth-protected-resource/mcp"} {
+	for _, target := range []string{"/mcp", "/mcp/files", "/oauth/token", "/.well-known/oauth-protected-resource/mcp"} {
 		recorder := httptest.NewRecorder()
 		h.ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, target, nil))
 		if recorder.Code != http.StatusNotFound {
@@ -48,7 +48,7 @@ func TestPrivateResponsesTellSharedProxiesNotToCache(t *testing.T) {
 
 	for _, target := range []string{
 		"/api/spaces/id/file", "/api/public/token/download", "/dav/space/file.txt",
-		"/mcp", "/oauth/authorize",
+		"/mcp", "/mcp/files", "/oauth/authorize",
 	} {
 		t.Run(target, func(t *testing.T) {
 			recorder := httptest.NewRecorder()
@@ -238,5 +238,27 @@ func TestMCPAuthorizationResponsesIdentifyIssuer(t *testing.T) {
 	}
 	if got := location.Query().Get("iss"); got != "https://files.example.test" {
 		t.Fatalf("redirect iss = %q, want issuer", got)
+	}
+}
+
+func TestMCPProtectedResourceAdvertisesBinaryTransfers(t *testing.T) {
+	s := &Server{mcpAuth: mcpauth.New(nil, nil, nil, "https://files.example.test")}
+	w := httptest.NewRecorder()
+	s.handleMCPProtectedResourceMetadata(w, httptest.NewRequest(http.MethodGet, "/.well-known/oauth-protected-resource/mcp", nil))
+	var document struct {
+		Resource string `json:"resource"`
+		Transfer struct {
+			Version  int    `json:"version"`
+			Download string `json:"download_endpoint"`
+			Upload   string `json:"upload_endpoint"`
+		} `json:"fileyard_binary_transfer"`
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &document); err != nil {
+		t.Fatal(err)
+	}
+	if document.Resource != "https://files.example.test/mcp" || document.Transfer.Version != 1 ||
+		document.Transfer.Download != "https://files.example.test/mcp/files" ||
+		document.Transfer.Upload != document.Transfer.Download {
+		t.Fatalf("unexpected binary transfer capability: %+v", document)
 	}
 }

@@ -281,6 +281,25 @@ func (s *S3) Open(ctx context.Context, p string, offset, length int64) (io.ReadC
 // local backend: a PUT replaces a key in one step, and a reader sees either the
 // old object or the new one, never a half-written mix. An abandoned write never
 // issues the PUT at all.
+func (s *S3) CreateInExistingParent(ctx context.Context, p string) (AtomicWriter, error) {
+	_, clean, err := s.key(p)
+	if err != nil {
+		return nil, err
+	}
+	parent := path.Dir(clean)
+	if parent == "." {
+		parent = ""
+	}
+	fi, err := s.Stat(ctx, parent)
+	if err != nil {
+		return nil, err
+	}
+	if !fi.IsDir {
+		return nil, ErrNotDir
+	}
+	return s.Create(ctx, clean)
+}
+
 func (s *S3) Create(ctx context.Context, p string) (AtomicWriter, error) {
 	k, clean, err := s.key(p)
 	if err != nil {

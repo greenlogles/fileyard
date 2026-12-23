@@ -165,6 +165,7 @@ func (s *Server) Handler() http.Handler {
 		mux.HandleFunc("POST /oauth/token", s.handleMCPToken)
 		mux.HandleFunc("POST /oauth/revoke", s.handleMCPRevokeToken)
 		mux.Handle("/mcp", s.mcp)
+		mux.Handle("/mcp/files", s.mcp)
 	} else {
 		// These paths are reserved even while MCP is disabled. Without explicit
 		// handlers the UI catch-all below would return index.html with status 200,
@@ -178,6 +179,7 @@ func (s *Server) Handler() http.Handler {
 			"/oauth/token",
 			"/oauth/revoke",
 			"/mcp",
+			"/mcp/files",
 		} {
 			mux.HandleFunc(pattern, http.NotFound)
 		}
@@ -582,7 +584,7 @@ func (s *Server) securityHeaders(next http.Handler) http.Handler {
 		// may replace this with an explicit private revalidation policy.
 		if strings.HasPrefix(r.URL.Path, "/api/") ||
 			r.URL.Path == dav.Prefix || strings.HasPrefix(r.URL.Path, dav.Prefix+"/") ||
-			r.URL.Path == "/mcp" || strings.HasPrefix(r.URL.Path, "/oauth/") {
+			r.URL.Path == "/mcp" || r.URL.Path == "/mcp/files" || strings.HasPrefix(r.URL.Path, "/oauth/") {
 			h.Set("Cache-Control", "private, no-store")
 			h.Add("Vary", "Cookie")
 			h.Add("Vary", "Authorization")

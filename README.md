@@ -414,6 +414,38 @@ copies, and trash operations require the file's current ETag, and destinations
 must not already exist; the MCP server never silently overwrites a conflicting
 file and exposes no permanent-delete tool.
 
+### OAuth-authorized binary transfers
+
+MCP clients which generate or publish images, audio, videos or other binary
+files can use the same connection's access token for raw byte transfers. The
+protected-resource metadata advertises the versioned capability
+`fileyard_binary_transfer` (version 1), with `download_endpoint` and
+`upload_endpoint` both pointing to the configured HTTPS origin's `/mcp/files`.
+This is a FileYard-specific extension, not a standard MCP tool. Do not send the
+token to other origins, put it in a URL, or substitute an app token.
+
+* **GET** `/mcp/files?spaceId=…&path=…` downloads the bytes, using a URL-encoded
+  space ID and space-relative file path from MCP discovery. Send
+  `Authorization: Bearer <MCP access token>`. Optionally send `If-Match` with a
+  single exact ETag (raw from MCP or quoted from HTTP); stale versions return
+  412. Successful downloads return `application/octet-stream`, ETag and
+  Content-Length. Verify the expected content hash when using a file manifest.
+* **PUT** to that same endpoint streams the exact raw bytes (not multipart or
+  base64); a known Content-Length is required, with a 64 MiB maximum per
+  request and the configured server upload and quota limits also enforced.
+  Select `If-None-Match: *` for create-only or `If-Match: <etag>` for replace-only.
+  Missing preconditions return 428, stale versions or existing create-only
+  destinations return 412. Create the parent folder first using MCP
+  `create_folder`; binary transfers never create intervening directories.
+  A successful create returns 201, replace returns 200, both with the file
+  entry as JSON and the new ETag header.
+
+Transfers are enabled only while MCP is enabled, require the dedicated OAuth
+bearer (not a cookie or refresh token), and check the live connection's space,
+folder and membership permissions on every request. No public links are
+created and no general REST API permissions are granted. Clients may use the
+normal OAuth refresh flow after a 401.
+
 ## File history
 
 ```bash
@@ -1005,3 +1037,4 @@ FileYard is licensed under the [GNU Affero General Public License v3.0](LICENSE)
 If you run a modified copy as a service for other people, you must offer them
 its source. The HEIC decoder bundles libheif and libde265 (LGPL-3.0), compiled
 to WebAssembly.
+

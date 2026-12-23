@@ -22,6 +22,11 @@ func (s *Server) handleMCPProtectedResourceMetadata(w http.ResponseWriter, _ *ht
 		"authorization_servers":    []string{s.mcpAuth.Issuer()},
 		"scopes_supported":         []string{mcpauth.ScopeRead, mcpauth.ScopeWrite},
 		"bearer_methods_supported": []string{"header"},
+		"fileyard_binary_transfer": map[string]any{
+			"version":           1,
+			"download_endpoint": s.mcpAuth.Resource() + "/files",
+			"upload_endpoint":   s.mcpAuth.Resource() + "/files",
+		},
 	})
 }
 
