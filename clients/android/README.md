@@ -28,14 +28,22 @@ toolchain, or a second runtime to the APK.
   Divergent changes are frozen and shown in the app and as a notification; the
   user can keep either copy, keep both, rename either side, or defer the choice.
 
+## Installing
+
+Every [release](https://github.com/greenlogles/fileyard/releases) after 0.8.0
+includes `fileyard-android.apk`, for Android 10 and later. It is signed with the same key
+each time, so a newer one installs over it and keeps the app's data. A debug
+build from CI has a different key, and so does an install from Google Play, which
+signs the app itself: uninstall either one first.
+
 ## Getting a build to test with
 
 CI builds a debug APK on every push and attaches it to the run as an artifact
 named `fileyard-android-<version>`. Download it from the GitHub Actions run and
-sideload it -- that is the intended way to try a change on a real device, and
-it needs no toolchain at all.
+sideload it -- that is the intended way to try an unreleased change, and it
+needs no toolchain at all.
 
-**Uninstall the previous build before installing a new one.** Each CI run
+**Uninstall the previous build before installing one of these.** Each CI run
 generates its own debug signing key, so Android refuses to update-install one
 build over another (`INSTALL_FAILED_UPDATE_INCOMPATIBLE`). Uninstalling clears
 the app's data, so you sign in again; the backup queue is rebuilt on the next
@@ -45,11 +53,11 @@ annoyance and is the usual fix, but it puts a key file in the repository, so it
 has not been done without asking.
 
 The APK is a **debug** build: debuggable, unminified, and about 24 MB. It is
-not signed for distribution and the release job does not publish it.
+not signed for distribution; the release job publishes a separate release build.
 
 ## Building it yourself
 
-You need a JDK 17+ and an Android SDK with platform 35 and build-tools 35;
+You need a JDK 17+ and an Android SDK with platform 36 and build-tools 35;
 either Android Studio or the command-line tools will do. `ANDROID_HOME` alone is
 enough -- `local.properties` is only for Android Studio's convenience.
 
@@ -64,8 +72,9 @@ echo "sdk.dir=$ANDROID_HOME" > local.properties
 
 `local.properties` is machine-specific and is not committed.
 
-There is no release signing config. `assembleRelease` produces an unsigned APK;
-sign it yourself if you want one.
+`assembleRelease` produces an unsigned APK unless it is given a keystore with
+`-PfileyardUploadStore` and `-PfileyardUploadStorePassword`, as CI does on a tag
+from its secrets.
 
 ## Tests
 
@@ -178,7 +187,6 @@ claimed as verified.
 
 | Device/provider | OS | Initial + incremental sync | Reboot/force-stop | Permission loss | Low storage/interrupted write |
 |---|---|---|---|---|---|
-| API 35 emulator / AOSP DocumentsUI | Android 15 | Verified | Pending | Pending | Pending |
 | Pixel / local DocumentsUI | Pending | Pending | Pending | Pending | Pending |
 | Non-AOSP phone / vendor local provider | Pending | Pending | Pending | Pending | Pending |
 | Supported cloud document provider | Pending | Pending | Pending | Pending | Pending |
@@ -195,9 +203,8 @@ not overlap, and the selected mount/conflict survives rotation.
 
 ## Known gaps
 
-- **Tested on an emulator (API 35), not on a physical device.** Vendor
-  behaviour around background execution varies enormously and is the most likely
-  place this disappoints.
+- **Background execution varies enormously between phone vendors** and is the
+  most likely place this disappoints. It has not been checked across several.
 - **Every sign-in mints a new app token.** Signing in repeatedly leaves stale
   tokens to clear out in the web UI.
 - **HEIC and RAW thumbnails are slow to first appear.** The server generates
@@ -206,10 +213,9 @@ not overlap, and the selected mount/conflict survives rotation.
 - **Backup is one-way and additive.** Deleting a photo on the phone leaves the
   copy on the server, which is the point, but there is no way to see or manage
   that from the app.
-- **Folder sync has only been tested against the emulator's document provider.**
-  SAF capabilities and timestamp precision vary between phone vendors and cloud
-  document providers; physical-device testing is required before calling it
-  production-ready.
+- **Folder sync depends on the document provider.** SAF capabilities and
+  timestamp precision vary between phone vendors and cloud document providers;
+  the matrix above lists what has not been checked.
 - **A provider that cannot perform a remote directory move is stopped as a
   conflict.** FileYard does not emulate the move by deleting and rebuilding the
   tree, because interruption could lose data.
