@@ -53,21 +53,26 @@ func (s *Service) Usage(ctx context.Context, ownerID string) (int64, error) {
 	return usage.Total(), err
 }
 
+// usageQuery reads file and version sizes from idx_files_usage and
+// idx_file_versions_usage alone. The web UI asks once a minute per open tab, so
+// a change that sends it back to the table rows is felt on every large library.
+const usageQuery = `
+	SELECT
+		COALESCE((SELECT SUM(f.size) FROM files f
+			JOIN spaces sp ON sp.id = f.space_id
+			WHERE sp.owner_id = ? AND f.is_dir = 0), 0),
+		COALESCE((SELECT SUM(t.size) FROM trash t
+			JOIN spaces sp ON sp.id = t.space_id
+			WHERE sp.owner_id = ? AND t.is_dir = 0), 0),
+		COALESCE((SELECT SUM(v.size) FROM file_versions v
+			JOIN spaces sp ON sp.id = v.space_id
+			WHERE sp.owner_id = ?), 0)
+`
+
 // Breakdown returns the components charged to an owner's quota.
 func (s *Service) Breakdown(ctx context.Context, ownerID string) (UsageBreakdown, error) {
 	var usage UsageBreakdown
-	err := s.db.QueryRowContext(ctx, `
-		SELECT
-			COALESCE((SELECT SUM(f.size) FROM files f
-				JOIN spaces sp ON sp.id = f.space_id
-				WHERE sp.owner_id = ? AND f.is_dir = 0), 0),
-			COALESCE((SELECT SUM(t.size) FROM trash t
-				JOIN spaces sp ON sp.id = t.space_id
-				WHERE sp.owner_id = ? AND t.is_dir = 0), 0),
-			COALESCE((SELECT SUM(v.size) FROM file_versions v
-				JOIN spaces sp ON sp.id = v.space_id
-				WHERE sp.owner_id = ?), 0)
-	`, ownerID, ownerID, ownerID).Scan(&usage.LiveBytes, &usage.TrashBytes, &usage.VersionBytes)
+	err := s.db.QueryRowContext(ctx, usageQuery, ownerID, ownerID, ownerID).Scan(&usage.LiveBytes, &usage.TrashBytes, &usage.VersionBytes)
 	if err != nil {
 		return UsageBreakdown{}, fmt.Errorf("compute usage for %s: %w", ownerID, err)
 	}

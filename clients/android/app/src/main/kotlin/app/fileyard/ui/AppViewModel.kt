@@ -199,11 +199,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     fun refresh() = work {
         val c = client()
         spaces = c.spaces()
-        storageSummary = try {
-            c.storage()
-        } catch (e: ApiException) {
-            if (e.isNotFound) null else throw e
-        }
+        loadStorage(c)
         uploadedCount = BackupQueue(getApplication()).let { q ->
             val n = q.uploadedCount()
             q.close()
@@ -224,6 +220,18 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         // the moment before the first space is known. Land in it as soon as
         // one is.
         if (screen is Screen.Home && spaces.isNotEmpty()) openFiles()
+    }
+
+    /**
+     * On its own rather than inside [refresh]: the server adds up every file
+     * to answer, and the file list must not wait for a figure in the drawer.
+     */
+    private fun loadStorage(c: FileYardClient) {
+        viewModelScope.launch {
+            val summary = withContext(Dispatchers.IO) { runCatching { c.storage() }.getOrNull() }
+            // Dropped if the user signed out or changed accounts meanwhile.
+            if (c.token == prefs.token) storageSummary = summary
+        }
     }
 
     /**
