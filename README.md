@@ -786,7 +786,8 @@ server:
 1. **Administration > Backups stored here > Make room for a friend.** Set how
    much space it may use, and the address your friend reaches this server at.
    With [Tailscale](https://tailscale.com) that is the tailnet name, and no port
-   has to be opened to the internet.
+   has to be opened to the internet. [`examples/tailscale`](examples/tailscale/) is
+   a ready setup for both sides.
 2. Send your friend the pairing code. They choose **Another FileYard** when
    setting up a backup and paste it.
 

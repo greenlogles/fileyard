@@ -1,0 +1,84 @@
+# FileYard on your tailnet, with HTTPS and no port open on the host or the
+# router. Also the setup for two people holding each other's backup: both run
+# this same file. Start it:
+#
+#   cp .env.example .env      # then fill it in
+#   mkdir -p data
+#   docker compose up -d
+#
+# See README.md for the Tailscale settings this needs first.
+services:
+  tailscale:
+    image: tailscale/tailscale:${TAILSCALE_TAG:-stable}
+    restart: unless-stopped
+    hostname: ${TS_HOSTNAME:-fileyard}
+    environment:
+      TS_AUTHKEY: ${TS_AUTHKEY:?set it in .env}
+      TS_HOSTNAME: ${TS_HOSTNAME:-fileyard}
+      # The key is only needed once; after that the identity in the volume is.
+      TS_AUTH_ONCE: "true"
+      TS_STATE_DIR: /var/lib/tailscale
+      TS_SERVE_CONFIG: /config/serve.json
+      # Both are needed to send a backup, not to receive one. The image's
+      # default userspace mode gives FileYard no route out to the tailnet, and
+      # without Tailscale's DNS a friend's ts.net name does not resolve.
+      TS_USERSPACE: "false"
+      TS_ACCEPT_DNS: "true"
+      TS_ENABLE_HEALTH_CHECK: "true"
+      TS_LOCAL_ADDR_PORT: 127.0.0.1:9002
+    devices:
+      - /dev/net/tun:/dev/net/tun
+    cap_add:
+      - NET_ADMIN
+    volumes:
+      # This machine's identity on the tailnet, private key included.
+      - tailscale-state:/var/lib/tailscale
+      # The folder, not the file: Tailscale misses edits to a mounted file.
+      - ./serve:/config:ro
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1:9002/healthz"]
+      interval: 10s
+      timeout: 3s
+      retries: 6
+      start_period: 10s
+
+  fileyard:
+    image: ${FILEYARD_IMAGE:-ghcr.io/greenlogles/fileyard}:${FILEYARD_TAG:-latest}
+    restart: unless-stopped
+    # Shares the network of the container above, so there is no "ports:" here.
+    network_mode: service:tailscale
+    depends_on:
+      tailscale:
+        condition: service_healthy
+        restart: true
+    # Runs as your own user so files under ./data are yours, not root's or a
+    # container-only uid's. See the top-level examples/README.md.
+    user: "${FILEYARD_UID:-1000}:${FILEYARD_GID:-1000}"
+    volumes:
+      - ./data:/data
+      # Existing folders to serve as spaces; see FILEYARD_ATTACH below.
+      # - /srv/photos:/attach/photos
+    environment:
+      FILEYARD_DATA: /data
+      # Loopback only, so every request comes through Tailscale Serve. That is
+      # what makes FILEYARD_TRUST_PROXY safe: on ":8080" anyone on the tailnet
+      # could connect directly and claim any address.
+      FILEYARD_ADDR: "127.0.0.1:8080"
+      FILEYARD_TRUST_PROXY: "true"
+      FILEYARD_BASE_URL: https://${TS_HOSTNAME:-fileyard}.${TAILNET:?set it in .env}
+      FILEYARD_SETUP_TOKEN: ${FILEYARD_SETUP_TOKEN:-}
+      FILEYARD_LOG_LEVEL: ${FILEYARD_LOG_LEVEL:-info}
+      # Keep previous copies of files overwritten through FileYard.
+      FILEYARD_VERSIONING: ${FILEYARD_VERSIONING:-true}
+
+      # Optional; each needs something of yours, so it is off here. The
+      # project README explains them.
+      # FILEYARD_ATTACH: /attach/photos
+      # FILEYARD_SNAPSHOTS: zfs
+      # FILEYARD_SMTP_HOST: smtp.example.com
+      # FILEYARD_SMTP_USER: ${FILEYARD_SMTP_USER}
+      # FILEYARD_SMTP_PASS: ${FILEYARD_SMTP_PASS}
+      # FILEYARD_SMTP_FROM: fileyard@example.com
+
+volumes:
+  tailscale-state:
