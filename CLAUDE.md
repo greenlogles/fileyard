@@ -771,7 +771,7 @@ job that installs them, uploads a debug APK as an artifact, and on a tag builds
 the signed `fileyard-android.apk` for the release. See
 `clients/android/README.md`.
 
-Four things there are load-bearing:
+Five things there are load-bearing:
 
 - **Sign-in goes through the browser** (`net/BrowserSignIn.kt`); the email and
   password form is the fallback for older servers and phones without a browser.
@@ -779,6 +779,9 @@ Four things there are load-bearing:
   token and drops the session, because `tokenScopeFor` refuses every token on
   the account-management routes. A test asserts the server still refuses it;
   if that refusal ever moves, the test is the thing that will notice.
+- **An address found in DNS is suggested, never applied** (`net/Discovery.kt`,
+  a TXT record at `_fileyard.<domain>`). Whoever runs the Wi-Fi answers that
+  query, so filling it in silently would send a password to a stranger's server.
 - **The upload offset is the server's `received`, never the client's count.**
   A wrong offset does not fail -- it writes bytes in the wrong place and
   publishes a corrupt file that lists correctly.
