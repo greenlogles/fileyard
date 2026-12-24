@@ -1,7 +1,7 @@
 import { useEffect, useState, type FormEvent } from "react";
-import { api, type User } from "../api";
+import { api, type SignedIn } from "../api";
 
-export function AcceptInvite({ token, onAccepted }: { token: string; onAccepted: (u: User, csrf: string) => void }) {
+export function AcceptInvite({ token, onAccepted }: { token: string; onAccepted: (s: SignedIn) => void }) {
   const [invite, setInvite] = useState<{ email: string; isAdmin: boolean } | null>(null);
   const [invalid, setInvalid] = useState(false);
   const [email, setEmail] = useState("");
@@ -27,7 +27,7 @@ export function AcceptInvite({ token, onAccepted }: { token: string; onAccepted:
         setPending({ email: res.email, emailed: res.emailed });
         return;
       }
-      onAccepted(res.user, res.csrfToken);
+      onAccepted(res);
     } catch (err: any) {
       setError(err.message || "Could not accept this invite");
     } finally {

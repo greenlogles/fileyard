@@ -1,9 +1,9 @@
 import { useState, type FormEvent } from "react";
-import { api, type User } from "../api";
+import { api, type SignedIn } from "../api";
 
 // First-run screen. The server only accepts this while the user table is empty,
 // so it cannot be used to mint an extra admin later.
-export function Setup({ onReady, enabled }: { onReady: (u: User, csrf: string) => void; enabled: boolean }) {
+export function Setup({ onReady, enabled }: { onReady: (s: SignedIn) => void; enabled: boolean }) {
   const [email, setEmail] = useState("");
   const [displayName, setDisplayName] = useState("");
   const [password, setPassword] = useState("");
@@ -22,7 +22,7 @@ export function Setup({ onReady, enabled }: { onReady: (u: User, csrf: string) =
     setError("");
     try {
       const res = await api.setup(email, password, displayName, setupToken);
-      onReady(res.user, res.csrfToken);
+      onReady(res);
     } catch (err: any) {
       setError(err.message || "Setup failed");
     } finally {

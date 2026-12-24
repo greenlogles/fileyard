@@ -135,6 +135,10 @@ or as one zip. Read-only, nothing stored, one setting to turn on; see
 sign-in always stays available, so a provider outage never locks you out of your
 own files. Admin rights can follow a group claim, or stay entirely local.
 
+**Passkeys** — sign in with a fingerprint, face or screen lock instead of a
+password and code. Offered once, right after the first sign-in, and managed in
+Settings; see [Passkeys](#passkeys).
+
 **Two-factor authentication** — an authenticator app (TOTP, scanned from a QR
 code) or emailed codes, your choice, plus ten single-use recovery codes. Nothing
 is enabled until you prove a code works, so a mistyped secret cannot lock you
@@ -480,7 +484,8 @@ way in when the provider is down.
 
 What the provider needs to know about FileYard: a confidential client, the
 authorization code flow with PKCE (`S256`), the scopes `openid profile email`,
-and the callback address.
+and the callback address. [`examples/authelia`](examples/authelia/) is a complete
+setup with a provider included.
 
 The provider must use https with a certificate the FileYard server trusts; for
 your own certificate authority, point `SSL_CERT_FILE` at a bundle containing it.
@@ -515,6 +520,29 @@ shared with other applications.
 Two-factor authentication is not asked for on top of SSO: how strongly the
 person was authenticated is the provider's decision, and it already has that
 policy.
+
+## Passkeys
+
+After signing in with a password for the first time, each person is offered a
+passkey once. "Not now" is remembered, and passkeys can be added and removed any
+time under **Settings > Passkeys**. The password keeps working beside them.
+
+- **They need https and a domain name.** Browsers do not allow passkeys on plain
+  http or on an IP address, so there the option is not shown. `http://localhost`
+  is the exception.
+- **They belong to one address**: the host in `FILEYARD_BASE_URL`, or the one in
+  the browser when that is not set. Changing the address makes existing passkeys
+  unusable, and people sign in with their password and add new ones.
+- **A passkey is a complete sign-in.** The device asks for a PIN or a biometric,
+  which FileYard insists on, so no second-factor code is asked for.
+- **Adding or removing one needs a sign-in from the last 15 minutes**, or the
+  password (and code), a passkey or single sign-on again.
+- **A new password removes all of the account's passkeys**, along with its app
+  tokens, whether it was changed, reset by email or set by an administrator.
+
+People who arrive through single sign-on are not offered a passkey, because it
+would let them in without the provider. They can still add one in Settings;
+disable the account here, not only at the provider, to lock such a person out.
 
 ## Storage quotas
 

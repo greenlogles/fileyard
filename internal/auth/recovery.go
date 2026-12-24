@@ -66,8 +66,8 @@ func GenerateTemporaryPassword() (string, error) {
 }
 
 // SetTemporaryPassword replaces a user's password with one chosen by an admin
-// and forces them to pick their own at the next sign-in. Existing sessions and
-// device tokens are dropped: whoever held them was authenticated by the old
+// and forces them to pick their own at the next sign-in. Existing sessions,
+// device tokens and passkeys are dropped: whoever held them was authenticated by the old
 // password, which the admin is replacing precisely because it is not trusted.
 func (s *Service) SetTemporaryPassword(ctx context.Context, userID, password string) error {
 	if len([]rune(password)) < 8 {
@@ -89,7 +89,7 @@ func (s *Service) SetTemporaryPassword(ctx context.Context, userID, password str
 	if err := s.DeleteUserSessions(ctx, userID); err != nil {
 		return fmt.Errorf("revoke sessions: %w", err)
 	}
-	return s.RevokeAllAppTokens(ctx, userID)
+	return s.RevokeCredentials(ctx, userID)
 }
 
 // MarkMustChangePassword flags an account whose password someone else chose.
@@ -230,8 +230,8 @@ func (s *Service) ResetPassword(ctx context.Context, token, newPassword string) 
 		}
 		return nil, fmt.Errorf("reset password: %w", err)
 	}
-	if err := s.RevokeAllAppTokens(ctx, userID); err != nil {
-		return u, fmt.Errorf("revoke app tokens: %w", err)
+	if err := s.RevokeCredentials(ctx, userID); err != nil {
+		return u, err
 	}
 	return u, nil
 }

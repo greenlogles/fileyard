@@ -34,6 +34,8 @@ const (
 	ActionTwoFactorFail    Action = "2fa.failed"
 	ActionTwoFactorOn      Action = "2fa.enabled"
 	ActionTwoFactorOff     Action = "2fa.disabled"
+	ActionPasskeyAdded     Action = "passkey.added"
+	ActionPasskeyRemoved   Action = "passkey.removed"
 	ActionPasswordChange   Action = "password.changed"
 	ActionPasswordReset    Action = "password.reset"
 	ActionPasswordSetBy    Action = "password.set_by_admin"

@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState } from "react";
-import { api, isOAuthReturn, setCSRF, type User } from "./api";
+import { api, isOAuthReturn, setCSRF, type PasskeySupport, type SignedIn, type User } from "./api";
+import { passkeyProblem } from "./passkey";
 import { Login } from "./components/Login";
 import { Setup } from "./components/Setup";
 import { AcceptInvite } from "./components/AcceptInvite";
@@ -7,6 +8,7 @@ import { ForgotPassword } from "./components/ForgotPassword";
 import { ResetPassword } from "./components/ResetPassword";
 import { VerifyEmail } from "./components/VerifyEmail";
 import { ChangePasswordRequired } from "./components/ChangePasswordRequired";
+import { PasskeyOffer } from "./components/PasskeyOffer";
 import { PublicShare } from "./components/PublicShare";
 import { Workspace } from "./components/Workspace";
 import { ReauthPrompt } from "./components/ReauthPrompt";
@@ -64,6 +66,8 @@ export function App() {
   const [setupEnabled, setSetupEnabled] = useState(false);
   const [originHint, setOriginHint] = useState("");
   const [sso, setSso] = useState<{ enabled: boolean; name?: string } | undefined>(undefined);
+  const [passkeys, setPasskeys] = useState<PasskeySupport>();
+  const [offerPasskey, setOfferPasskey] = useState(false);
   const [mailEnabled, setMailEnabled] = useState(false);
   const [forgot, setForgot] = useState(false);
   const [loading, setLoading] = useState(true);
@@ -85,7 +89,7 @@ export function App() {
     // address mismatch it reports matters most to an admin creating invite
     // links -- which is a signed-in action.
     api.setupStatus()
-      .then((st) => { setOriginHint(st.originHint || ""); setSso(st.sso); setMailEnabled(!!st.mailEnabled); })
+      .then((st) => { setOriginHint(st.originHint || ""); setSso(st.sso); setPasskeys(st.passkeys); setMailEnabled(!!st.mailEnabled); })
       .catch(() => setOriginHint(""));
 
     try {
@@ -119,10 +123,9 @@ export function App() {
     void bootstrap();
   }, [bootstrap]);
 
-  const onAuthenticated = useCallback((u: User, csrf: string) => {
-    setCSRF(csrf);
-    setUser(u);
-    setNeedsSetup(false);
+  // Where a completed sign-in goes on to.
+  const proceed = useCallback((u: User) => {
+    setOfferPasskey(false);
     const oauthReturn = new URLSearchParams(window.location.search).get("oauth_return");
     if (!u.mustChangePassword && isOAuthReturn(oauthReturn)) {
       window.location.replace(oauthReturn);
@@ -138,6 +141,14 @@ export function App() {
       setRoute({ kind: "app" });
     }
   }, []);
+
+  const onAuthenticated = useCallback((s: SignedIn) => {
+    setCSRF(s.csrfToken);
+    setUser(s.user);
+    setNeedsSetup(false);
+    if (!passkeyProblem(s.offerPasskey)) setOfferPasskey(true);
+    else proceed(s.user);
+  }, [proceed]);
 
   const onSignOut = useCallback(async () => {
     try {
@@ -155,6 +166,15 @@ export function App() {
       <div className="auth-page">
         <span className="spin" />
       </div>
+    );
+  }
+
+  if (user && offerPasskey) {
+    return (
+      <>
+        <PasskeyOffer user={user} onDone={() => proceed(user)} />
+        <ReauthPrompt sso={sso} />
+      </>
     );
   }
 
@@ -183,7 +203,7 @@ export function App() {
           ? <Setup onReady={onAuthenticated} enabled={setupEnabled} />
           : forgot
             ? <ForgotPassword mailEnabled={mailEnabled} onBack={() => setForgot(false)} />
-            : <Login onSignedIn={onAuthenticated} sso={sso} onForgot={() => setForgot(true)} />}
+            : <Login onSignedIn={onAuthenticated} sso={sso} passkeys={passkeys} onForgot={() => setForgot(true)} />}
       </div>
     );
   }

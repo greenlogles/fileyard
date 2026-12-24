@@ -940,6 +940,7 @@ const AUDIT_FILTERS = [
   { value: "login.success", label: "Successful sign-ins" },
   { value: "login.blocked", label: "Blocked sign-ins" },
   { value: "2fa.failed", label: "Failed 2FA codes" },
+  { value: "passkey.added", label: "Passkeys added" },
   { value: "share.link_created", label: "Public links created" },
   { value: "share.grant_added", label: "Folders shared" },
   { value: "user.created", label: "Accounts created" },

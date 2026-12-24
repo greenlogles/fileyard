@@ -1,0 +1,14 @@
+# Caddy gets certificates by itself: from Let's Encrypt for a public domain,
+# and from its own private authority for *.localhost.
+#
+# For a domain that only exists on your network, add `tls internal` to both
+# sites, or a DNS challenge to get public certificates:
+# https://caddyserver.com/docs/automatic-https
+
+files.{$DOMAIN} {
+	reverse_proxy fileyard:8080
+}
+
+auth.{$DOMAIN} {
+	reverse_proxy authelia:9091
+}

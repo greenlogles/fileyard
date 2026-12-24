@@ -1,0 +1,79 @@
+# FileYard with single sign-on: Authelia holds the accounts, Caddy gives both
+# of them HTTPS. Start it with ./setup.sh, not `docker compose up` directly:
+# it generates the keys and the first account this needs.
+#
+#   ./setup.sh                                  # try it on this machine
+#   ./setup.sh example.com you@example.com      # on your own domain
+#
+# See README.md for what the domain needs.
+services:
+  caddy:
+    image: caddy:2-alpine
+    restart: unless-stopped
+    user: "${FILEYARD_UID:-1000}:${FILEYARD_GID:-1000}"
+    ports:
+      - "80:80"
+      - "443:443"
+    environment:
+      DOMAIN: ${DOMAIN:?run ./setup.sh first}
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      # Certificates, and the private authority's key when there is one.
+      - ./caddy-data:/data
+    networks:
+      default:
+        # FileYard talks to Authelia at its public address, because the address
+        # in a token must be the one the browser saw. This name keeps that
+        # traffic inside Docker instead of going out through the router.
+        aliases:
+          - auth.${DOMAIN}
+
+  authelia:
+    image: authelia/authelia:${AUTHELIA_TAG:-4.39}
+    restart: unless-stopped
+    user: "${FILEYARD_UID:-1000}:${FILEYARD_GID:-1000}"
+    environment:
+      DOMAIN: ${DOMAIN}
+      # Lets configuration.yml read the domain and the files in ./secrets.
+      X_AUTHELIA_CONFIG_FILTERS: template
+    volumes:
+      - ./authelia/configuration.yml:/config/configuration.yml:ro
+      - ./secrets:/secrets:ro
+      - ./authelia-data:/data
+
+  fileyard:
+    image: ${FILEYARD_IMAGE:-ghcr.io/greenlogles/fileyard}:${FILEYARD_TAG:-latest}
+    restart: unless-stopped
+    depends_on:
+      - caddy
+      - authelia
+    # Runs as your own user so files under ./data are yours, not root's or a
+    # container-only uid's. See the top-level examples/README.md.
+    user: "${FILEYARD_UID:-1000}:${FILEYARD_GID:-1000}"
+    volumes:
+      - ./data:/data
+      # So that FileYard trusts Authelia's certificate when it comes from
+      # Caddy's own authority. Holds the public certificate only.
+      - ./ca:/ca:ro
+    environment:
+      FILEYARD_DATA: /data
+      # No port is published: every request comes through Caddy, which is what
+      # makes FILEYARD_TRUST_PROXY safe.
+      FILEYARD_ADDR: ":8080"
+      FILEYARD_TRUST_PROXY: "true"
+      FILEYARD_BASE_URL: https://files.${DOMAIN}
+      FILEYARD_SETUP_TOKEN: ${FILEYARD_SETUP_TOKEN:-}
+      FILEYARD_LOG_LEVEL: ${FILEYARD_LOG_LEVEL:-info}
+      # Added to the public authorities the image already trusts.
+      SSL_CERT_DIR: /ca
+
+      # The same settings can be entered under Administration > Single sign-on
+      # instead; while they are here, that page only shows them.
+      FILEYARD_OIDC_ISSUER: https://auth.${DOMAIN}
+      FILEYARD_OIDC_CLIENT_ID: fileyard
+      FILEYARD_OIDC_CLIENT_SECRET: ${OIDC_CLIENT_SECRET:?run ./setup.sh first}
+      FILEYARD_OIDC_NAME: Authelia
+      # Everyone in Authelia gets a FileYard account at their first sign-in.
+      # Right here because this Authelia serves nothing else. Turn it off if
+      # yours does.
+      FILEYARD_OIDC_ALLOW_SIGNUP: "true"

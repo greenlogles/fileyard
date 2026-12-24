@@ -114,7 +114,8 @@ internal/vfs/        path validation -- everything from a client goes through th
 internal/storage/    Backend interface, local mirrored tree, and S3 object store
 internal/s3/         SigV4 signing and a minimal S3 client over net/http
 internal/db/         schema, migrations, sqlite pragmas
-internal/auth/       argon2id, sessions, invites, login throttling
+internal/auth/       argon2id, sessions, passkeys, invites, login throttling
+internal/webauthn/   passkey verification: challenges, client data, signatures
 internal/space/      spaces, membership, folder grants, role resolution
 internal/index/      filesystem scanner, fsnotify watcher, FTS5 search
 internal/files/      file ops, trash, streamed zip, resumable uploads, mime
@@ -593,6 +594,28 @@ Admin sync is gated on `Provider.ManagesAdmin()`. Without that gate an install
 with no configured admin groups reads "in no admin group" as "should not be an
 admin" and demotes its own local admins on first SSO sign-in — caught only
 because `guardLastAdmin` happened to refuse.
+
+## Passkeys have no WebAuthn dependency either
+
+`internal/webauthn` verifies the two ceremonies with the standard library and
+no CBOR parser: the browser hands over the authenticator data and an ordinary
+DER public key (`getPublicKey()`), and with no attestation requested the CBOR
+object would prove nothing more. Checking attestation would change that.
+
+- **User verification is mandatory**, because a passkey skips the second
+  factor. Do not relax it to "preferred".
+- **Changes go through `requireRecent`.** A passkey outlives the session that
+  adds it, so a stolen cookie must not be enough. The admin section uses the
+  same check.
+- **A password change removes them** (`auth.RevokeCredentials`): anything that
+  retires app tokens must retire passkeys.
+- **Challenges are not stored when issued.** Anyone may ask for one, so each
+  carries its expiry and a MAC; only answered ones are remembered, to refuse a
+  replay. The key is per process (one replica by design).
+- **The relying party is `BaseURL`'s host**, else the request's. The page
+  compares `support.origin` with its own address and says why when they differ.
+- **The offer is made by the sign-in response** (`offerPasskey`), once per
+  account and never after single sign-on, whose policy it would bypass.
 
 ## Versioning rides on the atomic-write invariant
 

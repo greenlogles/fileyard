@@ -1,0 +1,58 @@
+# Authelia, set up as FileYard's sign-in provider and nothing more. The parts
+# in double braces are filled in from ./secrets and the environment; setup.sh
+# generates them. Reference: https://www.authelia.com/configuration/
+server:
+  address: 'tcp://0.0.0.0:9091'
+
+log:
+  level: 'info'
+
+authentication_backend:
+  file:
+    path: '/data/users.yml'
+    # Edits to users.yml apply without a restart.
+    watch: true
+
+session:
+  secret: '{{ secret "/secrets/session" }}'
+  cookies:
+    - domain: 'auth.{{ env "DOMAIN" }}'
+      authelia_url: 'https://auth.{{ env "DOMAIN" }}'
+
+storage:
+  encryption_key: '{{ secret "/secrets/storage" }}'
+  local:
+    path: '/data/db.sqlite3'
+
+# Codes for registering a second factor are written to this file. Replace it
+# with an smtp section to have them emailed.
+notifier:
+  filesystem:
+    filename: '/data/notification.txt'
+
+identity_validation:
+  reset_password:
+    jwt_secret: '{{ secret "/secrets/jwt" }}'
+
+# Required, but only used for sites Authelia guards itself, which here is none.
+access_control:
+  default_policy: 'two_factor'
+
+identity_providers:
+  oidc:
+    hmac_secret: '{{ secret "/secrets/oidc-hmac" }}'
+    jwks:
+      - key: {{ secret "/secrets/oidc-key.pem" | mindent 10 "|" | msquote }}
+    clients:
+      - client_id: 'fileyard'
+        client_name: 'FileYard'
+        client_secret: '{{ secret "/secrets/oidc-client-digest" }}'
+        # FileYard asks for no second factor of its own after this sign-in.
+        # 'two_factor' makes Authelia ask for one.
+        authorization_policy: 'one_factor'
+        consent_mode: 'implicit'
+        require_pkce: true
+        pkce_challenge_method: 'S256'
+        redirect_uris:
+          - 'https://files.{{ env "DOMAIN" }}/api/auth/oidc/callback'
+        scopes: ['openid', 'profile', 'email']

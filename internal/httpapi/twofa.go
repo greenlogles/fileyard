@@ -67,7 +67,7 @@ func (s *Server) handleLoginTwoFactor(w http.ResponseWriter, r *http.Request) {
 	s.audit.Record(r.Context(), audit.Entry{
 		UserID: user.ID, Action: audit.ActionTwoFactorPass, IP: s.clientIP(r),
 	})
-	writeJSON(w, http.StatusOK, sessionDTO{User: toUserDTO(user), CSRFToken: sess.CSRFToken})
+	s.writeSignedIn(w, r, http.StatusOK, user, sess)
 }
 
 func (s *Server) handleTwoFAStatus(w http.ResponseWriter, r *http.Request) {

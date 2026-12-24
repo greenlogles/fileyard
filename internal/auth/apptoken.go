@@ -236,8 +236,8 @@ func (s *Service) RevokeAppToken(ctx context.Context, userID, tokenID string) er
 	return nil
 }
 
-// RevokeAllAppTokens is used when a password changes: a compromise that
-// justifies a new password justifies retiring every device credential too.
+// RevokeAllAppTokens deletes a user's app tokens. A password change goes
+// through RevokeCredentials, which also covers passkeys.
 func (s *Service) RevokeAllAppTokens(ctx context.Context, userID string) error {
 	_, err := s.db.ExecContext(ctx, `DELETE FROM app_tokens WHERE user_id = ?`, userID)
 	return err

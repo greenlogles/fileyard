@@ -34,6 +34,9 @@ const (
 	// credentials for the admin section, for an account that signs in only
 	// through the provider and so has no password to re-enter.
 	oidcReauthCookie = "fileyard_oidc_reauth"
+	// reauthToSettings follows the account ID in that cookie when the
+	// confirmation was asked for by the settings page.
+	reauthToSettings = ":settings"
 	// oidcFlowTTL bounds an abandoned sign-in.
 	oidcFlowTTL = 10 * time.Minute
 )
@@ -95,7 +98,12 @@ func (s *Server) handleOIDCStart(w http.ResponseWriter, r *http.Request) {
 			s.oidcFail(w, r, "Sign in first.")
 			return
 		}
-		s.setFlowCookie(w, r, oidcReauthCookie, user.ID)
+		// Settings asks for this too, and the browser should come back there.
+		value := user.ID
+		if r.URL.Query().Get("to") == "settings" {
+			value += reauthToSettings
+		}
+		s.setFlowCookie(w, r, oidcReauthCookie, value)
 	} else {
 		s.takeFlowCookie(w, r, oidcReauthCookie)
 	}
@@ -249,8 +257,13 @@ func (s *Server) finishOIDCLink(w http.ResponseWriter, r *http.Request, identity
 // the identity already linked to it. Only an existing link counts: this flow
 // must never link, or it would be a way to attach a new identity unasked.
 func (s *Server) finishOIDCReauth(w http.ResponseWriter, r *http.Request, identity *oidc.Identity, reauthUser string) {
+	back := "/admin"
+	reauthUser, toSettings := strings.CutSuffix(reauthUser, reauthToSettings)
+	if toSettings {
+		back = "/settings"
+	}
 	fail := func(msg string) {
-		http.Redirect(w, r, "/admin?ssoError="+url.QueryEscape(msg), http.StatusFound)
+		http.Redirect(w, r, back+"?ssoError="+url.QueryEscape(msg), http.StatusFound)
 	}
 	user, sess, err := s.browserSession(r)
 	if err != nil || user.ID != reauthUser {
@@ -279,7 +292,7 @@ func (s *Server) finishOIDCReauth(w http.ResponseWriter, r *http.Request, identi
 	s.audit.Record(r.Context(), audit.Entry{
 		UserID: user.ID, Action: audit.ActionReauthenticated, IP: s.clientIP(r), Detail: "single sign-on",
 	})
-	http.Redirect(w, r, "/admin", http.StatusFound)
+	http.Redirect(w, r, back, http.StatusFound)
 }
 
 // oidcFail returns the browser to the login page carrying a message, since the

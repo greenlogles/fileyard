@@ -556,6 +556,27 @@ export type SSOStatus = {
   };
 };
 
+export type PasskeySupport = {
+  available: boolean;
+  // The only address passkeys work on.
+  origin?: string;
+  rpId?: string;
+  reason?: string;
+};
+
+export type Passkey = {
+  id: string; name: string; rpId: string; credentialId: string;
+  createdAt: string; lastUsedAt: string | null;
+};
+
+type SignedPasskey = {
+  credentialId: string; clientDataJSON: string; authenticatorData: string; signature: string;
+};
+
+// A completed sign-in. offerPasskey is set when the account should be shown
+// the one-time passkey offer, if this page can use passkeys.
+export type SignedIn = { user: User; csrfToken: string; offerPasskey?: PasskeySupport };
+
 export const api = {
   // --- auth
   setupStatus: () =>
@@ -563,20 +584,36 @@ export const api = {
       needsSetup: boolean; setupEnabled: boolean; appName: string;
       originHint?: string; configuredOrigin?: string;
       sso?: { enabled: boolean; name?: string };
+      passkeys?: PasskeySupport;
       mailEnabled?: boolean;
     }>("GET", "/api/auth/setup"),
   setup: (email: string, password: string, displayName: string, setupToken: string) =>
-    request<{ user: User; csrfToken: string }>("POST", "/api/auth/setup", { email, password, displayName, setupToken }),
+    request<SignedIn>("POST", "/api/auth/setup", { email, password, displayName, setupToken }),
   // Login returns EITHER a session or a two-factor challenge. The challenge
   // carries no cookie, so a caller that ignores the distinction is simply not
   // signed in rather than partly signed in.
   login: (email: string, password: string) =>
     request<
-      | { user: User; csrfToken: string; twoFactorRequired?: false }
+      | SignedIn & { twoFactorRequired?: false }
       | { twoFactorRequired: true; challenge: string; method: "totp" | "email"; sentTo?: string }
     >("POST", "/api/auth/login", { email, password }),
   loginTwoFactor: (challenge: string, code: string) =>
-    request<{ user: User; csrfToken: string }>("POST", "/api/auth/login/2fa", { challenge, code }),
+    request<SignedIn>("POST", "/api/auth/login/2fa", { challenge, code }),
+
+  // --- passkeys; web/src/passkey.ts drives the browser side
+  passkeyLoginBegin: () => request<{ challenge: string; rpId: string }>("POST", "/api/auth/passkey/begin", {}),
+  passkeyLogin: (signed: SignedPasskey) => request<SignedIn>("POST", "/api/auth/passkey", signed),
+  listPasskeys: () => request<{ support: PasskeySupport; passkeys: Passkey[] }>("GET", "/api/me/passkeys"),
+  passkeyAddBegin: () => request<{
+    challenge: string; rpId: string; userHandle: string; algorithms: number[]; exclude: string[];
+  }>("POST", "/api/me/passkeys/begin"),
+  passkeyAdd: (body: { name: string; clientDataJSON: string; authenticatorData: string; publicKey: string }) =>
+    request<Passkey>("POST", "/api/me/passkeys", body),
+  passkeyDecline: () => request<void>("POST", "/api/me/passkeys/decline"),
+  passkeyRemove: (id: string) => request<void>("DELETE", `/api/me/passkeys/${id}`),
+  passkeyReauthBegin: () =>
+    request<{ challenge: string; rpId: string; allow: string[] }>("POST", "/api/me/reauth/passkey/begin"),
+  passkeyReauth: (signed: SignedPasskey) => request<{ ok: boolean }>("POST", "/api/me/reauth/passkey", signed),
 
   // --- two-factor authentication
   twoFAStatus: () =>
@@ -635,7 +672,7 @@ export const api = {
   // account waits for its confirmation link and no session is issued.
   acceptInvite: (token: string, email: string, password: string, displayName: string) =>
     request<
-      | { user: User; csrfToken: string }
+      | SignedIn
       | { verificationRequired: true; email: string; emailed: boolean }
     >("POST", `/api/auth/invite/${token}`, {
       email,
@@ -645,7 +682,7 @@ export const api = {
   // Sent with a JSON body on purpose: the server refuses anything else, so a
   // hostile page cannot sign a visitor into an attacker's account with it.
   verifyEmail: (token: string) =>
-    request<{ user: User; csrfToken: string }>("POST", `/api/auth/verify-email/${token}`, {}),
+    request<SignedIn>("POST", `/api/auth/verify-email/${token}`, {}),
 
   // --- spaces
   listSpaces: () => request<{ spaces: Space[] }>("GET", "/api/spaces"),

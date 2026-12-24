@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState, type FormEvent } from "react";
 import { api, formatBytes, formatDate, type AppToken, type Grant, type MCPConnection, type SessionInfo, type ShareLink, type User } from "../api";
+import { PasskeySettings } from "./PasskeySettings";
 import { TwoFactorSettings } from "./TwoFactorSettings";
 
 // Account-level settings, including the one place that answers "what have I
@@ -153,7 +154,7 @@ export function SettingsView({ user, onSignOut }: { user: User; onSignOut: () =>
         <p className="hint" style={{ marginBottom: 10 }}>
           Your address right now: <strong>{myIP || "unknown"}</strong>. If a session was last used from an
           address you do not recognise, sign it out and change your password &mdash; the password change
-          also revokes every device token and AI connection.
+          also removes every passkey, device token and AI connection.
         </p>
         <table className="table">
           <thead>
@@ -203,10 +204,12 @@ export function SettingsView({ user, onSignOut }: { user: User; onSignOut: () =>
             {busy ? <span className="spin" /> : "Change password"}
           </button>
           <p className="hint" style={{ marginTop: 8 }}>
-            This signs you out everywhere and revokes every device token and AI
+            This signs you out everywhere and removes every passkey, device token and AI
             connection, which is the point of changing it after a suspected compromise.
           </p>
         </form>
+
+        <PasskeySettings user={user} />
 
         <TwoFactorSettings />
 

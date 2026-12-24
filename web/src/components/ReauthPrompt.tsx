@@ -1,15 +1,17 @@
 import { useEffect, useRef, useState } from "react";
-import { api, setReauthHandler } from "../api";
+import { api, setReauthHandler, type PasskeySupport } from "../api";
+import { confirmWithPasskey, passkeyProblem } from "../passkey";
 import { Modal } from "./Modal";
 
 type Confirmation = Awaited<ReturnType<typeof api.twoFAConfirmation>>;
 
 // Asks for the password, and a second-factor code when one is enrolled, when
-// the admin section says the session's last proof of credentials is too old.
+// the admin section or a passkey change says the session's last proof of credentials is too old.
 // Mounted once for a signed-in user; api.ts routes every reauthRequired answer
 // here and retries the request once this resolves true.
 export function ReauthPrompt({ sso }: { sso?: { enabled: boolean; name?: string } }) {
   const [open, setOpen] = useState(false);
+  const [passkeys, setPasskeys] = useState<PasskeySupport>();
   const [password, setPassword] = useState("");
   const [code, setCode] = useState("");
   const [confirmation, setConfirmation] = useState<Confirmation | null>(null);
@@ -23,6 +25,11 @@ export function ReauthPrompt({ sso }: { sso?: { enabled: boolean; name?: string 
       setPassword("");
       setCode("");
       setConfirmation(null);
+      setPasskeys(undefined);
+      // Without one, the passkey button is just not shown.
+      api.listPasskeys().then((res) => {
+        if (res.passkeys.some((p) => p.rpId === res.support.rpId)) setPasskeys(res.support);
+      }).catch(() => {});
       // A failed single sign-on confirmation comes back to /admin with its reason.
       const q = new URLSearchParams(window.location.search);
       setError(q.get("ssoError") || "");
@@ -60,16 +67,34 @@ export function ReauthPrompt({ sso }: { sso?: { enabled: boolean; name?: string 
     }
   }
 
+  async function usePasskey() {
+    setBusy(true);
+    setError("");
+    try {
+      await confirmWithPasskey();
+      finish(true);
+    } catch (err: any) {
+      setError(err.message || "That was not accepted");
+    } finally {
+      setBusy(false);
+    }
+  }
+
   if (!open) return null;
   return (
     <Modal
       title="Confirm it is you"
-      subtitle="The admin section asks for your credentials again after 15 minutes."
+      subtitle="Administration and passkey changes ask for your credentials again after 15 minutes."
       onClose={() => finish(false)}
       onConfirm={() => void submit()}
       confirmLabel={busy ? "Checking..." : "Continue"}
     >
       {error && <div className="banner error" style={{ margin: "0 0 10px" }}>{error}</div>}
+      {!passkeyProblem(passkeys) && (
+        <button className="btn" disabled={busy} style={{ marginBottom: 14 }} onClick={() => void usePasskey()}>
+          Use a passkey
+        </button>
+      )}
       <div className="field">
         <label htmlFor="reauth-password">Password</label>
         <input id="reauth-password" className="input" type="password" autoComplete="current-password"
@@ -87,7 +112,7 @@ export function ReauthPrompt({ sso }: { sso?: { enabled: boolean; name?: string 
       {sso?.enabled && (
         <p className="hint">
           Signed in with {sso.name || "single sign-on"} and no password?{" "}
-          <a href="/api/auth/oidc/start?reauth=1">Confirm with {sso.name || "single sign-on"}</a>
+          <a href={`/api/auth/oidc/start?reauth=1${window.location.pathname.startsWith("/settings") ? "&to=settings" : ""}`}>Confirm with {sso.name || "single sign-on"}</a>
         </p>
       )}
     </Modal>
