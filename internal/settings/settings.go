@@ -24,6 +24,8 @@ import (
 // Keys of the settings this package understands.
 const (
 	KeyRescanInterval = "rescan-interval"
+	// KeyOIDC holds the single sign-on provider as JSON; see oidc.Manager.
+	KeyOIDC = "oidc"
 )
 
 // Bounds on what an admin may set, mirroring the flag validation. A rescan more

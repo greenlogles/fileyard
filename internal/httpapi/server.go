@@ -67,7 +67,7 @@ type Server struct {
 	versions  *version.Service
 	selfcheck *selfcheck.Runner
 	quota     *quota.Service
-	oidc      *oidc.Provider
+	oidc      *oidc.Manager
 	oidcLink  *oidc.Linker
 	mcpAuth   *mcpauth.Service
 	mcp       http.Handler
@@ -105,7 +105,7 @@ type Deps struct {
 	Versions  *version.Service
 	SelfCheck *selfcheck.Runner
 	Quota     *quota.Service
-	OIDC      *oidc.Provider
+	OIDC      *oidc.Manager
 	OIDCLink  *oidc.Linker
 	MCPAuth   *mcpauth.Service
 	MCP       http.Handler
@@ -322,6 +322,9 @@ func (s *Server) Handler() http.Handler {
 	authed.HandleFunc("POST /api/admin/selfcheck", s.requireAdmin(s.handleAdminSelfCheck))
 	authed.HandleFunc("GET /api/admin/settings", s.requireAdmin(s.handleAdminGetSettings))
 	authed.HandleFunc("PUT /api/admin/settings/{key}", s.requireAdmin(s.handleAdminUpdateSetting))
+	authed.HandleFunc("GET /api/admin/sso", s.requireAdmin(s.handleAdminGetSSO))
+	authed.HandleFunc("PUT /api/admin/sso", s.requireAdmin(s.handleAdminSetSSO))
+	authed.HandleFunc("DELETE /api/admin/sso", s.requireAdmin(s.handleAdminDisableSSO))
 	authed.HandleFunc("GET /api/admin/blocked-ips", s.requireAdmin(s.handleAdminBlockedIPs))
 	authed.HandleFunc("DELETE /api/admin/blocked-ips/{ip}", s.requireAdmin(s.handleAdminUnblockIP))
 	authed.HandleFunc("GET /api/admin/login-allowlist", s.requireAdmin(s.handleAdminListAllowlist))

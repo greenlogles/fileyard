@@ -8,6 +8,7 @@ import org.junit.Assert.fail
 import org.junit.Assume.assumeTrue
 import org.junit.Test
 import app.fileyard.net.ApiException
+import app.fileyard.net.BrowserSignIn
 import app.fileyard.net.FileYardClient
 import app.fileyard.net.Uploader
 import app.fileyard.download.Fetch
@@ -39,6 +40,18 @@ class ProtocolTest : ServerTest() {
             fail("an app token was allowed to create another token")
         } catch (e: ApiException) {
             assertEquals(403, e.status)
+        }
+    }
+
+    @Test
+    fun `the server offers browser sign-in and burns a wrong code`() {
+        val c = FileYardClient(client.base.toString())
+        assertTrue(c.supportsBrowserSignIn())
+        try {
+            c.redeem(BrowserSignIn.start(c.base.toString()), "fyd_dc_wrong")
+            fail("a made-up code was accepted")
+        } catch (e: ApiException) {
+            assertEquals(400, e.status)
         }
     }
 

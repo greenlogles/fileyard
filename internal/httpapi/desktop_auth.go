@@ -13,7 +13,7 @@ import (
 	"github.com/greenlogles/fileyard/internal/config"
 )
 
-// Desktop client sign-in. See internal/auth/desktop.go for the protocol and
+// Desktop and mobile client sign-in. See internal/auth/desktop.go for the protocol and
 // why it exists; these handlers only parse, render and redirect.
 
 func desktopRequest(r *http.Request) (auth.DesktopRequest, error) {
@@ -42,7 +42,7 @@ func (s *Server) handleDesktopAuthorize(w http.ResponseWriter, r *http.Request) 
 	if err != nil {
 		// Never redirect an unvalidated request: this page would otherwise be
 		// an open redirect.
-		writeErr(w, http.StatusBadRequest, "invalid desktop sign-in request: "+err.Error())
+		writeErr(w, http.StatusBadRequest, "invalid device sign-in request: "+err.Error())
 		return
 	}
 
@@ -90,7 +90,7 @@ func (s *Server) handleDesktopAuthorize(w http.ResponseWriter, r *http.Request) 
 	w.Header().Set("Cache-Control", "no-store")
 	data := desktopConsentData{
 		AppName: config.AppName, Device: auth.DeviceName(req.Device), UserEmail: user.Email,
-		CSRF: sess.CSRFToken, Request: req,
+		CSRF: sess.CSRFToken, Request: req, Mobile: req.Mobile(),
 	}
 	if err := desktopConsentTemplate.Execute(w, data); err != nil {
 		s.log.Error("render desktop consent", "error", err)
@@ -135,7 +135,7 @@ func (s *Server) handleDesktopToken(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.audit.Record(r.Context(), audit.Entry{
-		UserID: u.ID, Action: audit.ActionTokenCreated, Detail: t.Name + " (desktop sign-in)", IP: s.clientIP(r),
+		UserID: u.ID, Action: audit.ActionTokenCreated, Detail: t.Name + " (browser sign-in)", IP: s.clientIP(r),
 	})
 	resp := map[string]any{
 		"access_token": t.Token,
@@ -155,19 +155,20 @@ type desktopConsentData struct {
 	UserEmail string
 	CSRF      string
 	Request   auth.DesktopRequest
+	Mobile    bool
 }
 
 var desktopConsentTemplate = template.Must(template.New("desktop-consent").Parse(`<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Connect a desktop client to {{.AppName}}</title>
+<title>Connect a device to {{.AppName}}</title>
 <style>body{font:16px system-ui,sans-serif;max-width:560px;margin:48px auto;padding:0 20px;color:#18202a}main{border:1px solid #d8dee8;border-radius:14px;padding:26px}h1{margin-top:0;font-size:1.4rem}.muted{color:#5d6877}button,select{font:inherit;padding:9px 14px;border-radius:8px;border:1px solid #aab4c3;background:white}button.primary{background:#225ee8;color:white;border-color:#225ee8}.actions{display:flex;justify-content:flex-end;gap:10px;margin-top:22px}@media (prefers-color-scheme:dark){body{background:#12161c;color:#e3e8ef}main{border-color:#2c3440}.muted{color:#9aa5b4}button,select{background:#1b2129;color:#e3e8ef;border-color:#3a4452}}</style>
 </head><body><main><h1>Connect {{.AppName}} on {{.Device}}?</h1>
 <p class="muted">Signed in as {{.UserEmail}}.</p>
-<p>The desktop client on this computer will be able to read, change and share every file you can reach. You choose which spaces it keeps in sync after connecting.</p>
-<p class="muted">The device name is supplied by the client. The sign-in is returned only to this computer. You can revoke it at any time under Settings, Connect a device.</p>
+<p>{{if .Mobile}}The {{.AppName}} app on this phone will be able to read, change and share every file you can reach.{{else}}The desktop client on this computer will be able to read, change and share every file you can reach. You choose which spaces it keeps in sync after connecting.{{end}}</p>
+<p class="muted">{{if .Mobile}}Continue only if you just started signing in from the app. The device name is supplied by the app.{{else}}The device name is supplied by the client. The sign-in is returned only to this computer.{{end}} You can revoke it at any time under Settings, Connect a device.</p>
 <form method="post" action="/oauth/desktop/authorize">
 <input type="hidden" name="redirect_uri" value="{{.Request.RedirectURI}}"><input type="hidden" name="state" value="{{.Request.State}}"><input type="hidden" name="code_challenge" value="{{.Request.Challenge}}"><input type="hidden" name="code_challenge_method" value="S256"><input type="hidden" name="device" value="{{.Request.Device}}"><input type="hidden" name="csrf" value="{{.CSRF}}">
-<p><label for="expires_days">Keep this computer signed in for</label>
-<select id="expires_days" name="expires_days"><option value="30">30 days</option><option value="90">90 days</option><option value="365" selected>1 year</option><option value="0">No expiry</option></select></p>
-<p class="muted">When it expires, the desktop client asks you to sign in again in the browser.</p>
+<p><label for="expires_days">Keep this {{if .Mobile}}phone{{else}}computer{{end}} signed in for</label>
+<select id="expires_days" name="expires_days"><option value="30">30 days</option><option value="90">90 days</option><option value="365"{{if not .Mobile}} selected{{end}}>1 year</option><option value="0"{{if .Mobile}} selected{{end}}>No expiry</option></select></p>
+<p class="muted">{{if .Mobile}}When it expires, photo backup and folder sync stop until you sign in again.{{else}}When it expires, the desktop client asks you to sign in again in the browser.{{end}}</p>
 <div class="actions"><button type="submit" name="decision" value="deny">Cancel</button><button class="primary" type="submit" name="decision" value="approve">Connect</button></div></form></main></body></html>`))

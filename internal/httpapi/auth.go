@@ -276,8 +276,8 @@ func (s *Server) handleSetupStatus(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	sso := map[string]any{"enabled": false}
-	if s.oidc.Enabled() {
-		sso = map[string]any{"enabled": true, "name": s.oidc.Name()}
+	if p := s.oidc.Provider(); p.Enabled() {
+		sso = map[string]any{"enabled": true, "name": p.Name()}
 	}
 
 	writeJSON(w, http.StatusOK, map[string]any{
@@ -287,7 +287,11 @@ func (s *Server) handleSetupStatus(w http.ResponseWriter, r *http.Request) {
 		"originHint":       s.originHint(r),
 		"configuredOrigin": s.cfg.BaseURL,
 		"sso":              sso,
-		"mailEnabled":      s.notify.MailEnabled(),
+		// Tells the Android app that MobileRedirect is accepted here, so
+		// against an older server it can offer the password form instead of
+		// opening a browser on an error.
+		"mobileBrowserSignIn": true,
+		"mailEnabled":         s.notify.MailEnabled(),
 	})
 }
 

@@ -39,6 +39,9 @@ import app.fileyard.sync.SyncWorker
 class MainActivity : ComponentActivity() {
     var conflictIntent by mutableStateOf(-1L)
         private set
+    /** The browser's answer to a sign-in, from [AuthRedirectActivity]. */
+    var signInRedirect by mutableStateOf<String?>(null)
+        private set
 
     override fun onCreate(savedInstanceState: Bundle?) {
         // Targeting 35+ already draws behind the status bar, but the icons keep
@@ -47,6 +50,7 @@ class MainActivity : ComponentActivity() {
         enableEdgeToEdge()
         super.onCreate(savedInstanceState)
         conflictIntent = intent?.getLongExtra("sync_conflict", -1L) ?: -1L
+        signInRedirect = intent?.dataString
         setContent {
             FileYardTheme {
                 Surface {
@@ -60,7 +64,25 @@ class MainActivity : ComponentActivity() {
         super.onNewIntent(intent)
         setIntent(intent)
         conflictIntent = intent.getLongExtra("sync_conflict", -1L)
+        signInRedirect = intent.dataString
     }
+}
+
+/**
+ * Opens [url] in a Custom Tab, or an ordinary tab where the browser has none.
+ * A null session is all androidx.browser itself needs to ask for one, so this
+ * does without the dependency. Never a WebView: that would let this app read
+ * the password, and it has none of the browser's saved sign-ins.
+ */
+private fun openBrowserTab(activity: MainActivity, url: String): Boolean = try {
+    activity.startActivity(
+        Intent(Intent.ACTION_VIEW, android.net.Uri.parse(url)).putExtras(
+            Bundle().apply { putBinder("android.support.customtabs.extra.SESSION", null) }
+        )
+    )
+    true
+} catch (_: android.content.ActivityNotFoundException) {
+    false
 }
 
 @androidx.compose.runtime.Composable
@@ -72,6 +94,14 @@ private fun App() {
         if (activity.conflictIntent != -1L) {
             vm.openSync()
         }
+    }
+
+    LaunchedEffect(activity.signInRedirect) {
+        activity.signInRedirect?.let { vm.finishBrowserSignIn(it) }
+    }
+
+    LaunchedEffect(vm.browserUrl) {
+        vm.browserUrl?.let { vm.browserOpened(openBrowserTab(activity, it)) }
     }
 
     val permissions = rememberLauncherForActivityResult(

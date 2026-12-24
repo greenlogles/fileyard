@@ -131,10 +131,9 @@ where a space opens as it was at any snapshot and files download one at a time
 or as one zip. Read-only, nothing stored, one setting to turn on; see
 [ZFS snapshots as history](#zfs-snapshots-as-history).
 
-**Single sign-on** — OpenID Connect against Authelia, Authentik, Keycloak,
-Pocket ID, or a hosted provider. Password sign-in always stays available, so a
-provider outage never locks you out of your own files. Admin rights can follow a
-group claim, or stay entirely local.
+**Single sign-on** — any OpenID Connect provider, self-hosted or not. Password
+sign-in always stays available, so a provider outage never locks you out of your
+own files. Admin rights can follow a group claim, or stay entirely local.
 
 **Two-factor authentication** — an authenticator app (TOTP, scanned from a QR
 code) or emailed codes, your choice, plus ten single-use recovery codes. Nothing
@@ -473,13 +472,33 @@ than leaving you to work it out from an empty list.
 
 ## Single sign-on
 
+Create the first administrator with a password, then turn single sign-on on
+under **Administration > Single sign-on**: register the callback address shown
+there with your provider, and enter the provider's address, client ID and
+secret. The secret is stored encrypted. Keep an administrator password as the
+way in when the provider is down.
+
+What the provider needs to know about FileYard: a confidential client, the
+authorization code flow with PKCE (`S256`), the scopes `openid profile email`,
+and the callback address.
+
+The provider must use https with a certificate the FileYard server trusts; for
+your own certificate authority, point `SSL_CERT_FILE` at a bundle containing it.
+
+The Android app signs in through the browser, so it uses single sign-on too.
+A sign-in started on another address, such as `http://192.168.1.10:8080`, moves
+to the callback's address, so the phone must be able to open that one.
+
+The provider can be set by flag or environment instead, which makes the page
+read-only. Admin groups and custom scopes are available only this way:
+
 ```bash
-FILEYARD_BASE_URL=https://files.example.com FILEYARD_OIDC_ISSUER=https://auth.example.com FILEYARD_OIDC_CLIENT_ID=fileyard FILEYARD_OIDC_CLIENT_SECRET=... FILEYARD_OIDC_NAME=Authelia   fileyard --data /srv/files
+FILEYARD_BASE_URL=https://files.example.com FILEYARD_OIDC_ISSUER=https://auth.example.com FILEYARD_OIDC_CLIENT_ID=fileyard FILEYARD_OIDC_CLIENT_SECRET=... FILEYARD_OIDC_NAME="My login"   fileyard --data /srv/files
 ```
 
 Register the callback as `<base-url>/api/auth/oidc/callback` with your provider;
 the exact value is printed at startup. `--base-url` (or `--oidc-redirect-url`)
-is required, because providers match the callback exactly and deriving it from
+is required here, because providers match the callback exactly and deriving it from
 the request would make it change with however the browser reached the server.
 
 By default SSO signs in **existing** accounts only. An identity is matched to an

@@ -30,6 +30,14 @@ class Prefs(context: Context) {
         get() = sp.getString(USERNAME, "").orEmpty()
         set(v) = sp.edit().putString(USERNAME, v).apply()
 
+    /**
+     * A browser sign-in waiting for its answer, or empty. Stored because the
+     * system may end this process while the browser is in front.
+     */
+    var pendingSignIn: String
+        get() = sp.getString(PENDING_SIGN_IN, "").orEmpty()
+        set(v) = sp.edit().putString(PENDING_SIGN_IN, v).apply()
+
     val signedIn: Boolean get() = serverUrl.isNotEmpty() && token.isNotEmpty()
 
     /** The space the camera roll is backed up into. Empty until chosen. */
@@ -124,6 +132,7 @@ class Prefs(context: Context) {
     private companion object {
         const val SERVER = "serverUrl"
         const val TOKEN = "token"
+        const val PENDING_SIGN_IN = "pendingSignIn"
         const val USERNAME = "username"
         const val BACKUP_SPACE = "backupSpaceId"
         const val BACKUP_SPACE_NAME = "backupSpaceName"

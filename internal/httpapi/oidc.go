@@ -39,8 +39,14 @@ const (
 )
 
 func (s *Server) handleOIDCStart(w http.ResponseWriter, r *http.Request) {
-	if !s.oidc.Enabled() {
+	provider := s.oidc.Provider()
+	if !provider.Enabled() {
 		writeErr(w, http.StatusNotFound, "single sign-on is not configured")
+		return
+	}
+
+	if target := canonicalOIDCStart(r, provider.RedirectURL()); target != "" {
+		http.Redirect(w, r, target, http.StatusFound)
 		return
 	}
 
@@ -52,7 +58,7 @@ func (s *Server) handleOIDCStart(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	authURL, err := s.oidc.AuthCodeURL(r.Context(), state, nonce, verifier)
+	authURL, err := provider.AuthCodeURL(r.Context(), state, nonce, verifier)
 	if err != nil {
 		// Nearly always a misconfigured issuer or an unreachable provider, and
 		// the operator is the one who can fix it, so it is logged in full.
@@ -97,7 +103,8 @@ func (s *Server) handleOIDCStart(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleOIDCCallback(w http.ResponseWriter, r *http.Request) {
-	if !s.oidc.Enabled() {
+	provider := s.oidc.Provider()
+	if !provider.Enabled() {
 		writeErr(w, http.StatusNotFound, "single sign-on is not configured")
 		return
 	}
@@ -130,7 +137,7 @@ func (s *Server) handleOIDCCallback(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	identity, err := s.oidc.Exchange(r.Context(), code, verifier, nonce)
+	identity, err := provider.Exchange(r.Context(), code, verifier, nonce)
 	if err != nil {
 		s.log.Warn("single sign-on exchange failed", "error", err)
 		s.audit.Record(r.Context(), audit.Entry{
@@ -150,7 +157,7 @@ func (s *Server) handleOIDCCallback(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	user, created, err := s.oidcLink.Resolve(r.Context(), identity, s.oidc.AllowsSignup())
+	user, created, err := s.oidcLink.Resolve(r.Context(), identity, provider.AllowsSignup())
 	if err != nil {
 		s.audit.Record(r.Context(), audit.Entry{
 			Action: audit.ActionLoginFailed, IP: s.clientIP(r),
@@ -184,8 +191,8 @@ func (s *Server) handleOIDCCallback(w http.ResponseWriter, r *http.Request) {
 	// an install that configures no admin groups would demote its own local
 	// admins the first time they signed in through SSO -- "in no admin group"
 	// is not the same statement as "should not be an admin".
-	if s.oidc.ManagesAdmin() {
-		if err := s.oidcLink.SyncAdmin(r.Context(), user, s.oidc.IsAdmin(identity)); err != nil {
+	if provider.ManagesAdmin() {
+		if err := s.oidcLink.SyncAdmin(r.Context(), user, provider.IsAdmin(identity)); err != nil {
 			s.log.Warn("could not apply admin rights from the identity provider",
 				"user", user.ID, "error", err)
 		}
@@ -315,7 +322,7 @@ func OIDCRedirectURL(baseURL, configured string) string {
 	if baseURL == "" {
 		return ""
 	}
-	return strings.TrimRight(baseURL, "/") + "/api/auth/oidc/callback"
+	return strings.TrimRight(baseURL, "/") + oidc.CallbackPath
 }
 
 // isOAuthReturn reports whether a post-login return path is one of the two
@@ -323,4 +330,35 @@ func OIDCRedirectURL(baseURL, configured string) string {
 // make the login an open redirect.
 func isOAuthReturn(p string) bool {
 	return strings.HasPrefix(p, "/oauth/authorize?") || strings.HasPrefix(p, "/oauth/desktop/authorize?")
+}
+
+// canonicalOIDCStart returns where to restart a sign-in that began on another
+// address than the callback's, or "" to carry on here.
+//
+// The provider always returns to the registered callback. Cookies set on
+// http://192.168.1.10 are not sent to https://files.example.com, so a sign-in
+// started on the LAN address would always come back as expired. The hop
+// happens once: behind a proxy that rewrites Host the two never look equal.
+// Connecting and re-confirming need the session on this address, so those are
+// left alone.
+func canonicalOIDCStart(r *http.Request, callback string) string {
+	q := r.URL.Query()
+	if q.Has("hop") || q.Has("link") || q.Has("reauth") {
+		return ""
+	}
+	u, err := url.Parse(callback)
+	if err != nil || u.Host == "" || strings.EqualFold(u.Host, r.Host) {
+		return ""
+	}
+	prefix, ok := strings.CutSuffix(u.Path, "/callback")
+	if !ok {
+		return ""
+	}
+	u.Path = prefix + "/start"
+	next := url.Values{"hop": {"1"}}
+	if ret := q.Get("return"); isOAuthReturn(ret) {
+		next.Set("return", ret)
+	}
+	u.RawQuery = next.Encode()
+	return u.String()
 }

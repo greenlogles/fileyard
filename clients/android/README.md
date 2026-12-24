@@ -109,7 +109,14 @@ not to loopback, or the emulator cannot see it.
 
 ## Design notes
 
-**One credential path.** Sign-in takes a password once, immediately trades it
+**Sign-in goes through the browser.** A Custom Tab opens the server's own login,
+so a second factor or single sign-on works without the app knowing about it, and
+the browser returns a one-time code to `app.fileyard:/oauth`, which the app
+trades for a token with its PKCE verifier. It works over plain HTTP. With a
+certificate the phone does not trust, the browser lets you continue but the app
+does not: install your certificate authority on the phone, or use `http://`.
+
+**The password form is the fallback.** It takes a password once, immediately trades it
 for an app token, and forgets the session. The token is refused by the server on
 every `/api/me` endpoint, so a lost phone cannot revoke the other tokens or
 disable 2FA. `ProtocolTest` asserts that refusal; if it ever starts passing, the

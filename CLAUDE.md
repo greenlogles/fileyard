@@ -575,6 +575,20 @@ signature is not checked; do not weaken them.
 If implicit or hybrid flow is ever added, tokens would arrive via the browser
 where the channel proves nothing, and signature verification becomes mandatory.
 
+The provider comes from flags or the environment, or from the admin panel
+(`oidc.Manager`, one JSON row in `settings`, the secret sealed with
+`secret.Box`). An issuer in the environment pins all of it. Rules there:
+
+- **A blank secret keeps the stored one only for the same issuer and client**,
+  or retyping the issuer would send the secret to another host.
+- **Take `Manager.Provider()` once per request**; an admin may swap it midway.
+- **Saving proves the discovery document, not the secret**, which providers
+  check only during a sign-in. The panel says so.
+- **A sign-in started on another address than the callback's hops there once**
+  (`canonicalOIDCStart`), because the flow cookies would not come back. The
+  `hop` marker stops a loop behind a proxy that rewrites `Host`.
+- Admin groups are deliberately not in the panel.
+
 Admin sync is gated on `Provider.ManagesAdmin()`. Without that gate an install
 with no configured admin groups reads "in no admin group" as "should not be an
 admin" and demotes its own local admins on first SSO sign-in — caught only
@@ -685,6 +699,16 @@ PKCE verifier for an ordinary scoped `fyd_` token (RFC 8252). Three rules:
 - **The listener ignores a callback without the matching `state`** rather than
   ending the sign-in, so another page on the machine cannot cancel it.
 
+**The Android app uses the same endpoints**, with `auth.MobileRedirect`
+(`app.fileyard:/oauth`) as the only accepted non-loopback redirect, compared
+exactly. A custom scheme rather than an HTTPS app link because app links are
+verified against domains listed in the APK, and every install has its own.
+Another app can claim the scheme and see the code: PKCE makes it useless, and
+the consent page must therefore never be skipped. `GET /api/auth/setup` reports
+`mobileBrowserSignIn`, which the app checks before opening a browser, because
+an older server answers the redirect with a 400. The consent page preselects
+"No expiry" for a phone: signing in again there drops its folder sync setup.
+
 These are separate from MCP's OAuth (`internal/mcpauth`): they mint app
 tokens, not MCP connections, and work with MCP disabled. The web login's
 `oauth_return` accepts exactly the two authorize paths (`isOAuthReturn` in Go
@@ -724,9 +748,11 @@ job that installs them, uploads a debug APK as an artifact, and on a tag builds
 the signed `fileyard-android.apk` for the release. See
 `clients/android/README.md`.
 
-Three things there are load-bearing:
+Four things there are load-bearing:
 
-- **The password is used once and thrown away.** Sign-in trades it for an app
+- **Sign-in goes through the browser** (`net/BrowserSignIn.kt`); the email and
+  password form is the fallback for older servers and phones without a browser.
+- **There, the password is used once and thrown away.** Sign-in trades it for an app
   token and drops the session, because `tokenScopeFor` refuses every token on
   the account-management routes. A test asserts the server still refuses it;
   if that refusal ever moves, the test is the thing that will notice.

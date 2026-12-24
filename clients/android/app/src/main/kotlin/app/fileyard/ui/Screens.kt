@@ -141,31 +141,45 @@ fun SignInScreen(vm: AppViewModel) {
                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri),
                 modifier = Modifier.fillMaxWidth(),
             )
-            OutlinedTextField(
-                value = email,
-                onValueChange = { email = it },
-                label = { Text("Email") },
-                singleLine = true,
-                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Email),
-                modifier = Modifier.fillMaxWidth(),
-            )
-            OutlinedTextField(
-                value = password,
-                onValueChange = { password = it },
-                label = { Text("Password") },
-                singleLine = true,
-                visualTransformation = PasswordVisualTransformation(),
-                keyboardOptions = KeyboardOptions(
-                    keyboardType = KeyboardType.Password,
-                    imeAction = ImeAction.Done,
-                ),
-                modifier = Modifier.fillMaxWidth(),
-            )
-            Button(
-                onClick = { vm.signIn(url, email, password) },
-                enabled = !vm.busy && url.isNotBlank() && email.isNotBlank() && password.isNotBlank(),
-                modifier = Modifier.fillMaxWidth(),
-            ) { Text("Sign in") }
+            if (vm.passwordForm) {
+                OutlinedTextField(
+                    value = email,
+                    onValueChange = { email = it },
+                    label = { Text("Email") },
+                    singleLine = true,
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Email),
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                OutlinedTextField(
+                    value = password,
+                    onValueChange = { password = it },
+                    label = { Text("Password") },
+                    singleLine = true,
+                    visualTransformation = PasswordVisualTransformation(),
+                    keyboardOptions = KeyboardOptions(
+                        keyboardType = KeyboardType.Password,
+                        imeAction = ImeAction.Done,
+                    ),
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                Button(
+                    onClick = { vm.signIn(url, email, password) },
+                    enabled = !vm.busy && url.isNotBlank() && email.isNotBlank() && password.isNotBlank(),
+                    modifier = Modifier.fillMaxWidth(),
+                ) { Text("Sign in") }
+                TextButton(onClick = { vm.passwordForm = false }, enabled = !vm.busy) {
+                    Text("Sign in with the browser instead")
+                }
+            } else {
+                Button(
+                    onClick = { vm.signInWithBrowser(url) },
+                    enabled = !vm.busy && url.isNotBlank(),
+                    modifier = Modifier.fillMaxWidth(),
+                ) { Text("Continue in browser") }
+                TextButton(onClick = { vm.passwordForm = true }, enabled = !vm.busy) {
+                    Text("Sign in here with a password")
+                }
+            }
         } else {
             Text("Enter the code from your authenticator app.")
             OutlinedTextField(

@@ -543,6 +543,19 @@ export type ShareInvite = { invited: true; emailed: boolean; url: string; note: 
 export const isShareInvite = (x: unknown): x is ShareInvite =>
   !!x && typeof x === "object" && (x as ShareInvite).invited === true;
 
+export type SSOStatus = {
+  enabled: boolean;
+  editable: boolean;
+  pinnedBy: string;
+  callbackPath: string;
+  // The server's configuration decides the callback, so it cannot be edited.
+  callbackFixed: boolean;
+  settings: {
+    issuer: string; clientId: string; name: string; redirectUrl: string;
+    allowSignup: boolean; hasSecret: boolean;
+  };
+};
+
 export const api = {
   // --- auth
   setupStatus: () =>
@@ -906,6 +919,13 @@ export const api = {
     }>("GET", "/api/admin/settings"),
   adminUpdateSetting: (key: string, value: string) =>
     request<{ key: string; value: string }>("PUT", `/api/admin/settings/${encodeURIComponent(key)}`, { value }),
+
+  adminSSO: () => request<SSOStatus>("GET", "/api/admin/sso"),
+  // An empty clientSecret keeps the saved one.
+  adminSetSSO: (body: {
+    issuer: string; clientId: string; name: string; redirectUrl: string; allowSignup: boolean; clientSecret: string;
+  }) => request<SSOStatus>("PUT", "/api/admin/sso", body),
+  adminDisableSSO: () => request<SSOStatus>("DELETE", "/api/admin/sso"),
 
   // --- notifications
   listNotifications: () =>
