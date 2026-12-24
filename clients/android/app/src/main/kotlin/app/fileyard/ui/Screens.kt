@@ -99,6 +99,7 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.LifecycleResumeEffect
 import kotlinx.coroutines.launch
 import app.fileyard.SortBy
 import app.fileyard.net.Entry
@@ -114,6 +115,12 @@ fun SignInScreen(vm: AppViewModel) {
     var password by remember { mutableStateOf("") }
     var code by remember { mutableStateOf("") }
     val needsCode = vm.challenge != null
+
+    // On every return to the app, since the phone may have joined the Wi-Fi meanwhile.
+    LifecycleResumeEffect(Unit) {
+        vm.discoverServer()
+        onPauseOrDispose { }
+    }
 
     // Outside the Scaffold, so nothing else keeps it clear of the system bars.
     Column(
@@ -137,10 +144,21 @@ fun SignInScreen(vm: AppViewModel) {
                 onValueChange = { url = it },
                 label = { Text("Server address") },
                 placeholder = { Text("192.168.1.10:8080") },
+                supportingText = { Text("Or your domain, if it has a FileYard DNS record") },
                 singleLine = true,
                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri),
                 modifier = Modifier.fillMaxWidth(),
             )
+            vm.foundServer?.takeIf { it.url != url.trim().trimEnd('/') }?.let { found ->
+                Card(Modifier.fillMaxWidth().semantics { liveRegion = LiveRegionMode.Polite }) {
+                    Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Text("Server found for ${found.domain}", style = MaterialTheme.typography.labelMedium)
+                        Text(found.url, style = MaterialTheme.typography.titleMedium)
+                        Text("Use it only if you recognize this address.", style = MaterialTheme.typography.bodySmall)
+                        OutlinedButton(onClick = { url = found.url; vm.error = null }, enabled = !vm.busy) { Text("Use this address") }
+                    }
+                }
+            }
             if (vm.passwordForm) {
                 OutlinedTextField(
                     value = email,

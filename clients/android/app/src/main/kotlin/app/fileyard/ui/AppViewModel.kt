@@ -29,6 +29,9 @@ import app.fileyard.net.FileYardClient
 import app.fileyard.net.Entry
 import app.fileyard.net.SignIn
 import app.fileyard.net.BrowserSignIn
+import app.fileyard.net.Discovery
+import app.fileyard.net.DiscoveryRecord
+import app.fileyard.net.FoundServer
 import app.fileyard.net.Snapshot
 import app.fileyard.net.Space
 import app.fileyard.SortBy
@@ -86,6 +89,9 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         private set
     /** The in-app email and password form is shown instead of the browser sign-in. */
     var passwordForm by mutableStateOf(false)
+    /** A server address found in DNS, for the user to accept or ignore. */
+    var foundServer by mutableStateOf<FoundServer?>(null)
+        private set
 
     var spaces by mutableStateOf<List<Space>>(emptyList())
         private set
@@ -166,7 +172,32 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
      */
     fun client(): FileYardClient = FileYardClient(prefs.serverUrl, prefs.token.ifEmpty { null })
 
+    private val discovery = Discovery(app)
+
+    fun discoverServer() {
+        viewModelScope.launch {
+            val found = withContext(Dispatchers.IO) { discovery.onThisNetwork() }
+            if (found != null && foundServer == null) foundServer = found
+        }
+    }
+
+    /**
+     * Looks up a typed domain before anything is sent to it, because the
+     * domain itself may be another website. An address found this way stops
+     * the sign-in until the user accepts it.
+     */
+    private suspend fun requireAddress(typed: String) {
+        val domain = DiscoveryRecord.typedDomain(typed) ?: return
+        val found = discovery.forDomain(domain)
+        if (found != null) {
+            foundServer = found
+            throw IllegalStateException("Check the server found for $domain and choose Use this address.")
+        }
+        if ('@' in typed) throw IllegalStateException("No FileYard address is published for $domain. Enter the server address.")
+    }
+
     fun signInWithBrowser(url: String) = work {
+        requireAddress(url)
         // Asked first, so an unreachable or older server is reported here
         // rather than as an error page in the browser.
         val c = FileYardClient(url)
@@ -212,6 +243,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun signIn(url: String, email: String, password: String) = work {
+        requireAddress(url)
         val c = FileYardClient(url)
         when (val r = c.signIn(email, password)) {
             is SignIn.TwoFactorRequired -> {
@@ -247,6 +279,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         prefs.username = username
         pending = null
         challenge = null
+        foundServer = null
         screen = Screen.Home
         refresh()
     }

@@ -728,6 +728,20 @@ resolving. Each [release](https://github.com/greenlogles/fileyard/releases)
 includes a signed `fileyard-android.apk` for Android 10 and later; there is no
 public Play Store listing yet (see `clients/android/README.md`).
 
+If you have your own domain, one DNS record lets the app find the server
+address:
+
+```
+_fileyard.example.com.  TXT  "url=https://files.example.com"
+```
+
+The app looks it up when the Wi-Fi network hands out `example.com` as its domain
+name (the router's DHCP setting), or when someone types `example.com` or
+`me@example.com` as the server address. It shows the address and waits for a tap,
+because whoever runs a network can answer for it. The record can be in public
+DNS, where anyone can read it, or only in your home DNS server, which a phone
+bypasses when Android's Private DNS names a specific provider.
+
 Neither client exists on iOS. Mimicking an existing sync protocol such as
 Nextcloud's was rejected: it is a large surface that is not a stable contract.
 See `CLAUDE.md`, "Why these clients, and not others".

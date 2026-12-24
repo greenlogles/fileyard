@@ -116,6 +116,12 @@ trades for a token with its PKCE verifier. It works over plain HTTP. With a
 certificate the phone does not trust, the browser lets you continue but the app
 does not: install your certificate authority on the phone, or use `http://`.
 
+**The server address can come from DNS** (`net/Discovery.kt`): a TXT record at
+`_fileyard.<domain>`, for the domain the network hands out or the one typed. It
+is only ever suggested, since any network can answer the query, and a typed
+domain is looked up before anything is sent to it. Tested on an emulator, with
+the network's domain set by a VPN app; not with one from a real router's DHCP.
+
 **The password form is the fallback.** It takes a password once, immediately trades it
 for an app token, and forgets the session. The token is refused by the server on
 every `/api/me` endpoint, so a lost phone cannot revoke the other tokens or
