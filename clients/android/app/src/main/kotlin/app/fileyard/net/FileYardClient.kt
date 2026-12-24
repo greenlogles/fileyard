@@ -2,6 +2,7 @@ package app.fileyard.net
 
 import okhttp3.Cookie
 import okhttp3.CookieJar
+import okhttp3.FormBody
 import okhttp3.HttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.MediaType.Companion.toMediaType
@@ -30,7 +31,8 @@ import java.util.concurrent.TimeUnit
  *
  * # Two credentials, and why the app ends up holding the weaker one
  *
- * Signing in with a password yields a session cookie, which can do anything the
+ * Signing in through the browser yields an app token directly; see
+ * [BrowserSignIn]. Signing in with a password in the app yields a session cookie, which can do anything the
  * user can -- including minting tokens and disabling 2FA. An app token cannot:
  * the server refuses it on the account-management endpoints. So the sign-in
  * screen uses the password once, immediately trades it for an app token, and
@@ -102,6 +104,26 @@ class FileYardClient(
         if (t.isEmpty()) throw IOException("the server returned no token")
         token = t
         return t
+    }
+
+    /** Whether this server returns a browser sign-in to this app; older ones refuse. */
+    fun supportsBrowserSignIn(): Boolean =
+        getJson(base.newBuilder().addPathSegments("api/auth/setup").build()).optBoolean("mobileBrowserSignIn")
+
+    /** Trades the browser's one-time code for an app token. Returns the account's email. */
+    fun redeem(signIn: BrowserSignIn, code: String): String {
+        val form = FormBody.Builder()
+            .add("grant_type", "authorization_code")
+            .add("code", code)
+            .add("code_verifier", signIn.verifier)
+            .add("redirect_uri", BrowserSignIn.REDIRECT)
+            .build()
+        val url = base.newBuilder().addPathSegments("oauth/desktop/token").build()
+        val o = json(call(Request.Builder().url(url).post(form)))
+        val t = o.optString("access_token")
+        if (t.isEmpty()) throw IOException("the server returned no token")
+        token = t
+        return o.optString("account")
     }
 
     /** Drops the session, keeping any app token. */

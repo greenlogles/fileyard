@@ -459,6 +459,10 @@ func LoadWith(args []string, register func(*flag.FlagSet)) (Config, error) {
 // runtime at all.
 var editableEnv = map[string]string{
 	"rescan-interval": "FILEYARD_RESCAN_INTERVAL",
+	// Stands for the whole provider: an issuer in the environment pins every
+	// single sign-on setting, since half a provider from each place would be
+	// impossible to reason about.
+	"oidc-issuer": "FILEYARD_OIDC_ISSUER",
 }
 
 // PinnedBy returns how a setting was fixed at startup ("--rescan-interval" or

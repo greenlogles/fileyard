@@ -41,6 +41,7 @@ import (
 	"github.com/greenlogles/fileyard/internal/twofa"
 	"github.com/greenlogles/fileyard/internal/version"
 	"github.com/greenlogles/fileyard/internal/vfs"
+	"github.com/greenlogles/fileyard/internal/webauthn"
 )
 
 const (
@@ -49,34 +50,35 @@ const (
 )
 
 type Server struct {
-	cfg       config.Config
-	log       *slog.Logger
-	auth      *auth.Service
-	spaces    *space.Service
-	files     *files.Service
-	trash     *files.TrashService
-	uploads   *files.UploadService
-	idx       *index.Scanner
-	links     *share.Service
-	thumbs    *thumb.Generator
-	notify    *notify.Service
-	twofa     *twofa.Service
-	audit     *audit.Logger
-	watcher   *index.Watcher
-	settings  *settings.Store
-	versions  *version.Service
-	selfcheck *selfcheck.Runner
-	quota     *quota.Service
-	oidc      *oidc.Provider
-	oidcLink  *oidc.Linker
-	mcpAuth   *mcpauth.Service
-	mcp       http.Handler
-	content   *content.Service
-	backup    *backup.Service
-	receiver  *receiver.Service
-	dav       http.Handler
-	ui        http.Handler
-	desktop   *auth.DesktopAuth
+	cfg        config.Config
+	log        *slog.Logger
+	auth       *auth.Service
+	spaces     *space.Service
+	files      *files.Service
+	trash      *files.TrashService
+	uploads    *files.UploadService
+	idx        *index.Scanner
+	links      *share.Service
+	thumbs     *thumb.Generator
+	notify     *notify.Service
+	twofa      *twofa.Service
+	audit      *audit.Logger
+	watcher    *index.Watcher
+	settings   *settings.Store
+	versions   *version.Service
+	selfcheck  *selfcheck.Runner
+	quota      *quota.Service
+	oidc       *oidc.Manager
+	oidcLink   *oidc.Linker
+	mcpAuth    *mcpauth.Service
+	mcp        http.Handler
+	content    *content.Service
+	backup     *backup.Service
+	receiver   *receiver.Service
+	dav        http.Handler
+	ui         http.Handler
+	desktop    *auth.DesktopAuth
+	challenges *webauthn.Challenges
 	// setupMu makes the empty-table check and first-user creation one operation
 	// within the single server process, so two valid setup requests cannot both
 	// mint an administrator.
@@ -105,7 +107,7 @@ type Deps struct {
 	Versions  *version.Service
 	SelfCheck *selfcheck.Runner
 	Quota     *quota.Service
-	OIDC      *oidc.Provider
+	OIDC      *oidc.Manager
 	OIDCLink  *oidc.Linker
 	MCPAuth   *mcpauth.Service
 	MCP       http.Handler
@@ -126,7 +128,8 @@ func New(d Deps) *Server {
 		quota:   d.Quota,
 		mcpAuth: d.MCPAuth, mcp: d.MCP, content: d.Content, backup: d.Backup, receiver: d.Receiver,
 		dav: d.DAV, ui: d.UI,
-		desktop: auth.NewDesktopAuth(d.Auth),
+		desktop:    auth.NewDesktopAuth(d.Auth),
+		challenges: webauthn.NewChallenges(),
 	}
 	if _, err := rand.Read(s.shareGrantKey[:]); err != nil {
 		panic("generate public-share grant key: " + err.Error())
@@ -146,6 +149,8 @@ func (s *Server) Handler() http.Handler {
 	// --- public: no session required -------------------------------------
 	mux.HandleFunc("POST /api/auth/login", sameOriginJSON(s.handleLogin))
 	mux.HandleFunc("POST /api/auth/login/2fa", sameOriginJSON(s.handleLoginTwoFactor))
+	mux.HandleFunc("POST /api/auth/passkey/begin", sameOriginJSON(s.handlePasskeyLoginBegin))
+	mux.HandleFunc("POST /api/auth/passkey", sameOriginJSON(s.handlePasskeyLogin))
 	mux.HandleFunc("POST /api/auth/logout", s.handleLogout)
 	mux.HandleFunc("POST /api/auth/forgot-password", sameOriginJSON(s.handleForgotPassword))
 	mux.HandleFunc("POST /api/auth/reset/{token}", sameOriginJSON(s.handleResetPassword))
@@ -215,7 +220,15 @@ func (s *Server) Handler() http.Handler {
 	authed.HandleFunc("POST /api/me/2fa/disable", s.handleTwoFADisable)
 	authed.HandleFunc("POST /api/me/2fa/recovery", s.handleTwoFARegenerateRecovery)
 
+	authed.HandleFunc("GET /api/me/passkeys", s.handleListPasskeys)
+	authed.HandleFunc("POST /api/me/passkeys/begin", s.requireRecent(s.handlePasskeyAddBegin))
+	authed.HandleFunc("POST /api/me/passkeys", s.requireRecent(s.handlePasskeyAdd))
+	authed.HandleFunc("POST /api/me/passkeys/decline", s.handlePasskeyDecline)
+	authed.HandleFunc("DELETE /api/me/passkeys/{passkeyId}", s.requireRecent(s.handlePasskeyRemove))
+
 	authed.HandleFunc("POST /api/me/reauth", s.handleReauth)
+	authed.HandleFunc("POST /api/me/reauth/passkey/begin", s.handlePasskeyReauthBegin)
+	authed.HandleFunc("POST /api/me/reauth/passkey", s.handlePasskeyReauth)
 	authed.HandleFunc("GET /api/me/sessions", s.handleListSessions)
 	authed.HandleFunc("DELETE /api/me/sessions", s.handleRevokeOtherSessions)
 	authed.HandleFunc("DELETE /api/me/sessions/{sessionId}", s.handleRevokeSession)
@@ -322,6 +335,9 @@ func (s *Server) Handler() http.Handler {
 	authed.HandleFunc("POST /api/admin/selfcheck", s.requireAdmin(s.handleAdminSelfCheck))
 	authed.HandleFunc("GET /api/admin/settings", s.requireAdmin(s.handleAdminGetSettings))
 	authed.HandleFunc("PUT /api/admin/settings/{key}", s.requireAdmin(s.handleAdminUpdateSetting))
+	authed.HandleFunc("GET /api/admin/sso", s.requireAdmin(s.handleAdminGetSSO))
+	authed.HandleFunc("PUT /api/admin/sso", s.requireAdmin(s.handleAdminSetSSO))
+	authed.HandleFunc("DELETE /api/admin/sso", s.requireAdmin(s.handleAdminDisableSSO))
 	authed.HandleFunc("GET /api/admin/blocked-ips", s.requireAdmin(s.handleAdminBlockedIPs))
 	authed.HandleFunc("DELETE /api/admin/blocked-ips/{ip}", s.requireAdmin(s.handleAdminUnblockIP))
 	authed.HandleFunc("GET /api/admin/login-allowlist", s.requireAdmin(s.handleAdminListAllowlist))
@@ -576,13 +592,7 @@ func (s *Server) requireAdmin(next http.HandlerFunc) http.HandlerFunc {
 		// Admin rights ride on a cookie that lives for weeks. Ask for the
 		// credentials again once the last proof is older than the window, so
 		// a cookie lifted from a browser does not carry them that long.
-		if sess := sessionFrom(r.Context()); sess == nil || !sess.RecentlyAuthenticated(time.Now()) {
-			writeJSON(w, http.StatusForbidden, map[string]any{
-				"error": "confirm it is you to continue", "reauthRequired": true,
-			})
-			return
-		}
-		next(w, r)
+		s.requireRecent(next)(w, r)
 	}
 }
 

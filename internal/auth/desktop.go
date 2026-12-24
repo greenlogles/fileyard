@@ -25,6 +25,10 @@ import (
 // So a password never passes through the desktop client at all, and nothing
 // the client has to implement changes when the server adds a login method.
 //
+// The Android app signs in the same way. A phone app can be suspended while
+// the browser is in front, so instead of a loopback listener it receives the
+// code on a private-use URI scheme (RFC 8252 section 7.1): see MobileRedirect.
+//
 // Codes live in memory. The server runs as one replica by design, a code is
 // good for five minutes, and a restart in that window costs one more click.
 
@@ -53,6 +57,12 @@ const (
 	desktopCodePre   = "fyd_dc_"
 )
 
+// MobileRedirect is the one non-loopback redirect accepted, compared exactly.
+// Another app on the phone can claim the same scheme and see the code, which
+// is why PKCE is mandatory and why the consent page is never skipped.
+// The Android manifest declares the same address.
+const MobileRedirect = "app.fileyard:/oauth"
+
 // DesktopRequest is what the client puts on the authorize URL.
 type DesktopRequest struct {
 	RedirectURI string
@@ -60,6 +70,9 @@ type DesktopRequest struct {
 	Challenge   string
 	Device      string
 }
+
+// Mobile reports whether the request came from a phone app.
+func (r DesktopRequest) Mobile() bool { return r.RedirectURI == MobileRedirect }
 
 type desktopCode struct {
 	userID      string
@@ -84,12 +97,14 @@ func NewDesktopAuth(svc *Service) *DesktopAuth {
 }
 
 // Validate checks a request before anything is shown or redirected. The
-// redirect must be a loopback address with a port: that is what makes the
-// code reach only the machine that asked for it (RFC 8252 section 7.3), and
-// what keeps the authorize page from being an open redirect.
+// redirect must be MobileRedirect or a loopback address with a port: that is
+// what keeps the code on the machine that asked for it (RFC 8252 section 7),
+// and what keeps the authorize page from being an open redirect.
 func (d *DesktopAuth) Validate(req DesktopRequest) error {
-	if err := ValidLoopbackRedirect(req.RedirectURI); err != nil {
-		return err
+	if !req.Mobile() {
+		if err := ValidLoopbackRedirect(req.RedirectURI); err != nil {
+			return err
+		}
 	}
 	if req.State == "" || len(req.State) > 512 {
 		return fmt.Errorf("%w: state is required", ErrDesktopRequest)
@@ -182,7 +197,11 @@ func (d *DesktopAuth) Exchange(ctx context.Context, code, verifier, redirectURI 
 	if u.Disabled {
 		return nil, nil, ErrAccountDisabled
 	}
-	t, err := d.svc.CreateAppTokenScoped(ctx, u.ID, "Desktop: "+c.device, c.tokenTTL, ClientTokenScopes)
+	prefix := "Desktop: "
+	if c.redirectURI == MobileRedirect {
+		prefix = "Mobile: "
+	}
+	t, err := d.svc.CreateAppTokenScoped(ctx, u.ID, prefix+c.device, c.tokenTTL, ClientTokenScopes)
 	if err != nil {
 		return nil, nil, err
 	}

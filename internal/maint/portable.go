@@ -34,6 +34,7 @@ type Dump struct {
 	PublicLinks    []map[string]any `json:"publicLinks"`
 	Invites        []map[string]any `json:"invites"`
 	AppTokens      []map[string]any `json:"appTokens"`
+	Passkeys       []map[string]any `json:"passkeys"`
 	Trash          []map[string]any `json:"trash"`
 	Notifications  []map[string]any `json:"notifications"`
 	MCPClients     []map[string]any `json:"mcpClients"`
@@ -74,6 +75,8 @@ func tableSpecs() []tableSpec {
 			func(d *Dump) *[]map[string]any { return &d.Invites }},
 		{"app_tokens", []string{"id", "user_id", "name", "token_hash", "created_at", "last_used_at", "expires_at", "scopes"},
 			func(d *Dump) *[]map[string]any { return &d.AppTokens }},
+		{"passkeys", []string{"id", "user_id", "credential_id", "public_key", "rp_id", "name", "sign_count", "created_at", "last_used_at"},
+			func(d *Dump) *[]map[string]any { return &d.Passkeys }},
 		{"trash", []string{"id", "space_id", "orig_path", "name", "size", "is_dir", "deleted_by", "deleted_at", "purge_after"},
 			func(d *Dump) *[]map[string]any { return &d.Trash }},
 		{"notifications", []string{"id", "user_id", "kind", "actor_id", "actor_name", "space_id", "space_name", "path", "detail", "read_at", "created_at"},

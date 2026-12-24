@@ -215,12 +215,13 @@ func run(args []string) error {
 		// never visible to a user browsing files.
 		auditLog.SetArchiveDir(filepath.Join(cfg.Data, audit.ArchiveDirName))
 	}
-	var (
-		oidcProvider *oidc.Provider
-		oidcLinker   *oidc.Linker
-	)
+	redirect := httpapi.OIDCRedirectURL(cfg.BaseURL, cfg.OIDCRedirectURL)
+	oidcLinker := oidc.NewLinker(database, authSvc, func(ctx context.Context, userID string) (bool, error) {
+		_, enrolled, err := twoFA.Required(ctx, userID)
+		return enrolled, err
+	})
+	var oidcProvider *oidc.Provider
 	if cfg.OIDCIssuer != "" {
-		redirect := httpapi.OIDCRedirectURL(cfg.BaseURL, cfg.OIDCRedirectURL)
 		oidcProvider = oidc.New(oidc.Config{
 			Issuer:       cfg.OIDCIssuer,
 			ClientID:     cfg.OIDCClientID,
@@ -232,13 +233,17 @@ func run(args []string) error {
 			AdminGroups:  splitAndTrim(cfg.OIDCAdminGroups),
 			GroupsClaim:  cfg.OIDCGroupsClaim,
 		})
-		oidcLinker = oidc.NewLinker(database, authSvc, func(ctx context.Context, userID string) (bool, error) {
-			_, enrolled, err := twoFA.Required(ctx, userID)
-			return enrolled, err
-		})
 		log.Info("single sign-on enabled",
 			"issuer", cfg.OIDCIssuer, "redirect", redirect,
 			"allow_signup", cfg.OIDCAllowSignup)
+	}
+	oidcManager := oidc.NewManager(settingsStore, box, oidcProvider, redirect)
+	if cfg.Editable("oidc-issuer") {
+		// Not fatal: passwords still work, and an admin needs the server up to
+		// repair this from the panel.
+		if err := oidcManager.Load(ctx); err != nil {
+			log.Error("single sign-on saved in the admin panel could not be loaded", "error", err)
+		}
 	}
 
 	// Keep the authority service available even while the endpoint is disabled.
@@ -308,7 +313,7 @@ func run(args []string) error {
 		Versions:  versionSvc,
 		SelfCheck: selfCheck,
 		Quota:     quotaSvc,
-		OIDC:      oidcProvider,
+		OIDC:      oidcManager,
 		OIDCLink:  oidcLinker,
 		MCPAuth:   mcpAuthSvc,
 		MCP:       mcpHandler,

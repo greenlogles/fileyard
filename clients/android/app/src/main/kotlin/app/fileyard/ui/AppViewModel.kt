@@ -28,6 +28,7 @@ import app.fileyard.net.ApiException
 import app.fileyard.net.FileYardClient
 import app.fileyard.net.Entry
 import app.fileyard.net.SignIn
+import app.fileyard.net.BrowserSignIn
 import app.fileyard.net.Snapshot
 import app.fileyard.net.Space
 import app.fileyard.SortBy
@@ -79,6 +80,12 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     var error by mutableStateOf<String?>(null)
     var challenge by mutableStateOf<String?>(null)
         private set
+
+    /** The sign-in page to open in the browser; the screen opens it and calls [browserOpened]. */
+    var browserUrl by mutableStateOf<String?>(null)
+        private set
+    /** The in-app email and password form is shown instead of the browser sign-in. */
+    var passwordForm by mutableStateOf(false)
 
     var spaces by mutableStateOf<List<Space>>(emptyList())
         private set
@@ -159,6 +166,51 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
      */
     fun client(): FileYardClient = FileYardClient(prefs.serverUrl, prefs.token.ifEmpty { null })
 
+    fun signInWithBrowser(url: String) = work {
+        // Asked first, so an unreachable or older server is reported here
+        // rather than as an error page in the browser.
+        val c = FileYardClient(url)
+        if (!c.supportsBrowserSignIn()) {
+            passwordForm = true
+            throw IllegalStateException("This server is too old for browser sign-in. Use your email and password here.")
+        }
+        val started = BrowserSignIn.start(c.base.toString())
+        prefs.pendingSignIn = started.toJson()
+        browserUrl = started.authorizeUrl(deviceName())
+    }
+
+    fun browserOpened(opened: Boolean) {
+        browserUrl = null
+        if (!opened) {
+            passwordForm = true
+            error = "No browser could be opened. Use your email and password here."
+        }
+    }
+
+    fun finishBrowserSignIn(redirect: String) {
+        val started = BrowserSignIn.fromJson(prefs.pendingSignIn) ?: return
+        val code = when (val r = started.read(redirect)) {
+            BrowserSignIn.Result.Foreign -> return
+            BrowserSignIn.Result.Refused -> {
+                prefs.pendingSignIn = ""
+                error = "The sign-in was cancelled."
+                return
+            }
+            is BrowserSignIn.Result.Code -> r.code
+        }
+        prefs.pendingSignIn = ""
+        work {
+            val c = FileYardClient(started.server)
+            val account = try {
+                c.redeem(started, code)
+            } catch (e: ApiException) {
+                if (e.status != 400) throw e
+                throw IllegalStateException("That sign-in has expired. Try again.")
+            }
+            signedIn(c, c.token!!, account)
+        }
+    }
+
     fun signIn(url: String, email: String, password: String) = work {
         val c = FileYardClient(url)
         when (val r = c.signIn(email, password)) {
@@ -186,10 +238,13 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         // so a lost phone cannot be used to lock its owner out.
         val token = c.createToken(deviceName())
         c.forgetSession()
+        signedIn(c, token, username.ifEmpty { email })
+    }
 
+    private fun signedIn(c: FileYardClient, token: String, username: String) {
         prefs.serverUrl = c.base.toString().trimEnd('/')
         prefs.token = token
-        prefs.username = username.ifEmpty { email }
+        prefs.username = username
         pending = null
         challenge = null
         screen = Screen.Home
@@ -790,6 +845,10 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                     e.isForbidden -> "The server refused that."
                     else -> e.message
                 }
+            } catch (_: javax.net.ssl.SSLHandshakeException) {
+                error = UNTRUSTED
+            } catch (_: javax.net.ssl.SSLPeerUnverifiedException) {
+                error = UNTRUSTED
             } catch (e: Exception) {
                 error = e.message ?: e.javaClass.simpleName
             } finally {
@@ -804,4 +863,10 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     private fun parentPath(path: String): String = path.substringBeforeLast('/', "")
+
+    private companion object {
+        const val UNTRUSTED = "This phone does not trust the server's certificate, or it is for another " +
+            "address. Install your certificate authority in Android's security settings, or use the " +
+            "server's http:// address."
+    }
 }

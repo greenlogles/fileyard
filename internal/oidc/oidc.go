@@ -1,5 +1,5 @@
-// Package oidc signs users in through an external identity provider:
-// Authelia, Authentik, Keycloak, Pocket ID, or a hosted one.
+// Package oidc signs users in through an external identity provider: any that
+// speaks OpenID Connect and publishes a discovery document.
 //
 // # Why there is no JWT library here
 //
@@ -54,7 +54,7 @@ type Config struct {
 	RedirectURL string
 	// Scopes requested. openid is always included.
 	Scopes []string
-	// Name is what the sign-in button says, e.g. "Authelia".
+	// Name is what the sign-in button says, e.g. "My login".
 	Name string
 	// AllowSignup creates an account for an unrecognised identity. When false,
 	// only people who already have an account can use SSO -- which is the safer
@@ -125,6 +125,16 @@ func (p *Provider) Enabled() bool {
 func (p *Provider) Name() string       { return p.cfg.Name }
 func (p *Provider) AllowsSignup() bool { return p.cfg.AllowSignup }
 
+// RedirectURL is the callback address registered with the provider.
+func (p *Provider) RedirectURL() string { return p.cfg.RedirectURL }
+
+// Check proves the issuer answers with usable metadata. It cannot prove the
+// client ID or secret: a provider only looks at those during a sign-in.
+func (p *Provider) Check(ctx context.Context) error {
+	_, err := p.metadata(ctx)
+	return err
+}
+
 // ManagesAdmin reports whether admin rights come from the provider's groups.
 //
 // When no admin groups are configured, the provider has no opinion about admin
@@ -160,7 +170,7 @@ func (p *Provider) metadata(ctx context.Context) (*discovery, error) {
 
 	var d discovery
 	if err := json.NewDecoder(io.LimitReader(resp.Body, 1<<20)).Decode(&d); err != nil {
-		return nil, fmt.Errorf("parse discovery document: %w", err)
+		return nil, fmt.Errorf("%s is not an OpenID Connect discovery document: %w", u, err)
 	}
 	if d.AuthURL == "" || d.TokenURL == "" {
 		return nil, fmt.Errorf("discovery document from %s is missing endpoints", u)
@@ -326,7 +336,7 @@ func (p *Provider) Exchange(ctx context.Context, code, verifier, nonce string) (
 	id := identityFromClaims(claims, p.cfg.GroupsClaim)
 
 	// The userinfo endpoint is authoritative and often carries claims the ID
-	// token omits -- Authelia, for one, keeps groups there unless asked
+	// token omits -- some providers keep groups there unless asked
 	// otherwise. Failure is not fatal: the ID token already identified the user.
 	if d.UserInfoURL != "" && tok.AccessToken != "" {
 		if ui, err := p.userInfo(ctx, d.UserInfoURL, tok.AccessToken); err == nil {

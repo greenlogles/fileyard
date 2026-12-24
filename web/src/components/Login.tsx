@@ -1,12 +1,14 @@
 import { useState, type FormEvent } from "react";
-import { api, isOAuthReturn, type User } from "../api";
+import { api, isOAuthReturn, type PasskeySupport, type SignedIn } from "../api";
+import { passkeyProblem, signInWithPasskey } from "../passkey";
 
 type Challenge = { challenge: string; method: "totp" | "email"; sentTo?: string };
 
 export function Login({
-  onSignedIn, sso, onForgot,
+  onSignedIn, sso, passkeys, onForgot,
 }: {
-  onSignedIn: (u: User, csrf: string) => void;
+  onSignedIn: (s: SignedIn) => void;
+  passkeys?: PasskeySupport;
   sso?: { enabled: boolean; name?: string };
   onForgot?: () => void;
 }) {
@@ -38,7 +40,19 @@ export function Login({
         setPassword("");
         return;
       }
-      onSignedIn(res.user, res.csrfToken);
+      onSignedIn(res);
+    } catch (err: any) {
+      setError(err.message || "Sign in failed");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function submitPasskey() {
+    setBusy(true);
+    setError("");
+    try {
+      onSignedIn(await signInWithPasskey());
     } catch (err: any) {
       setError(err.message || "Sign in failed");
     } finally {
@@ -53,7 +67,7 @@ export function Login({
     setError("");
     try {
       const res = await api.loginTwoFactor(challenge.challenge, code.trim());
-      onSignedIn(res.user, res.csrfToken);
+      onSignedIn(res);
     } catch (err: any) {
       setError(err.message || "That code was not accepted");
       setCode("");
@@ -149,6 +163,12 @@ export function Login({
         <button className="btn primary" type="submit" disabled={busy} style={{ width: "100%", justifyContent: "center" }}>
           {busy ? <span className="spin" /> : "Sign in"}
         </button>
+        {!passkeyProblem(passkeys) && (
+          <button type="button" className="btn" disabled={busy} onClick={() => void submitPasskey()}
+            style={{ width: "100%", justifyContent: "center", marginTop: 8 }}>
+            Sign in with a passkey
+          </button>
+        )}
         {onForgot && (
           <button type="button" className="btn ghost" onClick={onForgot}
             style={{ width: "100%", justifyContent: "center", marginTop: 8 }}>

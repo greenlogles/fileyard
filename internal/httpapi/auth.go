@@ -45,6 +45,8 @@ func toUserDTO(u *auth.User) userDTO {
 type sessionDTO struct {
 	User      userDTO `json:"user"`
 	CSRFToken string  `json:"csrfToken"`
+	// OfferPasskey asks the UI to suggest a passkey. Only a sign-in sets it.
+	OfferPasskey *passkeySupport `json:"offerPasskey,omitempty"`
 }
 
 func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
@@ -130,7 +132,7 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 	s.audit.Record(r.Context(), audit.Entry{
 		UserID: user.ID, Action: audit.ActionLoginSuccess, IP: s.clientIP(r),
 	})
-	writeJSON(w, http.StatusOK, sessionDTO{User: toUserDTO(user), CSRFToken: sess.CSRFToken})
+	s.writeSignedIn(w, r, http.StatusOK, user, sess)
 }
 
 // deviceCookie marks a browser that has completed a sign-in, giving it a
@@ -248,12 +250,12 @@ func (s *Server) handleChangePassword(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// Every other session for this user dies, which is the point of changing a
-	// password after a suspected compromise. App tokens go with them: a
-	// compromise that justifies a new password justifies retiring every device
-	// credential too.
+	// password after a suspected compromise. App tokens and passkeys go with
+	// them: a compromise that justifies a new password justifies retiring
+	// every device credential too.
 	s.auth.DeleteUserSessions(r.Context(), u.ID)
-	if err := s.auth.RevokeAllAppTokens(r.Context(), u.ID); err != nil {
-		s.log.Warn("could not revoke app tokens after password change", "user", u.ID, "error", err)
+	if err := s.auth.RevokeCredentials(r.Context(), u.ID); err != nil {
+		s.log.Warn("could not revoke app tokens and passkeys after password change", "user", u.ID, "error", err)
 	}
 	if s.mcpAuth != nil {
 		if err := s.mcpAuth.RevokeAllForUser(r.Context(), u.ID); err != nil {
@@ -276,8 +278,8 @@ func (s *Server) handleSetupStatus(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	sso := map[string]any{"enabled": false}
-	if s.oidc.Enabled() {
-		sso = map[string]any{"enabled": true, "name": s.oidc.Name()}
+	if p := s.oidc.Provider(); p.Enabled() {
+		sso = map[string]any{"enabled": true, "name": p.Name()}
 	}
 
 	writeJSON(w, http.StatusOK, map[string]any{
@@ -287,7 +289,12 @@ func (s *Server) handleSetupStatus(w http.ResponseWriter, r *http.Request) {
 		"originHint":       s.originHint(r),
 		"configuredOrigin": s.cfg.BaseURL,
 		"sso":              sso,
-		"mailEnabled":      s.notify.MailEnabled(),
+		"passkeys":         s.passkeySupport(r),
+		// Tells the Android app that MobileRedirect is accepted here, so
+		// against an older server it can offer the password form instead of
+		// opening a browser on an error.
+		"mobileBrowserSignIn": true,
+		"mailEnabled":         s.notify.MailEnabled(),
 	})
 }
 
@@ -347,7 +354,7 @@ func (s *Server) handleSetup(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.setSessionCookie(w, r, token, sess.ExpiresAt)
-	writeJSON(w, http.StatusCreated, sessionDTO{User: toUserDTO(user), CSRFToken: sess.CSRFToken})
+	s.writeSignedIn(w, r, http.StatusCreated, user, sess)
 }
 
 func (s *Server) handleLookupInvite(w http.ResponseWriter, r *http.Request) {
@@ -439,7 +446,7 @@ func (s *Server) handleAcceptInvite(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.setSessionCookie(w, r, token, sess.ExpiresAt)
-	writeJSON(w, http.StatusCreated, sessionDTO{User: toUserDTO(user), CSRFToken: sess.CSRFToken})
+	s.writeSignedIn(w, r, http.StatusCreated, user, sess)
 }
 
 // mailLinksUsable reports whether the server can email a link that is safe to
@@ -511,7 +518,7 @@ func (s *Server) handleVerifyEmail(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.setSessionCookie(w, r, token, sess.ExpiresAt)
-	writeJSON(w, http.StatusOK, sessionDTO{User: toUserDTO(user), CSRFToken: sess.CSRFToken})
+	s.writeSignedIn(w, r, http.StatusOK, user, sess)
 }
 
 func displayNameOnly(u *auth.User) string {

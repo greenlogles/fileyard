@@ -62,6 +62,20 @@
             </intent-filter>
         </activity>
 
+        <!-- Where the browser returns after a sign-in. Any app may call it; an
+             answer that does not match a sign-in started here is ignored. -->
+        <activity
+            android:name=".ui.AuthRedirectActivity"
+            android:exported="true"
+            android:theme="@android:style/Theme.NoDisplay">
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="app.fileyard" />
+            </intent-filter>
+        </activity>
+
         <!-- The Markdown editor. Not exported: only the app opens it. -->
         <activity
             android:name=".notes.NoteActivity"

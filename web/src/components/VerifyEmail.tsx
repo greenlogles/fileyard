@@ -1,9 +1,9 @@
 import { useEffect, useRef, useState } from "react";
-import { api, type User } from "../api";
+import { api, type SignedIn } from "../api";
 
 // Confirms on load rather than behind a button: the person already chose to
 // follow the link, and mail scanners that prefetch it do not run scripts.
-export function VerifyEmail({ token, onVerified }: { token: string; onVerified: (u: User, csrf: string) => void }) {
+export function VerifyEmail({ token, onVerified }: { token: string; onVerified: (s: SignedIn) => void }) {
   const [error, setError] = useState("");
   const started = useRef(false);
 
@@ -12,7 +12,7 @@ export function VerifyEmail({ token, onVerified }: { token: string; onVerified: 
     if (started.current) return;
     started.current = true;
     api.verifyEmail(token)
-      .then((res) => onVerified(res.user, res.csrfToken))
+      .then(onVerified)
       .catch((err: any) => setError(err.message || "Could not confirm this address"));
   }, [token, onVerified]);
 

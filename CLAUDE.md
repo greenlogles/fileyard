@@ -114,7 +114,8 @@ internal/vfs/        path validation -- everything from a client goes through th
 internal/storage/    Backend interface, local mirrored tree, and S3 object store
 internal/s3/         SigV4 signing and a minimal S3 client over net/http
 internal/db/         schema, migrations, sqlite pragmas
-internal/auth/       argon2id, sessions, invites, login throttling
+internal/auth/       argon2id, sessions, passkeys, invites, login throttling
+internal/webauthn/   passkey verification: challenges, client data, signatures
 internal/space/      spaces, membership, folder grants, role resolution
 internal/index/      filesystem scanner, fsnotify watcher, FTS5 search
 internal/files/      file ops, trash, streamed zip, resumable uploads, mime
@@ -575,10 +576,46 @@ signature is not checked; do not weaken them.
 If implicit or hybrid flow is ever added, tokens would arrive via the browser
 where the channel proves nothing, and signature verification becomes mandatory.
 
+The provider comes from flags or the environment, or from the admin panel
+(`oidc.Manager`, one JSON row in `settings`, the secret sealed with
+`secret.Box`). An issuer in the environment pins all of it. Rules there:
+
+- **A blank secret keeps the stored one only for the same issuer and client**,
+  or retyping the issuer would send the secret to another host.
+- **Take `Manager.Provider()` once per request**; an admin may swap it midway.
+- **Saving proves the discovery document, not the secret**, which providers
+  check only during a sign-in. The panel says so.
+- **A sign-in started on another address than the callback's hops there once**
+  (`canonicalOIDCStart`), because the flow cookies would not come back. The
+  `hop` marker stops a loop behind a proxy that rewrites `Host`.
+- Admin groups are deliberately not in the panel.
+
 Admin sync is gated on `Provider.ManagesAdmin()`. Without that gate an install
 with no configured admin groups reads "in no admin group" as "should not be an
 admin" and demotes its own local admins on first SSO sign-in — caught only
 because `guardLastAdmin` happened to refuse.
+
+## Passkeys have no WebAuthn dependency either
+
+`internal/webauthn` verifies the two ceremonies with the standard library and
+no CBOR parser: the browser hands over the authenticator data and an ordinary
+DER public key (`getPublicKey()`), and with no attestation requested the CBOR
+object would prove nothing more. Checking attestation would change that.
+
+- **User verification is mandatory**, because a passkey skips the second
+  factor. Do not relax it to "preferred".
+- **Changes go through `requireRecent`.** A passkey outlives the session that
+  adds it, so a stolen cookie must not be enough. The admin section uses the
+  same check.
+- **A password change removes them** (`auth.RevokeCredentials`): anything that
+  retires app tokens must retire passkeys.
+- **Challenges are not stored when issued.** Anyone may ask for one, so each
+  carries its expiry and a MAC; only answered ones are remembered, to refuse a
+  replay. The key is per process (one replica by design).
+- **The relying party is `BaseURL`'s host**, else the request's. The page
+  compares `support.origin` with its own address and says why when they differ.
+- **The offer is made by the sign-in response** (`offerPasskey`), once per
+  account and never after single sign-on, whose policy it would bypass.
 
 ## Versioning rides on the atomic-write invariant
 
@@ -685,6 +722,16 @@ PKCE verifier for an ordinary scoped `fyd_` token (RFC 8252). Three rules:
 - **The listener ignores a callback without the matching `state`** rather than
   ending the sign-in, so another page on the machine cannot cancel it.
 
+**The Android app uses the same endpoints**, with `auth.MobileRedirect`
+(`app.fileyard:/oauth`) as the only accepted non-loopback redirect, compared
+exactly. A custom scheme rather than an HTTPS app link because app links are
+verified against domains listed in the APK, and every install has its own.
+Another app can claim the scheme and see the code: PKCE makes it useless, and
+the consent page must therefore never be skipped. `GET /api/auth/setup` reports
+`mobileBrowserSignIn`, which the app checks before opening a browser, because
+an older server answers the redirect with a 400. The consent page preselects
+"No expiry" for a phone: signing in again there drops its folder sync setup.
+
 These are separate from MCP's OAuth (`internal/mcpauth`): they mint app
 tokens, not MCP connections, and work with MCP disabled. The web login's
 `oauth_return` accepts exactly the two authorize paths (`isOAuthReturn` in Go
@@ -724,9 +771,11 @@ job that installs them, uploads a debug APK as an artifact, and on a tag builds
 the signed `fileyard-android.apk` for the release. See
 `clients/android/README.md`.
 
-Three things there are load-bearing:
+Four things there are load-bearing:
 
-- **The password is used once and thrown away.** Sign-in trades it for an app
+- **Sign-in goes through the browser** (`net/BrowserSignIn.kt`); the email and
+  password form is the fallback for older servers and phones without a browser.
+- **There, the password is used once and thrown away.** Sign-in trades it for an app
   token and drops the session, because `tokenScopeFor` refuses every token on
   the account-management routes. A test asserts the server still refuses it;
   if that refusal ever moves, the test is the thing that will notice.

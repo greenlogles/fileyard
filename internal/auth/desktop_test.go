@@ -71,6 +71,25 @@ func TestDesktopSignInIssuesAScopedToken(t *testing.T) {
 	}
 }
 
+func TestMobileRedirectIsMatchedExactly(t *testing.T) {
+	d := NewDesktopAuth(nil)
+	_, challenge := pkcePair()
+	for uri, ok := range map[string]bool{
+		"app.fileyard:/oauth":     true,
+		"app.fileyard:/other":     false,
+		"app.fileyard:/oauth?a=b": false,
+		"app.fileyard://evil/":    false,
+		"APP.FILEYARD:/oauth":     false,
+		"fileyard:/oauth":         false,
+		"intent:/oauth":           false,
+	} {
+		err := d.Validate(DesktopRequest{RedirectURI: uri, State: "s", Challenge: challenge})
+		if (err == nil) != ok {
+			t.Errorf("%s: err = %v, want ok=%v", uri, err, ok)
+		}
+	}
+}
+
 func TestDesktopCodeIsBurnedByAWrongAttempt(t *testing.T) {
 	ctx := context.Background()
 	s := newTestService(t)

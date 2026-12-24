@@ -17,10 +17,15 @@ internal/webui/dist/
 *.db-wal
 # what running the examples/ compose files writes -- generated locally,
 # never meant to be committed (this covers examples/*/data,
-# examples/*/garage-data, examples/*/garage-meta)
+# examples/*/garage-data, examples/*/garage-meta, and the Authelia example's
+# keys, accounts and certificates)
 examples/*/data/
 examples/*/garage-data/
 examples/*/garage-meta/
+examples/*/authelia-data/
+examples/*/caddy-data/
+examples/*/secrets/
+examples/*/ca/
 
 # env / secrets
 .env
