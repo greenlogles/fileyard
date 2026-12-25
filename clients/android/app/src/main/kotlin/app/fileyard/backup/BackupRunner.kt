@@ -23,7 +23,8 @@ class BackupRunner(
     private val prefs: Prefs,
     private val client: FileYardClient,
 ) {
-    data class Progress(val done: Int, val total: Int, val name: String)
+    /** [done] of the [total] items this run has to send; [coverage] counts everything on the phone. */
+    data class Progress(val done: Int, val total: Int, val name: String, val coverage: BackupCoverage)
 
     data class Outcome(
         /** Items whose bytes were actually sent. */
@@ -61,9 +62,8 @@ class BackupRunner(
         if (spaceId.isEmpty()) return Outcome(0, 0, 0, 0, fatal = "no space chosen")
 
         val all = scanner.scan(prefs.includeVideo, prefs.backupFolders)
-        val pending = all.filter {
-            !queue.isUploaded(it.id, it.size) && queue.failures(it.id) < BackupQueue.MAX_ATTEMPTS
-        }
+        val (backedUp, rest) = all.partition { queue.isUploaded(it.id, it.size) }
+        val pending = rest.filter { queue.failures(it.id) < BackupQueue.MAX_ATTEMPTS }
 
         var uploaded = 0
         var settled = 0
@@ -72,7 +72,8 @@ class BackupRunner(
 
         for ((index, item) in pending.withIndex()) {
             if (stopped()) break
-            onProgress(Progress(index, pending.size, item.name))
+            val coverage = BackupCoverage(backedUp.size + uploaded + settled, all.size)
+            onProgress(Progress(index, pending.size, item.name, coverage))
 
             try {
                 val sent = send(spaceId, item)

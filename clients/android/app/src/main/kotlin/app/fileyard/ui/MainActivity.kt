@@ -20,7 +20,10 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Backup
 import androidx.compose.material.icons.outlined.Folder
 import androidx.compose.material.icons.outlined.Sync
+import androidx.compose.material3.Badge
+import androidx.compose.material3.BadgedBox
 import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.Scaffold
@@ -33,6 +36,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.platform.LocalContext
 import androidx.lifecycle.viewmodel.compose.viewModel
+import app.fileyard.backup.BackupStatus
 import app.fileyard.backup.BackupWorker
 import app.fileyard.sync.SyncWorker
 
@@ -163,7 +167,14 @@ private fun App() {
                 NavigationBarItem(
                     selected = current is Screen.Settings,
                     onClick = { vm.openSettings() },
-                    icon = { Icon(Icons.Outlined.Backup, contentDescription = null) },
+                    icon = {
+                        BadgedBox(badge = { if (vm.backupStatus is BackupStatus.Sending) Badge(containerColor = MaterialTheme.colorScheme.primary) }) {
+                            Icon(
+                                Icons.Outlined.Backup,
+                                contentDescription = if (vm.backupStatus is BackupStatus.Sending) "In progress" else null,
+                            )
+                        }
+                    },
                     label = { Text("Backup") },
                 )
             }

@@ -119,8 +119,7 @@ does not: install your certificate authority on the phone, or use `http://`.
 **The server address can come from DNS** (`net/Discovery.kt`): a TXT record at
 `_fileyard.<domain>`, for the domain the network hands out or the one typed. It
 is only ever suggested, since any network can answer the query, and a typed
-domain is looked up before anything is sent to it. Tested on an emulator, with
-the network's domain set by a VPN app; not with one from a real router's DHCP.
+domain is looked up before anything is sent to it.
 
 **The password form is the fallback.** It takes a password once, immediately trades it
 for an app token, and forgets the session. The token is refused by the server on
@@ -151,6 +150,10 @@ backup, or copied off a camera.
 
 **Nothing is marked uploaded before the server has published it**, and a run can
 be stopped at any item. The OS will stop it; that is the ordinary case.
+
+**One backup runs at a time.** The scheduled run and "Back up now" are separate
+jobs that both start when Wi-Fi returns. Side by side they shared upload
+sessions, and each counted failures the other had caused.
 
 **Already-present files are counted separately from uploaded ones.** After a
 reinstall the queue is empty and every file settles by name and size without
@@ -232,7 +235,7 @@ not overlap, and the selected mount/conflict survives rotation.
 - **A provider that cannot perform a remote directory move is stopped as a
   conflict.** FileYard does not emulate the move by deleting and rebuilding the
   tree, because interruption could lose data.
-- **No item-level backup progress in the UI** beyond the notification, and no
-  list of what failed -- the queue records it, nothing displays it yet.
+- **No list of what failed to back up.** The queue records it and the Backup
+  screen's count falls short by it, but nothing names the files yet.
 - **minSdk 29** (Android 10). Older devices are not supported at all, so that
   there is one storage model rather than two.
