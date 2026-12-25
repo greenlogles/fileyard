@@ -20,6 +20,7 @@ import java.util.UUID
 import app.fileyard.Notifications
 import app.fileyard.OpenCache
 import app.fileyard.Prefs
+import app.fileyard.readUpTo
 import app.fileyard.backup.BackupCoverage
 import app.fileyard.backup.BackupLayout
 import app.fileyard.backup.BackupQueue
@@ -887,9 +888,9 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             return@work
         }
         val tree = DocumentTree(getApplication<Application>().contentResolver, Uri.parse(mount.treeUri))
-        val local = tree.scan()[conflict.path]?.let { doc -> tree.open(doc).use { String(it.readNBytes(256 * 1024), Charsets.UTF_8) } }
+        val local = tree.scan()[conflict.path]?.let { doc -> tree.open(doc).use { String(it.readUpTo(256 * 1024), Charsets.UTF_8) } }
         val remotePath = listOf(mount.remoteRoot, conflict.path).filter { it.isNotEmpty() }.joinToString("/")
-        val remote = runCatching { client().open(mount.spaceId, remotePath).use { String(it.byteStream().readNBytes(256 * 1024), Charsets.UTF_8) } }.getOrNull()
+        val remote = runCatching { client().open(mount.spaceId, remotePath).use { String(it.byteStream().readUpTo(256 * 1024), Charsets.UTF_8) } }.getOrNull()
         conflictComparison = ConflictComparison(local, remote, "Markdown preview is limited to 256 KiB per copy.")
     }
 
