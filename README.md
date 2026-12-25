@@ -942,9 +942,21 @@ fileyard import --data /srv/files --db-driver postgres \
   --in dump.json
 ```
 
-The dump carries users, spaces, memberships, grants, public links, invites, app
-tokens, trash, and notifications — everything that cannot be recovered from
-disk. The file index is deliberately excluded and rebuilt by the first scan.
+The dump carries accounts with their two-factor setup, passkeys and single
+sign-on links, spaces and where they are stored, memberships, grants, public
+links, invites, app tokens, trash, file history, notifications, backups and the
+settings from the admin panel. The file index is deliberately excluded and
+rebuilt by the first scan. The audit log, the list of past backup runs and
+signed-in browsers are not carried either.
+
+Two-factor and S3 secrets stay encrypted in the dump, so the new server needs the
+old `secret.key` from the data directory (or the same `FILEYARD_SECRET_KEY`).
+
+**Dumps written by 0.9.0 or earlier are incomplete**: they lack two-factor setup,
+single sign-on links, admin settings, file history, and the storage details of S3
+spaces and attached folders. `fileyard import` still reads them and warns. On
+Postgres this includes the server part of backups made by those versions.
+
 Password and token hashes move verbatim, so **everyone keeps their existing
 password** and every device token keeps working. Import refuses a database that
 already has users.
