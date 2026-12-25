@@ -16,6 +16,11 @@ import androidx.work.PeriodicWorkRequestBuilder
 import androidx.work.WorkManager
 import androidx.work.WorkerParameters
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.withContext
 import app.fileyard.Prefs
 import app.fileyard.net.FileYardClient
@@ -37,13 +42,26 @@ class BackupWorker(context: Context, params: WorkerParameters) :
         val prefs = Prefs(applicationContext)
         if (!prefs.signedIn || !prefs.backupEnabled) return@withContext Result.success()
 
+        // The scheduled run and "Back up now" are separate jobs, and both start
+        // the moment Wi-Fi returns. Two at once share each item's upload session:
+        // one completes it, and the other counts a failure against that photo.
+        if (!running.tryLock()) return@withContext Result.success()
+        try {
+            backUp(prefs)
+        } finally {
+            running.unlock()
+        }
+    }
+
+    private suspend fun backUp(prefs: Prefs): Result {
         setForeground(notification("Backing up", "Looking for new photos"))
 
         val client = FileYardClient(prefs.serverUrl, prefs.token)
         val runner = BackupRunner(applicationContext, prefs, client)
-        try {
+        return try {
             val outcome = runner.run(
                 onProgress = { p ->
+                    setProgressAsync(BackupStatus.dataOf(p))
                     setForegroundAsync(
                         notification("Backing up", "${p.done + 1} of ${p.total}: ${p.name}", p.done, p.total)
                     )
@@ -117,6 +135,7 @@ class BackupWorker(context: Context, params: WorkerParameters) :
         private const val NOTIFICATION_ID = 1
         private const val PERIODIC = "backup-periodic"
         private const val ONCE = "backup-now"
+        private val running = Mutex()
 
         /**
          * Schedules the recurring backup, or cancels it.
@@ -150,6 +169,14 @@ class BackupWorker(context: Context, params: WorkerParameters) :
                     .setConstraints(constraints)
                     .build(),
             )
+        }
+
+        /** The backup under way, if any, whichever way it was started. */
+        fun status(context: Context): Flow<BackupStatus?> {
+            val wm = WorkManager.getInstance(context)
+            fun runs(name: String) = wm.getWorkInfosForUniqueWorkFlow(name)
+                .map { infos -> infos.firstOrNull()?.let { BackupStatus.Run(it.state, it.progress) } }
+            return combine(runs(PERIODIC), runs(ONCE), BackupStatus::of).distinctUntilChanged()
         }
 
         /** Runs a backup now, at the user's request. */

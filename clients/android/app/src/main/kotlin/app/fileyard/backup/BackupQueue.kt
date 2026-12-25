@@ -106,12 +106,6 @@ class BackupQueue(context: Context) {
         db.rawQuery("SELECT failures FROM attempt WHERE media_id = ?", arrayOf(mediaId.toString()))
             .use { if (it.moveToFirst()) it.getInt(0) else 0 }
 
-    /** How many items have ever been uploaded, for the home screen. */
-    fun uploadedCount(): Int =
-        db.rawQuery("SELECT COUNT(*) FROM uploaded", null).use {
-            if (it.moveToFirst()) it.getInt(0) else 0
-        }
-
     /**
      * Items that failed too often to keep retrying every run, with the reason.
      *

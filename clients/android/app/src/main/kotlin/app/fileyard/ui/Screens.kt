@@ -102,6 +102,7 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.LifecycleResumeEffect
 import kotlinx.coroutines.launch
 import app.fileyard.SortBy
+import app.fileyard.backup.BackupStatus
 import app.fileyard.net.Entry
 import app.fileyard.net.Space
 import app.fileyard.sync.Resolution
@@ -279,6 +280,11 @@ fun SettingsScreen(vm: AppViewModel, onRequestPermissions: () -> Unit, onBack: (
     var pickingSpace by remember { mutableStateOf(false) }
     var choosingFolders by remember { mutableStateOf(false) }
     LaunchedEffect(Unit) { vm.loadDeviceFolders() }
+    // Also after the photo permission was answered, which pauses the app.
+    LifecycleResumeEffect(Unit) {
+        vm.loadBackupCoverage()
+        onPauseOrDispose { }
+    }
 
     if (choosingFolders) {
         FolderChooser(
@@ -396,23 +402,48 @@ fun SettingsScreen(vm: AppViewModel, onRequestPermissions: () -> Unit, onBack: (
                 }
 
                 HorizontalDivider()
-                Text(
-                    prefs.lastRun.ifEmpty { "No backup has run yet." },
-                    style = MaterialTheme.typography.bodyMedium,
-                )
-                Text(
-                    "${vm.uploadedCount} item${if (vm.uploadedCount == 1) "" else "s"} backed up from this device.",
-                    style = MaterialTheme.typography.bodySmall,
-                )
+                BackupState(vm, wifiOnly)
                 OutlinedButton(
                     onClick = { onRequestPermissions(); vm.backUpNow() },
-                    enabled = vm.backupEnabled && prefs.backupSpaceId.isNotEmpty(),
+                    enabled = vm.backupEnabled && prefs.backupSpaceId.isNotEmpty() && vm.backupStatus == null,
                 ) { Text("Back up now") }
             }
         }
 
         if (vm.busy) CircularProgressIndicator()
         vm.error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+    }
+}
+
+/** What the backup is doing now, or how the last one ended, and how much of the phone is covered. */
+@Composable
+private fun BackupState(vm: AppViewModel, wifiOnly: Boolean) {
+    val status = vm.backupStatus
+    Text(
+        when (status) {
+            null -> vm.lastBackup.ifEmpty { "No backup has run yet." }
+            BackupStatus.Waiting -> if (wifiOnly) "Waiting for Wi-Fi" else "Waiting for a connection"
+            BackupStatus.Looking -> "Looking for new photos"
+            is BackupStatus.Sending -> "Backing up ${status.current} of ${status.total}"
+        },
+        style = MaterialTheme.typography.bodyMedium,
+    )
+    when (status) {
+        BackupStatus.Looking -> LinearProgressIndicator(Modifier.fillMaxWidth())
+        is BackupStatus.Sending -> {
+            LinearProgressIndicator(
+                progress = { (status.current - 1).toFloat() / status.total },
+                modifier = Modifier.fillMaxWidth(),
+            )
+            Text(status.name, style = MaterialTheme.typography.bodySmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        }
+        else -> Unit
+    }
+    ((status as? BackupStatus.Sending)?.coverage ?: vm.backupCoverage)?.let {
+        Text(
+            "${it.backedUp} of ${it.onPhone} ${if (vm.prefs.includeVideo) "photos and videos" else "photos"} in the chosen folders backed up",
+            style = MaterialTheme.typography.bodySmall,
+        )
     }
 }
 

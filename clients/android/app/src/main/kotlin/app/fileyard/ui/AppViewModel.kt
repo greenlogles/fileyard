@@ -19,7 +19,9 @@ import java.util.UUID
 import app.fileyard.Notifications
 import app.fileyard.OpenCache
 import app.fileyard.Prefs
+import app.fileyard.backup.BackupCoverage
 import app.fileyard.backup.BackupQueue
+import app.fileyard.backup.BackupStatus
 import app.fileyard.backup.BackupWorker
 import app.fileyard.backup.DeviceFolder
 import app.fileyard.backup.MediaScanner
@@ -97,11 +99,17 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         private set
     var entries by mutableStateOf<List<Entry>>(emptyList())
         private set
-    var uploadedCount by mutableStateOf(0)
-        private set
     var storageSummary by mutableStateOf<StorageSummary?>(null)
         private set
     var backupEnabled by mutableStateOf(prefs.backupEnabled)
+        private set
+    /** The backup under way, or null. */
+    var backupStatus by mutableStateOf<BackupStatus?>(null)
+        private set
+    /** Null until counted, and when the photos cannot be read. */
+    var backupCoverage by mutableStateOf<BackupCoverage?>(null)
+        private set
+    var lastBackup by mutableStateOf(prefs.lastRun)
         private set
     /** Null until loaded; empty when the media permission is missing or there is no media. */
     var deviceFolders by mutableStateOf<List<DeviceFolder>?>(null)
@@ -288,11 +296,6 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         val c = client()
         spaces = c.spaces()
         loadStorage(c)
-        uploadedCount = BackupQueue(getApplication()).let { q ->
-            val n = q.uploadedCount()
-            q.close()
-            n
-        }
         if (prefs.backupSpaceId.isEmpty()) {
             // Default to the personal space, which is the one a phone's camera
             // roll belongs in. It may not exist (disabled by the server, or
@@ -600,6 +603,12 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     private val watchedDownloads = mutableSetOf<UUID>()
 
     init {
+        viewModelScope.launch {
+            BackupWorker.status(app).collect {
+                backupStatus = it
+                if (it == null) loadBackupCoverage()
+            }
+        }
         viewModelScope.launch(Dispatchers.IO) {
             try { DownloadWorker.sweep(getApplication()) } catch (_: Exception) {}
         }
@@ -731,6 +740,29 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     fun setIncludeVideo(on: Boolean) {
         prefs.includeVideo = on
         loadDeviceFolders()
+        loadBackupCoverage()
+    }
+
+    /** Counts what is on the phone now, and rereads what the last run recorded. */
+    fun loadBackupCoverage() {
+        lastBackup = prefs.lastRun
+        // A run that cannot succeed turns the backup off.
+        backupEnabled = prefs.backupEnabled
+        viewModelScope.launch {
+            backupCoverage = try {
+                withContext(Dispatchers.IO) {
+                    val items = MediaScanner(getApplication()).scan(prefs.includeVideo, prefs.backupFolders)
+                    val queue = BackupQueue(getApplication())
+                    try {
+                        BackupCoverage(items.count { queue.isUploaded(it.id, it.size) }, items.size)
+                    } finally {
+                        queue.close()
+                    }
+                }.takeIf { it.onPhone > 0 }
+            } catch (_: SecurityException) {
+                null
+            }
+        }
     }
 
     fun loadDeviceFolders() {
@@ -746,6 +778,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     fun chooseBackupFolders(ids: Set<String>) {
         prefs.backupFolders = ids
         backupFolders = ids
+        loadBackupCoverage()
     }
 
     /**
