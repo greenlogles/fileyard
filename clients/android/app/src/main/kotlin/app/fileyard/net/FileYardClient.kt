@@ -475,7 +475,11 @@ class FileYardClient(
         if (token == null) csrf?.let { b.header("X-CSRF-Token", it) }
         b.header("User-Agent", USER_AGENT)
 
-        val res = http.newCall(b.build()).execute()
+        val res = try {
+            http.newCall(b.build()).execute()
+        } catch (e: IOException) {
+            throw ConnectionException(e)
+        }
         if (!res.isSuccessful) {
             var response: JSONObject? = null
             val detail = try {
@@ -490,7 +494,11 @@ class FileYardClient(
     }
 
     private fun json(res: Response): JSONObject = res.use {
-        val text = it.body?.string().orEmpty()
+        val text = try {
+            it.body?.string().orEmpty()
+        } catch (e: IOException) {
+            throw ConnectionException(e)
+        }
         if (text.isEmpty()) JSONObject() else JSONObject(text)
     }
 

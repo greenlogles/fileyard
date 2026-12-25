@@ -242,7 +242,9 @@ not overlap, and the selected mount/conflict survives rotation.
 - **Changing the backup's folders moves only files still on the phone.** The app
   does not keep the date or phone folder of the others, so they stay where they
   are. One arrangement applies to every phone folder.
-- **No list of what failed to back up.** The queue records it and the Backup
-  screen's count falls short by it, but nothing names the files yet.
+- **No list of what failed to back up.** A photo the server refuses, or the phone
+  cannot read, is left out after five tries. The Backup screen counts those and
+  "Back up now" tries them again, but nothing names the files yet. Outages, a
+  full disk and other trouble on the server do not count as tries.
 - **minSdk 29** (Android 10). Older devices are not supported at all, so that
   there is one storage model rather than two.

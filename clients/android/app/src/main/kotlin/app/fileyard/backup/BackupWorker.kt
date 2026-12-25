@@ -15,6 +15,7 @@ import androidx.work.OneTimeWorkRequestBuilder
 import androidx.work.PeriodicWorkRequestBuilder
 import androidx.work.WorkManager
 import androidx.work.WorkerParameters
+import androidx.work.workDataOf
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.combine
@@ -73,6 +74,7 @@ class BackupWorker(context: Context, params: WorkerParameters) :
                     )
                 },
                 stopped = { isStopped },
+                retryGivenUp = inputData.getBoolean(KEY_RETRY, false),
             )
 
             prefs.lastRun = describe(outcome)
@@ -109,9 +111,17 @@ class BackupWorker(context: Context, params: WorkerParameters) :
             if (o.uploaded > 0) add("Backed up ${o.uploaded} item${s(o.uploaded)}")
             // Named as what it was -- a check, not a transfer.
             if (o.settled > 0) add("${o.settled} already on the server")
-            if (o.failed > 0) add("${o.failed} failed")
+            // The one that ended the run is explained below, not counted as a failed photo.
+            val failed = if (o.interrupted != null) o.failed - 1 else o.failed
+            if (failed > 0) add("$failed failed")
+            if (o.givenUp > 0) add("${o.givenUp} left out after failing ${BackupQueue.MAX_ATTEMPTS} times (Back up now tries again)")
         }
-        return if (parts.isEmpty()) "Up to date" else parts.joinToString(", ")
+        val done = parts.joinToString(", ")
+        return when {
+            o.interrupted != null -> listOf(done, "Stopped early: ${o.interrupted}. The next backup carries on.")
+                .filter { it.isNotEmpty() }.joinToString(". ")
+            else -> done.ifEmpty { "Up to date" }
+        }
     }
 
     private fun s(n: Int) = if (n == 1) "" else "s"
@@ -146,6 +156,7 @@ class BackupWorker(context: Context, params: WorkerParameters) :
         private const val NOTIFICATION_ID = 1
         private const val PERIODIC = "backup-periodic"
         private const val ONCE = "backup-now"
+        private const val KEY_RETRY = "retryGivenUp"
         private val running = Mutex()
 
         /**
@@ -190,12 +201,13 @@ class BackupWorker(context: Context, params: WorkerParameters) :
             return combine(runs(PERIODIC), runs(ONCE), BackupStatus::of).distinctUntilChanged()
         }
 
-        /** Runs a backup now, at the user's request. */
+        /** Runs a backup now, at the user's request, including the photos given up on. */
         fun runNow(context: Context, prefs: Prefs) {
             WorkManager.getInstance(context).enqueueUniqueWork(
                 ONCE,
                 ExistingWorkPolicy.KEEP,
                 OneTimeWorkRequestBuilder<BackupWorker>()
+                    .setInputData(workDataOf(KEY_RETRY to true))
                     .setConstraints(
                         Constraints.Builder()
                             .setRequiredNetworkType(

@@ -21,7 +21,7 @@ data class Recorded(val size: Long, val path: String)
  */
 class BackupQueue(context: Context) {
 
-    private val helper = object : SQLiteOpenHelper(context.applicationContext, "backup.db", null, 1) {
+    private val helper = object : SQLiteOpenHelper(context.applicationContext, "backup.db", null, 2) {
         override fun onCreate(db: SQLiteDatabase) {
             db.execSQL(
                 """
@@ -45,7 +45,10 @@ class BackupQueue(context: Context) {
             )
         }
 
-        override fun onUpgrade(db: SQLiteDatabase, old: Int, new: Int) = Unit
+        override fun onUpgrade(db: SQLiteDatabase, old: Int, new: Int) {
+            // Version 1 also counted outages against the photo, and the two cannot be told apart.
+            if (old < 2) db.execSQL("UPDATE attempt SET failures = 0")
+        }
     }
 
     private val db: SQLiteDatabase get() = helper.writableDatabase
@@ -115,6 +118,8 @@ class BackupQueue(context: Context) {
             arrayOf(mediaId, error),
         )
     }
+
+    fun forgetFailures() = db.execSQL("UPDATE attempt SET failures = 0")
 
     fun failures(mediaId: Long): Int =
         db.rawQuery("SELECT failures FROM attempt WHERE media_id = ?", arrayOf(mediaId.toString()))
