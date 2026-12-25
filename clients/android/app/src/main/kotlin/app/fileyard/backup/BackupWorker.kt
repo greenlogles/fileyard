@@ -60,6 +60,12 @@ class BackupWorker(context: Context, params: WorkerParameters) :
         val runner = BackupRunner(applicationContext, prefs, client)
         return try {
             val outcome = runner.run(
+                onMoving = { m ->
+                    setProgressAsync(BackupStatus.dataOf(m))
+                    setForegroundAsync(
+                        notification("Moving files on the server", "${m.done + 1} of ${m.total}", m.done, m.total)
+                    )
+                },
                 onProgress = { p ->
                     setProgressAsync(BackupStatus.dataOf(p))
                     setForegroundAsync(
@@ -95,6 +101,11 @@ class BackupWorker(context: Context, params: WorkerParameters) :
         if (o.fatal != null) return "Stopped: ${o.fatal}"
 
         val parts = buildList {
+            o.rearranged?.let {
+                if (it.moved > 0) add("Moved ${it.moved} file${s(it.moved)} on the server")
+                if (it.missing > 0) add("${it.missing} not found where they were put")
+                if (it.failed > 0) add("${it.failed} could not be moved")
+            }
             if (o.uploaded > 0) add("Backed up ${o.uploaded} item${s(o.uploaded)}")
             // Named as what it was -- a check, not a transfer.
             if (o.settled > 0) add("${o.settled} already on the server")

@@ -5,6 +5,9 @@ import android.content.Context
 import android.database.sqlite.SQLiteDatabase
 import android.database.sqlite.SQLiteOpenHelper
 
+/** What the queue knows of an uploaded item. */
+data class Recorded(val size: Long, val path: String)
+
 /**
  * What has already been sent, and what went wrong with the rest.
  *
@@ -59,6 +62,17 @@ class BackupQueue(context: Context) {
             "SELECT 1 FROM uploaded WHERE media_id = ? AND size = ?",
             arrayOf(mediaId.toString(), size.toString()),
         ).use { it.moveToFirst() }
+
+    /** Where every uploaded item went, by media id. */
+    fun recorded(): Map<Long, Recorded> =
+        db.rawQuery("SELECT media_id, size, path FROM uploaded", null).use {
+            buildMap { while (it.moveToNext()) put(it.getLong(0), Recorded(it.getLong(1), it.getString(2))) }
+        }
+
+    /** Follows a file the server moved. It stays uploaded, also when [new] is empty for "not found". */
+    fun setPath(old: String, new: String) {
+        db.update("uploaded", ContentValues().apply { put("path", new) }, "path = ?", arrayOf(old))
+    }
 
     fun markUploaded(mediaId: Long, size: Long, path: String) {
         db.insertWithOnConflict(

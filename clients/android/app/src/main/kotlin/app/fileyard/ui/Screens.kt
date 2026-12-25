@@ -101,8 +101,11 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.LifecycleResumeEffect
 import kotlinx.coroutines.launch
+import java.time.ZoneId
 import app.fileyard.SortBy
+import app.fileyard.backup.BackupLayout
 import app.fileyard.backup.BackupStatus
+import app.fileyard.backup.DateFolders
 import app.fileyard.net.Entry
 import app.fileyard.net.Space
 import app.fileyard.sync.Resolution
@@ -366,6 +369,7 @@ fun SettingsScreen(vm: AppViewModel, onRequestPermissions: () -> Unit, onBack: (
                     "Where backed-up photos land inside the space, e.g. \"Camera\" or \"Camera-${android.os.Build.MODEL}\" if more than one device backs up here. Leave blank for the default.",
                     style = MaterialTheme.typography.bodySmall,
                 )
+                BackupLayoutSettings(vm, folder)
 
                 Row(
                     Modifier.fillMaxWidth(),
@@ -415,6 +419,67 @@ fun SettingsScreen(vm: AppViewModel, onRequestPermissions: () -> Unit, onBack: (
     }
 }
 
+/** How files are arranged on the server, and the offer to move the ones arranged another way. */
+@Composable
+private fun BackupLayoutSettings(vm: AppViewModel, root: String) {
+    val layout = vm.backupLayout
+    var choosingDates by remember { mutableStateOf(false) }
+    var confirming by remember { mutableStateOf(false) }
+    Row(
+        Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text("Keep the phone's folders", Modifier.weight(1f))
+        Switch(checked = layout.phoneFolders, onCheckedChange = { vm.updateBackupLayout(layout.copy(phoneFolders = it)) })
+    }
+    Row(
+        Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text("Date folders")
+        Box {
+            TextButton(onClick = { choosingDates = true }) { Text(layout.dates.label) }
+            DropdownMenu(expanded = choosingDates, onDismissRequest = { choosingDates = false }) {
+                DateFolders.entries.forEach { dates ->
+                    DropdownMenuItem(
+                        text = { Text(dates.label) },
+                        onClick = {
+                            vm.updateBackupLayout(layout.copy(dates = dates))
+                            choosingDates = false
+                        },
+                    )
+                }
+            }
+        }
+    }
+    val example = layout.folder(root, "Pictures/Telegram/", System.currentTimeMillis(), ZoneId.systemDefault())
+    Text("A photo from Pictures/Telegram taken today goes to $example", style = MaterialTheme.typography.bodySmall)
+
+    val count = vm.misplacedBackups
+    if (count > 0 && vm.backupEnabled && vm.backupStatus == null) {
+        val files = if (count == 1) "1 file" else "$count files"
+        Text("$files already on the server ${if (count == 1) "is" else "are"} arranged another way.", style = MaterialTheme.typography.bodySmall)
+        OutlinedButton(onClick = { confirming = true }) { Text("Move to the new folders") }
+        if (confirming) {
+            AlertDialog(
+                onDismissRequest = { confirming = false },
+                title = { Text("Move $files?") },
+                text = {
+                    Text(
+                        "The server moves them in ${vm.prefs.backupSpaceName}, without uploading anything again. Folders left empty go to the trash.\n\n" +
+                            "Share links to single files that move stop working.\n\n" +
+                            "Files that are no longer on this phone stay where they are.",
+                    )
+                },
+                confirmButton = { TextButton(onClick = { confirming = false; vm.rearrangeBackups() }) { Text("Move") } },
+                dismissButton = { TextButton(onClick = { confirming = false }) { Text("Cancel") } },
+            )
+        }
+    }
+}
+
 /** What the backup is doing now, or how the last one ended, and how much of the phone is covered. */
 @Composable
 private fun BackupState(vm: AppViewModel, wifiOnly: Boolean) {
@@ -424,12 +489,17 @@ private fun BackupState(vm: AppViewModel, wifiOnly: Boolean) {
             null -> vm.lastBackup.ifEmpty { "No backup has run yet." }
             BackupStatus.Waiting -> if (wifiOnly) "Waiting for Wi-Fi" else "Waiting for a connection"
             BackupStatus.Looking -> "Looking for new photos"
+            is BackupStatus.Moving -> "Moving file ${status.current} of ${status.total} on the server"
             is BackupStatus.Sending -> "Backing up ${status.current} of ${status.total}"
         },
         style = MaterialTheme.typography.bodyMedium,
     )
     when (status) {
         BackupStatus.Looking -> LinearProgressIndicator(Modifier.fillMaxWidth())
+        is BackupStatus.Moving -> LinearProgressIndicator(
+            progress = { (status.current - 1).toFloat() / status.total },
+            modifier = Modifier.fillMaxWidth(),
+        )
         is BackupStatus.Sending -> {
             LinearProgressIndicator(
                 progress = { (status.current - 1).toFloat() / status.total },

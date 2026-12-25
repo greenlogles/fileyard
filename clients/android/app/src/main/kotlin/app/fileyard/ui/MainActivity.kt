@@ -168,10 +168,11 @@ private fun App() {
                     selected = current is Screen.Settings,
                     onClick = { vm.openSettings() },
                     icon = {
-                        BadgedBox(badge = { if (vm.backupStatus is BackupStatus.Sending) Badge(containerColor = MaterialTheme.colorScheme.primary) }) {
+                        val backingUp = vm.backupStatus is BackupStatus.Sending || vm.backupStatus is BackupStatus.Moving
+                        BadgedBox(badge = { if (backingUp) Badge(containerColor = MaterialTheme.colorScheme.primary) }) {
                             Icon(
                                 Icons.Outlined.Backup,
-                                contentDescription = if (vm.backupStatus is BackupStatus.Sending) "In progress" else null,
+                                contentDescription = if (backingUp) "In progress" else null,
                             )
                         }
                     },

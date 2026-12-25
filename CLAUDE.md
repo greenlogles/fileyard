@@ -771,7 +771,7 @@ job that installs them, uploads a debug APK as an artifact, and on a tag builds
 the signed `fileyard-android.apk` for the release. See
 `clients/android/README.md`.
 
-Five things there are load-bearing:
+Six things there are load-bearing:
 
 - **Sign-in goes through the browser** (`net/BrowserSignIn.kt`); the email and
   password form is the fallback for older servers and phones without a browser.
@@ -790,6 +790,12 @@ Five things there are load-bearing:
   with no transfer; reporting that as "backed up 4,000 items" is the kind of
   confident wrong number that costs the user's trust in every other number on
   the screen.
+- **The backup's folder layout may change under files already sent**
+  (`backup/BackupLayout.kt`). A new upload is first looked for under every
+  layout, or a reinstall that starts with another one sends the whole camera
+  roll again. A moved file gets its phone name back for the same reason. An
+  install that backed up before the choice existed keeps its old layout, and
+  files move only when the user asks.
 
 Its `ProtocolTest` runs against a **real server** (`FILEYARD_TEST_URL`, skipped
 without it) rather than a fake. That is what caught `POST /folder`: the spec

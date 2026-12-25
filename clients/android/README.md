@@ -12,9 +12,13 @@ toolchain, or a second runtime to the APK.
 
 ## What it does
 
-- **Camera-roll backup.** Every photo and video, into `Camera/<year>/<month>/`
-  in a space you choose, under WorkManager with a data-sync foreground service.
+- **Camera-roll backup.** Every photo and video, into a space you choose, under
+  WorkManager with a data-sync foreground service.
   Uploads are resumable and survive the process being killed mid-file.
+- **A choice of folders for the backup.** By default the phone's own folders are
+  repeated, with year and month inside: `Camera/Pictures/Telegram/2026/08/`. The
+  phone's folders can be left out, and the date can be a year, a month, a day or
+  nothing. After a change the app offers to move what is already on the server.
 - **Browsing.** Spaces, folders, server-rendered thumbnails, and tapping a file
   saves it to Downloads.
 - **ZFS snapshots.** For spaces the server attaches with `snapshots=1`:
@@ -235,6 +239,9 @@ not overlap, and the selected mount/conflict survives rotation.
 - **A provider that cannot perform a remote directory move is stopped as a
   conflict.** FileYard does not emulate the move by deleting and rebuilding the
   tree, because interruption could lose data.
+- **Changing the backup's folders moves only files still on the phone.** The app
+  does not keep the date or phone folder of the others, so they stay where they
+  are. One arrangement applies to every phone folder.
 - **No list of what failed to back up.** The queue records it and the Backup
   screen's count falls short by it, but nothing names the files yet.
 - **minSdk 29** (Android 10). Older devices are not supported at all, so that
