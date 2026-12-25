@@ -5,6 +5,7 @@ import android.provider.MediaStore
 import android.util.Log
 import app.fileyard.Prefs
 import app.fileyard.net.ApiException
+import app.fileyard.net.ConnectionException
 import app.fileyard.net.FileYardClient
 import app.fileyard.net.Uploader
 import java.io.IOException
@@ -46,6 +47,10 @@ class BackupRunner(
         val skipped: Int,
         val failed: Int,
         val rearranged: Rearranger.Outcome? = null,
+        /** Left out because they failed too often. */
+        val givenUp: Int = 0,
+        /** Why the run ended early, when a later one may do better. */
+        val interrupted: String? = null,
         /** Set when the run stopped for a reason no retry will fix. */
         val fatal: String? = null,
     )
@@ -59,6 +64,7 @@ class BackupRunner(
         onMoving: (Moving) -> Unit,
         onProgress: (Progress) -> Unit,
         stopped: () -> Boolean,
+        retryGivenUp: Boolean = false,
     ): Outcome {
         val spaceId = prefs.backupSpaceId
         if (spaceId.isEmpty()) return Outcome(0, 0, 0, 0, fatal = "no space chosen")
@@ -73,12 +79,16 @@ class BackupRunner(
 
         val all = scanner.scan(prefs.includeVideo, prefs.backupFolders)
         val (backedUp, rest) = all.partition { queue.isUploaded(it.id, it.size) }
+        if (retryGivenUp) queue.forgetFailures()
         val pending = rest.filter { queue.failures(it.id) < BackupQueue.MAX_ATTEMPTS }
 
         var uploaded = 0
         var settled = 0
         var failed = 0
         val skipped = all.size - pending.size
+        var givenUp = rest.size - pending.size
+        var interrupted: String? = null
+        val failures = Failures { spaceAnswers(spaceId) }
 
         for ((index, item) in pending.withIndex()) {
             if (stopped()) break
@@ -89,8 +99,10 @@ class BackupRunner(
                 val sent = send(spaceId, remote, item)
                 queue.markUploaded(item.id, item.size, sent.path)
                 if (sent.transferred) uploaded++ else settled++
-            } catch (e: ApiException) {
-                if (e.isUnauthorized) {
+                failures.succeeded()
+            } catch (e: Exception) {
+                if (e !is ApiException && e !is IOException) throw e
+                if (e is ApiException && e.isUnauthorized) {
                     // The token was revoked or expired. Retrying is pointless
                     // and hammers the server while the user is told nothing.
                     return Outcome(
@@ -98,17 +110,32 @@ class BackupRunner(
                         fatal = TOKEN_REJECTED,
                     )
                 }
-                failed++
-                queue.recordFailure(item.id, e.message.orEmpty())
                 Log.w(TAG, "upload ${item.name} failed", e)
-            } catch (e: IOException) {
                 failed++
-                queue.recordFailure(item.id, e.message.orEmpty())
-                Log.w(TAG, "upload ${item.name} failed", e)
+                when (failures.judge(e)) {
+                    Failures.Verdict.COUNT -> {
+                        queue.recordFailure(item.id, e.message.orEmpty())
+                        if (queue.failures(item.id) >= BackupQueue.MAX_ATTEMPTS) givenUp++
+                    }
+                    Failures.Verdict.TRY_LATER -> Unit
+                    Failures.Verdict.STOP -> {
+                        interrupted = if (e is ConnectionException) "the server could not be reached" else e.message
+                        break
+                    }
+                }
             }
         }
 
-        return Outcome(uploaded, settled, skipped, failed, rearranged)
+        return Outcome(uploaded, settled, skipped, failed, rearranged, givenUp, interrupted)
+    }
+
+    private fun spaceAnswers(spaceId: String): Boolean = try {
+        client.list(spaceId, "", limit = 1)
+        true
+    } catch (_: ApiException) {
+        false
+    } catch (_: IOException) {
+        false
     }
 
     private fun rearrange(

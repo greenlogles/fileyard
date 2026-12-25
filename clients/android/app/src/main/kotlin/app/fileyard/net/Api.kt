@@ -1,5 +1,6 @@
 package app.fileyard.net
 
+import java.io.IOException
 import org.json.JSONObject
 
 /**
@@ -191,6 +192,9 @@ sealed interface SignIn {
      */
     data class TwoFactorRequired(val challenge: String) : SignIn
 }
+
+/** The request got no answer, as opposed to a failure to read the file being sent. */
+class ConnectionException(cause: IOException) : IOException(cause.message, cause)
 
 /**
  * A response the server refused.
