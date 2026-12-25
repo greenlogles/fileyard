@@ -1,37 +1,13 @@
 package app.fileyard.backup
 
-import java.time.Instant
-import java.time.ZoneId
-import java.time.format.DateTimeFormatter
-
 /**
- * Where a photo lands in the space.
+ * What a photo is called in the space.
  *
  * Pure, and free of `android.*`, so the rules below are tested rather than
  * asserted.
  */
 object Naming {
-    private val YEAR = DateTimeFormatter.ofPattern("yyyy")
-    private val MONTH = DateTimeFormatter.ofPattern("MM")
-
-    /**
-     * `Camera/2026/08/IMG_0001.jpg`.
-     *
-     * Dated folders rather than one flat directory: a flat camera roll is tens
-     * of thousands of entries, which is slow to list on the server and useless
-     * to a human browsing it. The date is the local one at [zone], because a
-     * photo taken at 11pm belongs to that evening in the user's head and not
-     * to the next day in UTC.
-     */
-    fun remotePath(folder: String, takenAt: Long, name: String, zone: ZoneId = ZoneId.systemDefault()): String {
-        val at = Instant.ofEpochMilli(takenAt).atZone(zone)
-        val trimmed = folder.trim('/')
-        val root = trimmed.ifEmpty { "Camera" }
-        val dir = "$root/${YEAR.format(at)}/${MONTH.format(at)}"
-        return "$dir/${sanitize(name)}"
-    }
-
-    /** The directory part of [remotePath], for creating it up front. */
+    /** The directory part of a path, empty at the root. */
     fun folderOf(path: String): String = path.substringBeforeLast('/', "")
 
     /**
@@ -77,4 +53,7 @@ object Naming {
             n++
         }
     }
+
+    /** A name nothing has, not even a file of the same size: two files must not become one. */
+    fun freeName(name: String, taken: Map<String, Long>): String = uniqueName(name, Long.MIN_VALUE, taken)
 }

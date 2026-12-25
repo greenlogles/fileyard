@@ -35,4 +35,10 @@ class BackupStatusTest {
         assertEquals(sending, BackupStatus.of(Run(State.RUNNING, progress), Run(State.ENQUEUED, Data.EMPTY)))
         assertEquals(sending, BackupStatus.of(Run(State.RUNNING, progress), Run(State.RUNNING, Data.EMPTY)))
     }
+
+    @Test
+    fun `rearranging is told apart from sending`() {
+        val moving = Run(State.RUNNING, BackupStatus.dataOf(BackupRunner.Moving(3, 120)))
+        assertEquals(BackupStatus.Moving(4, 120), BackupStatus.of(idle, moving))
+    }
 }

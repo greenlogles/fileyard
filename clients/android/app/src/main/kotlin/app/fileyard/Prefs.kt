@@ -2,6 +2,8 @@ package app.fileyard
 
 import android.content.Context
 import android.content.SharedPreferences
+import app.fileyard.backup.BackupLayout
+import app.fileyard.backup.DateFolders
 
 /**
  * Everything the app remembers between launches.
@@ -54,9 +56,36 @@ class Prefs(context: Context) {
         get() = sp.getString(BACKUP_FOLDER, "Camera").orEmpty()
         set(v) = sp.edit().putString(BACKUP_FOLDER, v).apply()
 
+    /**
+     * How the media is arranged under [backupFolder]. A backup that ran before
+     * there was a choice keeps the arrangement it has.
+     */
+    var backupLayout: BackupLayout
+        get() {
+            val dates = DateFolders.entries.firstOrNull { it.name == sp.getString(BACKUP_DATES, null) }
+            return when {
+                dates != null -> BackupLayout(sp.getBoolean(BACKUP_PHONE_FOLDERS, true), dates)
+                backupEnabled || lastRun.isNotEmpty() -> BackupLayout.ORIGINAL
+                else -> BackupLayout.DEFAULT
+            }
+        }
+        set(v) = sp.edit()
+            .putString(BACKUP_DATES, v.dates.name)
+            .putBoolean(BACKUP_PHONE_FOLDERS, v.phoneFolders)
+            .apply()
+
+    /** Asked to move what is on the server into [backupLayout], and not finished. */
+    var rearrangeBackup: Boolean
+        get() = sp.getBoolean(REARRANGE_BACKUP, false)
+        set(v) = sp.edit().putBoolean(REARRANGE_BACKUP, v).apply()
+
     var backupEnabled: Boolean
         get() = sp.getBoolean(BACKUP_ENABLED, false)
-        set(v) = sp.edit().putBoolean(BACKUP_ENABLED, v).apply()
+        set(v) {
+            // Written down first: once this is on, no stored layout means the original one.
+            if (v) backupLayout = backupLayout
+            sp.edit().putBoolean(BACKUP_ENABLED, v).apply()
+        }
 
     /**
      * Default on. A camera roll is tens of gigabytes and the person who spends
@@ -125,6 +154,7 @@ class Prefs(context: Context) {
         sp.edit()
             .remove(TOKEN)
             .remove(USERNAME)
+            .remove(REARRANGE_BACKUP)
             .putBoolean(BACKUP_ENABLED, false)
             .apply()
     }
@@ -142,6 +172,9 @@ class Prefs(context: Context) {
         const val INCLUDE_VIDEO = "includeVideo"
         const val LAST_RUN = "lastRun"
         const val BACKUP_FOLDERS = "backupFolders"
+        const val BACKUP_DATES = "backupDates"
+        const val BACKUP_PHONE_FOLDERS = "backupPhoneFolders"
+        const val REARRANGE_BACKUP = "rearrangeBackup"
         const val LAST_SPACE = "lastSpaceId"
         const val SORT_BY = "sortBy"
         const val SORT_DESC = "sortDescending"

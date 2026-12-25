@@ -7,6 +7,7 @@ import androidx.compose.runtime.setValue
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -20,12 +21,14 @@ import app.fileyard.Notifications
 import app.fileyard.OpenCache
 import app.fileyard.Prefs
 import app.fileyard.backup.BackupCoverage
+import app.fileyard.backup.BackupLayout
 import app.fileyard.backup.BackupQueue
 import app.fileyard.backup.BackupStatus
 import app.fileyard.backup.BackupWorker
 import app.fileyard.backup.DeviceFolder
 import app.fileyard.backup.MediaScanner
 import app.fileyard.backup.Naming
+import app.fileyard.backup.misplacedBackups
 import app.fileyard.net.ApiException
 import app.fileyard.net.FileYardClient
 import app.fileyard.net.Entry
@@ -109,6 +112,12 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     /** Null until counted, and when the photos cannot be read. */
     var backupCoverage by mutableStateOf<BackupCoverage?>(null)
         private set
+    var backupLayout by mutableStateOf(prefs.backupLayout)
+        private set
+    /** How many files on the server are not where [backupLayout] would put them. */
+    var misplacedBackups by mutableStateOf(0)
+        private set
+    private var counting: Job? = null
     var lastBackup by mutableStateOf(prefs.lastRun)
         private set
     /** Null until loaded; empty when the media permission is missing or there is no media. */
@@ -723,6 +732,8 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     fun setBackupSpace(space: Space) {
         prefs.backupSpaceId = space.id
         prefs.backupSpaceName = space.name
+        // It was asked for in the other space.
+        prefs.rearrangeBackup = false
         reschedule()
     }
 
@@ -748,6 +759,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         lastBackup = prefs.lastRun
         // A run that cannot succeed turns the backup off.
         backupEnabled = prefs.backupEnabled
+        countMisplacedBackups()
         viewModelScope.launch {
             backupCoverage = try {
                 withContext(Dispatchers.IO) {
@@ -788,6 +800,39 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
      */
     fun setBackupFolder(folder: String) {
         prefs.backupFolder = folder
+        // Not on every letter of a name being typed.
+        countMisplacedBackups(after = 500)
+    }
+
+    fun updateBackupLayout(layout: BackupLayout) {
+        prefs.backupLayout = layout
+        backupLayout = layout
+        countMisplacedBackups()
+    }
+
+    private fun countMisplacedBackups(after: Long = 0) {
+        counting?.cancel()
+        counting = viewModelScope.launch {
+            delay(after)
+            misplacedBackups = try {
+                withContext(Dispatchers.IO) {
+                    val queue = BackupQueue(getApplication())
+                    try {
+                        misplacedBackups(prefs, MediaScanner(getApplication()), queue).size
+                    } finally {
+                        queue.close()
+                    }
+                }
+            } catch (_: SecurityException) {
+                0
+            }
+        }
+    }
+
+    /** Moves what is already on the server into [backupLayout], then backs up as usual. */
+    fun rearrangeBackups() {
+        prefs.rearrangeBackup = true
+        backUpNow()
     }
 
     fun openSettings() { screen = Screen.Settings }

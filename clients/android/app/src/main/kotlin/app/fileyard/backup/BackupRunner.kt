@@ -23,6 +23,9 @@ class BackupRunner(
     private val prefs: Prefs,
     private val client: FileYardClient,
 ) {
+    /** File [done] of the [total] being rearranged on the server, before anything is sent. */
+    data class Moving(val done: Int, val total: Int)
+
     /** [done] of the [total] items this run has to send; [coverage] counts everything on the phone. */
     data class Progress(val done: Int, val total: Int, val name: String, val coverage: BackupCoverage)
 
@@ -42,6 +45,7 @@ class BackupRunner(
         val settled: Int,
         val skipped: Int,
         val failed: Int,
+        val rearranged: Rearranger.Outcome? = null,
         /** Set when the run stopped for a reason no retry will fix. */
         val fatal: String? = null,
     )
@@ -51,15 +55,21 @@ class BackupRunner(
     private val uploader = Uploader(client)
     private val resolver = context.contentResolver
 
-    private val createdFolders = mutableSetOf<String>()
-    private val folderContents = mutableMapOf<String, MutableMap<String, Long>>()
-
     suspend fun run(
+        onMoving: (Moving) -> Unit,
         onProgress: (Progress) -> Unit,
         stopped: () -> Boolean,
     ): Outcome {
         val spaceId = prefs.backupSpaceId
         if (spaceId.isEmpty()) return Outcome(0, 0, 0, 0, fatal = "no space chosen")
+
+        val remote = RemoteFolders(client, spaceId)
+        val rearranged = try {
+            if (prefs.rearrangeBackup) rearrange(spaceId, remote, onMoving, stopped) else null
+        } catch (e: ApiException) {
+            if (!e.isUnauthorized) throw e
+            return Outcome(0, 0, 0, 0, fatal = TOKEN_REJECTED)
+        }
 
         val all = scanner.scan(prefs.includeVideo, prefs.backupFolders)
         val (backedUp, rest) = all.partition { queue.isUploaded(it.id, it.size) }
@@ -76,7 +86,7 @@ class BackupRunner(
             onProgress(Progress(index, pending.size, item.name, coverage))
 
             try {
-                val sent = send(spaceId, item)
+                val sent = send(spaceId, remote, item)
                 queue.markUploaded(item.id, item.size, sent.path)
                 if (sent.transferred) uploaded++ else settled++
             } catch (e: ApiException) {
@@ -84,8 +94,8 @@ class BackupRunner(
                     // The token was revoked or expired. Retrying is pointless
                     // and hammers the server while the user is told nothing.
                     return Outcome(
-                        uploaded, settled, skipped, failed,
-                        fatal = "the server rejected this device's token",
+                        uploaded, settled, skipped, failed, rearranged,
+                        fatal = TOKEN_REJECTED,
                     )
                 }
                 failed++
@@ -98,31 +108,46 @@ class BackupRunner(
             }
         }
 
-        return Outcome(uploaded, settled, skipped, failed)
+        return Outcome(uploaded, settled, skipped, failed, rearranged)
+    }
+
+    private fun rearrange(
+        spaceId: String,
+        remote: RemoteFolders,
+        onMoving: (Moving) -> Unit,
+        stopped: () -> Boolean,
+    ): Rearranger.Outcome {
+        val files = misplacedBackups(prefs, scanner, queue)
+        val outcome = Rearranger(client, spaceId, remote, queue::setPath)
+            .run(files, { onMoving(Moving(it, files.size)) }, stopped)
+        // An interrupted one carries on in the next run.
+        if (outcome.finished) prefs.rearrangeBackup = false
+        return outcome
     }
 
     /** Where an item ended up, and whether its bytes had to be sent. */
     private data class Sent(val path: String, val transferred: Boolean)
 
-    private fun send(spaceId: String, item: MediaItem): Sent {
-        val desired = Naming.remotePath(prefs.backupFolder, item.takenAt, item.name)
-        val folder = Naming.folderOf(desired)
+    private fun send(spaceId: String, remote: RemoteFolders, item: MediaItem): Sent {
+        val layout = prefs.backupLayout
+        val name = Naming.sanitize(item.name)
 
-        if (createdFolders.add(folder)) {
-            client.createFolder(spaceId, folder)
-        }
-        val contents = folderContents.getOrPut(folder) {
-            client.listAll(spaceId, folder).associate { it.name to it.size }.toMutableMap()
+        // Already there at the same size, in this layout or an earlier one. This
+        // is a reinstall, or a queue that was cleared: settle it rather than
+        // sending the bytes again.
+        for (candidate in listOf(layout) + (BackupLayout.ALL - layout)) {
+            val folder = candidate.folder(prefs.backupFolder, item)
+            val contents = remote.contents(folder)
+            val same = Naming.uniqueName(name, item.size, contents)
+            if (contents[same] == item.size) return Sent("$folder/$same", transferred = false)
         }
 
-        val name = Naming.uniqueName(desired.substringAfterLast('/'), item.size, contents)
-        val path = "$folder/$name"
-
-        // Already there at the same size. This is a reinstall, or a queue that
-        // was cleared: settle it rather than sending the bytes again.
-        if (contents[name] == item.size) {
-            return Sent(path, transferred = false)
-        }
+        val folder = layout.folder(prefs.backupFolder, item)
+        remote.create(folder)
+        val contents = remote.contents(folder)
+        val free = Naming.uniqueName(name, item.size, contents)
+        val path = "$folder/$free"
+        if (contents[free] == item.size) return Sent(path, transferred = false)
 
         uploader.upload(
             spaceId = spaceId,
@@ -132,7 +157,7 @@ class BackupRunner(
             onSession = { queue.setSession(item.id, it) },
             open = { openOriginal(item) },
         )
-        contents[name] = item.size
+        contents[free] = item.size
         return Sent(path, transferred = true)
     }
 
@@ -161,5 +186,16 @@ class BackupRunner(
 
     private companion object {
         const val TAG = "FileYardBackup"
+        const val TOKEN_REJECTED = "the server rejected this device's token"
     }
+}
+
+/** What moving to the current layout would move. Includes folders and videos no longer chosen for backup. */
+fun misplacedBackups(prefs: Prefs, scanner: MediaScanner, queue: BackupQueue): List<Misplaced> {
+    val layout = prefs.backupLayout
+    val root = prefs.backupFolder
+    val items = scanner.scan(includeVideo = true).map {
+        Placement(it.id, it.size, layout.folder(root, it), Naming.sanitize(it.name))
+    }
+    return misplaced(items, queue.recorded())
 }
