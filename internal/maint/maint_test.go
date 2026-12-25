@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"runtime"
+	"slices"
 	"strings"
 	"testing"
 
@@ -157,6 +158,7 @@ func TestImportAcceptsVersionOneAndRestoresLegacyTokenScope(t *testing.T) {
 		t.Fatal(err)
 	}
 	old["version"] = float64(1)
+	delete(old, "loginAllowlist")
 	for _, raw := range old["appTokens"].([]any) {
 		delete(raw.(map[string]any), "scopes")
 	}
@@ -269,5 +271,166 @@ func TestImportAcceptsBackupsFromBeforeTheEmailSetting(t *testing.T) {
 		if got != tc.want {
 			t.Errorf("email_alerts = %d, want %d", got, tc.want)
 		}
+	}
+}
+
+// Every table and column is either dumped or excluded with a reason. Second
+// factors, single sign-on links and S3 settings were once simply missing.
+func TestDumpAccountsForTheWholeSchema(t *testing.T) {
+	ctx := context.Background()
+	d := dbtest.Open(t)
+	query := `SELECT name FROM sqlite_master WHERE type = 'table'`
+	if dbtest.IsPostgres() {
+		query = `SELECT table_name FROM information_schema.tables WHERE table_schema = current_schema()`
+	}
+	rows, err := d.QueryContext(ctx, query)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tables := map[string]bool{}
+	for rows.Next() {
+		var name string
+		if err := rows.Scan(&name); err != nil {
+			t.Fatal(err)
+		}
+		if !strings.HasPrefix(name, "sqlite_") && !strings.Contains(name, "_fts") {
+			tables[name] = true
+		}
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		t.Fatal(err)
+	}
+	if !tables["users"] {
+		t.Fatal("the schema query found no users table")
+	}
+
+	dumped := map[string][]string{}
+	for _, spec := range tableSpecs() {
+		dumped[spec.name] = spec.columns
+	}
+	for table := range tables {
+		columns, ok := dumped[table]
+		if !ok {
+			if notDumped[table] == "" {
+				t.Errorf("table %s is neither dumped nor listed in notDumped", table)
+			}
+			continue
+		}
+		r, err := d.QueryContext(ctx, `SELECT * FROM `+table+` LIMIT 0`)
+		if err != nil {
+			t.Fatal(err)
+		}
+		actual, err := r.Columns()
+		r.Close()
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, c := range actual {
+			if !slices.Contains(columns, c) && notDumped[table+"."+c] == "" {
+				t.Errorf("column %s.%s is neither dumped nor listed in notDumped", table, c)
+			}
+		}
+	}
+	for name := range notDumped {
+		if table, _, _ := strings.Cut(name, "."); !tables[table] {
+			t.Errorf("notDumped names %s, which does not exist", name)
+		}
+	}
+}
+
+func seedSecurityAndStorage(t *testing.T, d *db.DB) {
+	t.Helper()
+	for _, q := range []string{
+		`UPDATE users SET must_change_password = 1`,
+		`INSERT INTO user_2fa (user_id, method, totp_secret, last_counter, confirmed_at, created_at) VALUES ('u1', 'totp', 'sealed', 59000000, 1, 1)`,
+		`INSERT INTO recovery_codes (id, user_id, code_hash, created_at) VALUES ('r1', 'u1', 'h', 1)`,
+		`INSERT INTO oidc_identities (issuer, subject, user_id, created_at) VALUES ('https://idp', 's', 'u1', 1)`,
+		`INSERT INTO settings (key, value, updated_at, updated_by) VALUES ('rescan-interval', '1h', 1, 'u1')`,
+		`DELETE FROM login_allowlist`,
+		`INSERT INTO login_allowlist (cidr, created_at) VALUES ('203.0.113.0/24', 1700000000000)`,
+		`INSERT INTO invites (id, token_hash, email, created_by, created_at, expires_at) VALUES ('i1', 'h', 'n@b.com', 'u1', 1, 2)`,
+		`INSERT INTO invite_shares (id, invite_id, space_id, role, created_by) VALUES ('is1', 'i1', 'sp1', 'viewer', 'u1')`,
+		`INSERT INTO email_verifications (id, user_id, token_hash, created_at, expires_at) VALUES ('v1', 'u1', 'h', 1, 2)`,
+		`INSERT INTO spaces (id, slug, name, owner_id, created_at, updated_at, versioning, backend, s3_bucket, s3_secret_key, s3_path_style)
+			VALUES ('s3', 'bucket', 'Bucket', 'u1', 1, 1, 0, 's3', 'photos', 'sealed-s3', 0)`,
+		`INSERT INTO spaces (id, slug, name, owner_id, created_at, updated_at, origin, disk_path, attach_entry, missing_since)
+			VALUES ('at', 'nas', 'NAS', 'u1', 1, 1, 'discovered', '/shares/nas', '/shares/*', 5)`,
+		`INSERT INTO file_versions (id, space_id, path, rel_path, size, created_at, created_by) VALUES ('fv1', 'sp1', 'a.txt', 'versions/a', 3, 1, 'u1')`,
+	} {
+		if _, err := d.ExecContext(context.Background(), q); err != nil {
+			t.Fatalf("%s: %v", q, err)
+		}
+	}
+}
+
+func TestRoundTripKeepsSecurityAndStorage(t *testing.T) {
+	ctx := context.Background()
+	src, dst := dbtest.Open(t), dbtest.Open(t)
+	seed(t, src)
+	seedSecurityAndStorage(t, src)
+
+	var first, second bytes.Buffer
+	if _, err := Export(ctx, src, &first); err != nil {
+		t.Fatal(err)
+	}
+	res, err := Import(ctx, dst, bytes.NewReader(first.Bytes()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Incomplete {
+		t.Error("a current dump is reported as incomplete")
+	}
+	if _, err := Export(ctx, dst, &second); err != nil {
+		t.Fatal(err)
+	}
+	created := regexp.MustCompile(`"createdAt": "[^"]*"`)
+	if a, b := created.ReplaceAllString(first.String(), ""), created.ReplaceAllString(second.String(), ""); a != b {
+		t.Errorf("exporting the imported database gives a different dump:\n%s\n---\n%s", a, b)
+	}
+
+	for query, want := range map[string]string{
+		`SELECT method || totp_secret FROM user_2fa`:                               "totpsealed",
+		`SELECT code_hash FROM recovery_codes`:                                     "h",
+		`SELECT user_id FROM oidc_identities`:                                      "u1",
+		`SELECT value FROM settings`:                                               "1h",
+		`SELECT cidr FROM login_allowlist`:                                         "203.0.113.0/24",
+		`SELECT must_change_password FROM users`:                                   "1",
+		`SELECT backend || s3_bucket || s3_secret_key FROM spaces WHERE id = 's3'`: "s3photossealed-s3",
+		`SELECT s3_path_style FROM spaces WHERE id = 's3'`:                         "0",
+		`SELECT origin || disk_path || attach_entry FROM spaces WHERE id = 'at'`:   "discovered/shares/nas/shares/*",
+		`SELECT COALESCE(missing_since, 0) FROM spaces WHERE id = 'at'`:            "0",
+		`SELECT rel_path FROM file_versions`:                                       "versions/a",
+		`SELECT role FROM invite_shares`:                                           "viewer",
+		`SELECT count(*) FROM email_verifications`:                                 "1",
+	} {
+		var got string
+		if err := dst.QueryRowContext(ctx, query).Scan(&got); err != nil || got != want {
+			t.Errorf("%s = %q (%v), want %q", query, got, err, want)
+		}
+	}
+}
+
+// A version 2 dump has none of the newer columns, and they are NOT NULL.
+func TestImportAcceptsVersionTwoAndSaysItIsIncomplete(t *testing.T) {
+	ctx := context.Background()
+	d := dbtest.Open(t)
+	dump := `{"version": 2,
+		"users": [{"id": "u1", "email": "a@b.com", "email_lower": "a@b.com", "display_name": "A", "password_hash": "h",
+			"is_admin": 1, "disabled": 0, "created_at": 1, "updated_at": 1, "quota_bytes": 0, "email_verify_pending": 0}],
+		"spaces": [{"id": "s1", "slug": "a", "name": "A", "owner_id": "u1", "is_personal": 1, "created_at": 1, "updated_at": 1, "scanned_at": null}]}`
+	res, err := Import(ctx, d, strings.NewReader(dump))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !res.Incomplete {
+		t.Error("an old dump is not reported as incomplete")
+	}
+	var backend, origin string
+	if err := d.QueryRowContext(ctx, `SELECT backend, origin FROM spaces`).Scan(&backend, &origin); err != nil {
+		t.Fatal(err)
+	}
+	if backend != "local" || origin != "created" {
+		t.Errorf("space imported as %s/%s, want local/created", backend, origin)
 	}
 }

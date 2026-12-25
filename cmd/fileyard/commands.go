@@ -4,13 +4,16 @@ import (
 	"context"
 	"flag"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
+	"slices"
 	"time"
 
 	"github.com/greenlogles/fileyard/internal/config"
 	"github.com/greenlogles/fileyard/internal/db"
 	"github.com/greenlogles/fileyard/internal/maint"
+	"github.com/greenlogles/fileyard/internal/secret"
 )
 
 // runCommand dispatches the maintenance subcommands. Anything unrecognised
@@ -200,13 +203,21 @@ func cmdImport(args []string) error {
 		return err
 	}
 	fmt.Printf("imported into %s:\n", cfg.DBDriver)
-	for _, table := range []string{"users", "spaces", "space_members", "grants",
-		"public_links", "invites", "app_tokens", "trash", "notifications"} {
-		if n := res.Counts[table]; n > 0 {
-			fmt.Printf("  %-14s %d\n", table, n)
-		}
+	for _, table := range slices.Sorted(maps.Keys(res.Counts)) {
+		fmt.Printf("  %-22s %d\n", table, res.Counts[table])
 	}
 	fmt.Println()
+	if res.Incomplete {
+		fmt.Println("WARNING: this dump was written by an older version, which left some things out:")
+		fmt.Println("  - two-factor authentication: those accounts now need only a password")
+		fmt.Println("  - single sign-on links and settings from the admin panel")
+		fmt.Println("  - S3 details and attached folders: those spaces are now empty local ones")
+		fmt.Println("If the old server still runs, update it, export again, and import that into an")
+		fmt.Println("empty database instead.")
+		fmt.Println()
+	}
+	fmt.Printf("Two-factor and S3 secrets are encrypted: keep the old %s, or the same\n", secret.KeyFile)
+	fmt.Println("FILEYARD_SECRET_KEY, or they cannot be read.")
 	fmt.Println("The file index was not imported; it is rebuilt from disk.")
 	fmt.Println("Start the server, or run a rescan from the admin page, to index the files.")
 	return nil
