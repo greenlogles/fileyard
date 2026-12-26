@@ -230,8 +230,8 @@ export function SettingsView({ user, onSignOut }: { user: User; onSignOut: () =>
 
         <h2>Connect a device</h2>
         <p className="hint" style={{ marginBottom: 10 }}>
-          Mount your files in Finder, Windows Explorer, the iOS Files app, or
-          rclone over WebDAV, or call the API directly with{" "}
+          Mount your files in Finder, Windows Explorer or rclone over WebDAV
+          (an iPhone needs an app that supports WebDAV), or call the API directly with{" "}
           <code>Authorization: Bearer &lt;token&gt;</code>. Generate a token per
           device rather than using your account password: the password never
           reaches the client, and you can revoke one device without disturbing

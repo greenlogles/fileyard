@@ -656,6 +656,12 @@ func (s *Server) handleAdminGetSettings(w http.ResponseWriter, r *http.Request) 
 		effective = s.settings.RescanInterval(r.Context(), s.cfg.RescanInterval, editable)
 	}
 
+	checkEditable := s.cfg.Editable(settings.KeyUpdateCheck)
+	check := s.cfg.UpdateCheck
+	if s.settings != nil {
+		check = s.settings.UpdateCheck(r.Context(), s.cfg.UpdateCheck, checkEditable)
+	}
+
 	writeJSON(w, http.StatusOK, map[string]any{
 		"settings": []settingDTO{{
 			Key:      settings.KeyRescanInterval,
@@ -664,6 +670,11 @@ func (s *Server) handleAdminGetSettings(w http.ResponseWriter, r *http.Request) 
 			PinnedBy: s.cfg.PinnedBy(settings.KeyRescanInterval),
 			Min:      settings.MinRescanInterval.String(),
 			Max:      settings.MaxRescanInterval.String(),
+		}, {
+			Key:      settings.KeyUpdateCheck,
+			Value:    strconv.FormatBool(check),
+			Editable: checkEditable,
+			PinnedBy: s.cfg.PinnedBy(settings.KeyUpdateCheck),
 		}},
 	})
 }
@@ -698,6 +709,11 @@ func (s *Server) handleAdminUpdateSetting(w http.ResponseWriter, r *http.Request
 			writeErr(w, http.StatusBadRequest, err.Error())
 			return
 		}
+	case settings.KeyUpdateCheck:
+		if req.Value != "true" && req.Value != "false" {
+			writeErr(w, http.StatusBadRequest, "the value must be true or false")
+			return
+		}
 	default:
 		writeErr(w, http.StatusBadRequest, "unknown setting")
 		return
@@ -711,7 +727,18 @@ func (s *Server) handleAdminUpdateSetting(w http.ResponseWriter, r *http.Request
 		UserID: u.ID, Action: audit.ActionSettingChanged,
 		Detail: key + " = " + req.Value, IP: s.clientIP(r),
 	})
+	if key == settings.KeyUpdateCheck && s.updates != nil {
+		s.updates.Wake()
+	}
 	writeJSON(w, http.StatusOK, map[string]any{"key": key, "value": req.Value})
+}
+
+func (s *Server) handleAdminUpdates(w http.ResponseWriter, r *http.Request) {
+	if s.updates == nil {
+		writeErr(w, http.StatusNotFound, "the update check is not available")
+		return
+	}
+	writeJSON(w, http.StatusOK, s.updates.Status(r.Context()))
 }
 
 // handleAdminResetTwoFactor clears another user's second factor.

@@ -16,6 +16,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"strconv"
 	"time"
 
 	"github.com/greenlogles/fileyard/internal/db"
@@ -28,7 +29,10 @@ const (
 	KeyOIDC = "oidc"
 	// KeyDiskAlert holds which full disks admins were already told about, so a
 	// restart does not tell them again. Not something to edit.
-	KeyDiskAlert = "disk-alert"
+	KeyDiskAlert   = "disk-alert"
+	KeyUpdateCheck = "update-check"
+	// KeyUpdateState is what the last check found; see the update package.
+	KeyUpdateState = "update-state"
 )
 
 // Bounds on what an admin may set, mirroring the flag validation. A rescan more
@@ -98,6 +102,22 @@ func (s *Store) RescanInterval(ctx context.Context, fallback time.Duration, edit
 		return fallback
 	}
 	return d
+}
+
+// UpdateCheck resolves whether to look for new versions, like RescanInterval.
+func (s *Store) UpdateCheck(ctx context.Context, fallback, editable bool) bool {
+	if !editable {
+		return fallback
+	}
+	raw, err := s.Get(ctx, KeyUpdateCheck)
+	if err != nil {
+		// The answer may have been no.
+		return false
+	}
+	if on, err := strconv.ParseBool(raw); err == nil {
+		return on
+	}
+	return fallback
 }
 
 // ValidateRescanInterval checks a value from the admin panel.

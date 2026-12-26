@@ -22,6 +22,17 @@ export interface AdminUser extends User {
   usageBytes: number;
 }
 
+export interface UpdateStatus {
+  current: string;
+  enabled: boolean;
+  /** False for a build that is no release, which is never compared. */
+  release: boolean;
+  available?: string;
+  url?: string;
+  checkedAt?: string;
+  failed: boolean;
+}
+
 /** A space that goes away with its owner's account. */
 export interface OwnedSpace {
   id: string;
@@ -394,7 +405,7 @@ export interface MCPConnection {
 
 export interface Notification {
   id: string;
-  kind: "share_grant" | "share_space" | "drop_upload" | "invite_accepted" | "space_owner" | "backup_failed" | "backup_silent" | "disk_low" | "restore_done";
+  kind: "share_grant" | "share_space" | "drop_upload" | "invite_accepted" | "space_owner" | "backup_failed" | "backup_silent" | "disk_low" | "update_available" | "restore_done";
   actorName: string;
   spaceId?: string;
   spaceName?: string;
@@ -962,6 +973,7 @@ export const api = {
       uid: number; gid: number; username?: string;
       checks: { name: string; status: "ok" | "warning" | "error"; detail: string; fix?: string }[];
     }>("POST", "/api/admin/selfcheck"),
+  adminUpdates: () => request<UpdateStatus>("GET", "/api/admin/updates"),
   adminSettings: () =>
     request<{
       settings: {

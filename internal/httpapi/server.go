@@ -40,6 +40,7 @@ import (
 	"github.com/greenlogles/fileyard/internal/storage"
 	"github.com/greenlogles/fileyard/internal/thumb"
 	"github.com/greenlogles/fileyard/internal/twofa"
+	"github.com/greenlogles/fileyard/internal/update"
 	"github.com/greenlogles/fileyard/internal/version"
 	"github.com/greenlogles/fileyard/internal/vfs"
 	"github.com/greenlogles/fileyard/internal/webauthn"
@@ -75,6 +76,7 @@ type Server struct {
 	mcp        http.Handler
 	content    *content.Service
 	backup     *backup.Service
+	updates    *update.Checker
 	receiver   *receiver.Service
 	dav        http.Handler
 	ui         http.Handler
@@ -114,6 +116,7 @@ type Deps struct {
 	MCP       http.Handler
 	Content   *content.Service
 	Backup    *backup.Service
+	Updates   *update.Checker
 	Receiver  *receiver.Service
 	DAV       http.Handler
 	UI        http.Handler
@@ -127,7 +130,7 @@ func New(d Deps) *Server {
 		notify: d.Notify, twofa: d.TwoFA, audit: d.Audit, watcher: d.Watcher, settings: d.Settings,
 		oidc: d.OIDC, oidcLink: d.OIDCLink, versions: d.Versions, selfcheck: d.SelfCheck,
 		quota:   d.Quota,
-		mcpAuth: d.MCPAuth, mcp: d.MCP, content: d.Content, backup: d.Backup, receiver: d.Receiver,
+		mcpAuth: d.MCPAuth, mcp: d.MCP, content: d.Content, backup: d.Backup, updates: d.Updates, receiver: d.Receiver,
 		dav: d.DAV, ui: d.UI,
 		desktop:    auth.NewDesktopAuth(d.Auth),
 		challenges: webauthn.NewChallenges(),
@@ -315,6 +318,7 @@ func (s *Server) Handler() http.Handler {
 	authed.HandleFunc("POST /api/spaces/{id}/links", s.handleCreateLink)
 	authed.HandleFunc("DELETE /api/links/{linkId}", s.handleDeleteLink)
 
+	authed.HandleFunc("GET /api/admin/updates", s.requireAdmin(s.handleAdminUpdates))
 	authed.HandleFunc("GET /api/admin/users", s.requireAdmin(s.handleAdminListUsers))
 	authed.HandleFunc("POST /api/admin/users/{userId}/disabled", s.requireAdmin(s.handleAdminSetDisabled))
 	authed.HandleFunc("POST /api/admin/users/{userId}/admin", s.requireAdmin(s.handleAdminSetAdmin))

@@ -138,6 +138,7 @@ internal/backup/     scheduled restic backups: profiles, scheduler, purge, check
 internal/receiver/   other people's backups stored here, over restic's REST protocol
 internal/maint/      backup snapshots, export/import for a backend migration
 internal/disk/       free-space reserve every write respects
+internal/update/     asks GitHub whether a newer release is out; only tells
 internal/snapshot/   ZFS snapshots of an attached dataset, read-only
 internal/dbtest/     opens SQLite or Postgres for the shared test suite
 internal/webui/      embed shim for the built UI

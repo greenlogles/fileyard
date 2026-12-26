@@ -137,6 +137,8 @@ type Config struct {
 	// mechanism, and a shorter interval trades network and disk load for how
 	// stale a listing can be.
 	RescanInterval time.Duration
+	// UpdateCheck asks GitHub once a day whether a newer version is out.
+	UpdateCheck bool
 
 	// HashBackfill enables the background sweep that hashes indexed files which
 	// have none -- everything that arrived over rsync, SMB, or a restore, since
@@ -288,6 +290,7 @@ func Default() Config {
 		ScanOnStart:          true,
 		Watch:                WatchAuto,
 		RescanInterval:       24 * time.Hour,
+		UpdateCheck:          true,
 		APIDocs:              "auth",
 		MCP:                  false,
 		MCPWorkers:           min(runtime.GOMAXPROCS(0), 2),
@@ -359,6 +362,7 @@ func LoadWith(args []string, register func(*flag.FlagSet)) (Config, error) {
 	envInt64("FILEYARD_PUBLIC_UPLOAD_MAX_BYTES", &c.PublicUploadMaxBytes)
 	envDur("FILEYARD_TRASH_RETENTION", &c.TrashRetention)
 	envDur("FILEYARD_RESCAN_INTERVAL", &c.RescanInterval)
+	envBool("FILEYARD_UPDATE_CHECK", &c.UpdateCheck)
 	envDur("FILEYARD_AUDIT_RETENTION", &c.AuditRetention)
 	envBool("FILEYARD_AUDIT_ARCHIVE", &c.AuditArchive)
 	envBool("FILEYARD_VERSIONING", &c.Versioning)
@@ -387,6 +391,7 @@ func LoadWith(args []string, register func(*flag.FlagSet)) (Config, error) {
 	fs.StringVar(&c.SecureCookies, "secure-cookies", c.SecureCookies, "Secure attribute on session cookies: auto, true, or false")
 	fs.BoolVar(&c.ScanOnStart, "scan-on-start", c.ScanOnStart, "reconcile the index with disk at boot")
 	fs.StringVar(&c.Watch, "watch", c.Watch, "filesystem watcher: auto, true, or false")
+	fs.BoolVar(&c.UpdateCheck, "update-check", c.UpdateCheck, "ask GitHub once a day whether a newer version is out")
 	fs.DurationVar(&c.RescanInterval, "rescan-interval", c.RescanInterval, "how often to reconcile the index with disk regardless of the watcher")
 	fs.StringVar(&c.APIDocs, "api-docs", c.APIDocs, "who may read the API reference: auth, admin, or off")
 	fs.BoolVar(&c.HashBackfill, "hash-backfill", c.HashBackfill, "hash indexed files that have no content hash, slowly, in the background")
@@ -459,6 +464,7 @@ func LoadWith(args []string, register func(*flag.FlagSet)) (Config, error) {
 // runtime at all.
 var editableEnv = map[string]string{
 	"rescan-interval": "FILEYARD_RESCAN_INTERVAL",
+	"update-check":    "FILEYARD_UPDATE_CHECK",
 	// Stands for the whole provider: an issuer in the environment pins every
 	// single sign-on setting, since half a provider from each place would be
 	// impossible to reason about.

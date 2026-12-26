@@ -45,6 +45,7 @@ import (
 	"github.com/greenlogles/fileyard/internal/storage"
 	"github.com/greenlogles/fileyard/internal/thumb"
 	"github.com/greenlogles/fileyard/internal/twofa"
+	"github.com/greenlogles/fileyard/internal/update"
 	// Aliased: main already has a linker-set `version` variable holding the
 	// build version, which is a different thing entirely.
 	fileversion "github.com/greenlogles/fileyard/internal/version"
@@ -306,6 +307,15 @@ func run(args []string) error {
 	// runs for hours, and the janitor's other work must not wait behind it.
 	go runHashBackfill(ctx, cfg, idx, fileSvc, log)
 	go runDiskWatch(ctx, selfCheck, settingsStore, notifyAdmins(notify.KindDiskLow), log)
+	updates := update.New(update.Config{
+		Current: version, Store: settingsStore, Key: settings.KeyUpdateState, Log: log,
+		Enabled: func(ctx context.Context) bool {
+			return settingsStore.UpdateCheck(ctx, cfg.UpdateCheck, cfg.Editable(settings.KeyUpdateCheck))
+		},
+		// In the app only: an email about every release is one too many.
+		Notify: func(ctx context.Context, text string) { notifyAdmins(notify.KindUpdate)(ctx, text, false) },
+	})
+	go updates.Run(ctx)
 	go backupSvc.Run(ctx)
 	// Lets restic remove its lock before the database closes; the next start
 	// would otherwise find the repository in use.
@@ -327,6 +337,7 @@ func run(args []string) error {
 		MCP:       mcpHandler,
 		Content:   contentSvc,
 		Backup:    backupSvc,
+		Updates:   updates,
 		Receiver:  receiverSvc,
 		DAV:       davHandler, UI: webui.Handler(),
 	})

@@ -77,6 +77,7 @@ It can be set up in Administration instead; see [Single sign-on](accounts.md#sin
 |---|---|---|---|
 | `--watch` | `FILEYARD_WATCH` | `auto` | Filesystem watcher. `auto` disables it on NFS/SMB/FUSE, where inotify misses other machines' changes |
 | `--scan-on-start` | `FILEYARD_SCAN_ON_START` | `true` | Reconcile the index with disk at startup |
+| `--update-check` | `FILEYARD_UPDATE_CHECK` | `true` | Ask GitHub once a day whether a newer version is out, and tell administrators. **Editable in Administration when neither is set** |
 | `--rescan-interval` | `FILEYARD_RESCAN_INTERVAL` | `24h` | Full reconcile with disk, regardless of the watcher. Minimum `1m`. **Editable in Administration when neither the flag nor the variable is set** — set either one and the field becomes read-only, naming what pinned it |
 | `--hash-backfill` | — | `true` | Slowly hash files that have no content hash yet, in the background |
 | `--hash-backfill-pause` | — | `5s` | Wait between batches of that |
