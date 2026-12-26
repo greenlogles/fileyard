@@ -684,6 +684,48 @@ func (s *Service) TransferOwnership(ctx context.Context, spaceID, toUserID strin
 	})
 }
 
+// OwnedSpace is a space that goes away with its owner's account.
+type OwnedSpace struct {
+	Space
+	// Others counts the people besides the owner who can open it or a folder
+	// in it.
+	Others int `json:"others"`
+}
+
+// ListOwned returns every space a user owns, hidden ones included: deleting
+// the account removes those too.
+func (s *Service) ListOwned(ctx context.Context, userID string) ([]OwnedSpace, error) {
+	rows, err := s.db.QueryContext(ctx, `
+		SELECT id, slug, name, owner_id, is_personal, created_at, scanned_at, origin
+		FROM spaces WHERE owner_id = ? ORDER BY is_personal DESC, name`, userID)
+	if err != nil {
+		return nil, fmt.Errorf("list owned spaces: %w", err)
+	}
+	defer rows.Close()
+	var out []OwnedSpace
+	for rows.Next() {
+		sp, err := scanSpace(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, OwnedSpace{Space: *sp})
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("list owned spaces: %w", err)
+	}
+	for i := range out {
+		if err := s.db.QueryRowContext(ctx, `
+			SELECT count(*) FROM (
+				SELECT user_id FROM space_members WHERE space_id = ?
+				UNION SELECT user_id FROM grants WHERE space_id = ?
+			) AS people WHERE user_id <> ?`,
+			out[i].ID, out[i].ID, userID).Scan(&out[i].Others); err != nil {
+			return nil, fmt.Errorf("count people in space: %w", err)
+		}
+	}
+	return out, nil
+}
+
 func (s *Service) ListMembers(ctx context.Context, spaceID string) ([]Member, error) {
 	rows, err := s.db.QueryContext(ctx, `
 		SELECT m.user_id, u.email, u.display_name, m.role, m.created_at,

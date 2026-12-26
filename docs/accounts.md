@@ -140,6 +140,19 @@ This relies on seeing real client addresses. Behind a reverse proxy set
 `--trust-proxy`; without it every visitor looks like the proxy, which is a
 private address and therefore exempt.
 
+## Deleting an account
+
+**Administration → Users → Delete** lists the spaces the person owns. A space
+that other people use needs a decision: give it a new owner, or let it
+disappear for everyone. A personal space cannot be handed over.
+
+Nothing is deleted from disk. The files of a space that disappeared stay in the
+folder the dialog names. To bring a folder under `/data/spaces` back, create a
+space with the same folder name. A folder from `FILEYARD_ATTACH` returns to
+**Discovered folders**, waiting for an owner.
+
+To keep someone out but change nothing else, use **Disable**.
+
 ## Storage quotas
 
 Unlimited by default. From Administration, set a user's cap in GB; 0 clears
