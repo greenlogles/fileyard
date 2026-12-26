@@ -3,7 +3,7 @@
 FileYard at `https://fileyard.<your-tailnet>.ts.net`: reachable from your own
 devices anywhere, with a real certificate and no port open on the host or the
 router. Two people who each run this can hold each other's
-[encrypted backup](../../README.md#buddy-backup).
+[encrypted backup](../../docs/backup.md#buddy-backup).
 
 It is two containers: FileYard, and a [Tailscale](https://tailscale.com) one
 whose network it shares. The host needs `/dev/net/tun`, which an ordinary Linux
@@ -81,7 +81,7 @@ It prints `ok`.
 - **Restart both containers together**: `docker compose restart`. If only the
   Tailscale one restarts, FileYard is left without a network until this is run.
 - Email, existing folders and ZFS snapshots are commented out in
-  `docker-compose.yaml`; the [project README](../../README.md) explains each.
+  `docker-compose.yaml`; [Configuration](../../docs/configuration.md) explains each.
 - FileYard listens only inside the containers. To reach it from the LAN without
   Tailscale, use another example.
 

@@ -1,8 +1,9 @@
 # FileYard
 
 Self-hosted file server for homelabs. Single Go binary, embedded React UI, SQLite by
-default. The reasoning behind the architecture lives in this file and in the
-README; read the relevant sections here before making design decisions.
+default. The reasoning behind the architecture lives in this file; read the
+relevant sections before making design decisions. User documentation is in
+`docs/`, one file per topic. Keep the README a short overview that links there.
 
 The name is **FileYard** (domain `fileyard.app`). Keep it in one place
 (`internal/config`) rather than hardcoding it across the tree. It replaced the
