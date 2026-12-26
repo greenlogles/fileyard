@@ -15,6 +15,7 @@ package dav
 import (
 	"context"
 	"errors"
+	"fmt"
 
 	"io"
 	"io/fs"
@@ -47,6 +48,26 @@ type FileSystem struct {
 	// this one file inline is cheap and keeps that number honest without
 	// touching how WebDAV behaves when quotas are off.
 	idx *index.Scanner
+
+	// body is the upload being received, for a PUT.
+	body *uploadBody
+}
+
+// uploadBody remembers that reading the request failed. The webdav library
+// closes the file whether or not the whole body arrived, and closing publishes
+// it: without this, a dropped connection replaced a good file with half of
+// its successor.
+type uploadBody struct {
+	io.ReadCloser
+	failed error
+}
+
+func (b *uploadBody) Read(p []byte) (int, error) {
+	n, err := b.ReadCloser.Read(p)
+	if err != nil && err != io.EOF {
+		b.failed = err
+	}
+	return n, err
 }
 
 var _ webdav.FileSystem = (*FileSystem)(nil)
@@ -313,7 +334,12 @@ func (f *FileSystem) OpenFile(ctx context.Context, name string, flag int, perm o
 		return &readFile{File: file}, nil
 	}
 
-	return newAtomicFile(ctx, root, entryName, sp.OwnerID, sp.ID, rel, f.quota, f.idx, flag)
+	file, err := newAtomicFile(ctx, root, entryName, sp.OwnerID, sp.ID, rel, f.quota, f.idx, flag)
+	if err != nil {
+		return nil, err
+	}
+	file.body = f.body
+	return file, nil
 }
 
 // ---------------------------------------------------------------- file types
@@ -381,6 +407,9 @@ type atomicFile struct {
 	// charging the whole new size, so overwriting a file with one the same
 	// size never trips a quota that has no room to spare.
 	existingSize int64
+	// body and failed keep an incomplete file from being published.
+	body   *uploadBody
+	failed error
 }
 
 func newAtomicFile(ctx context.Context, root *os.Root, dest, ownerID, spaceID, relPath string, quota QuotaChecker, idx *index.Scanner, flag int) (*atomicFile, error) {
@@ -440,8 +469,14 @@ func newAtomicFile(ctx context.Context, root *os.Root, dest, ownerID, spaceID, r
 	}, nil
 }
 
-func (a *atomicFile) Write(p []byte) (int, error) { return a.tmp.Write(p) }
-func (a *atomicFile) Read(p []byte) (int, error)  { return a.tmp.Read(p) }
+func (a *atomicFile) Write(p []byte) (int, error) {
+	n, err := a.tmp.Write(p)
+	if err != nil {
+		a.failed = err
+	}
+	return n, err
+}
+func (a *atomicFile) Read(p []byte) (int, error) { return a.tmp.Read(p) }
 func (a *atomicFile) Seek(off int64, whence int) (int64, error) {
 	return a.tmp.Seek(off, whence)
 }
@@ -457,6 +492,14 @@ func (a *atomicFile) Close() error {
 		a.tmp.Close()
 		a.root.Remove(a.tmpName)
 		a.root.Close()
+	}
+
+	if a.body != nil && a.body.failed != nil {
+		a.failed = a.body.failed
+	}
+	if a.failed != nil {
+		discard()
+		return fmt.Errorf("upload is incomplete: %w", a.failed)
 	}
 
 	if a.quota != nil {

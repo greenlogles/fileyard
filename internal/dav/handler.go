@@ -62,9 +62,14 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	fsys := NewFileSystem(h.spaces, userID, h.log, h.quota, h.idx)
+	if r.Method == http.MethodPut {
+		fsys.body = &uploadBody{ReadCloser: r.Body}
+		r.Body = fsys.body
+	}
 	dav := &webdav.Handler{
 		Prefix:     Prefix,
-		FileSystem: NewFileSystem(h.spaces, userID, h.log, h.quota, h.idx),
+		FileSystem: fsys,
 		LockSystem: h.locks,
 		Logger: func(req *http.Request, err error) {
 			if err != nil {
