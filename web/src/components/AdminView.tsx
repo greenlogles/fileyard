@@ -5,6 +5,7 @@ import { DeleteUserDialog } from "./DeleteUserDialog";
 import { Icon } from "./Icon";
 import { Loading } from "./Loading";
 import { ReceivedBackups } from "./ReceivedBackups";
+import { Updates } from "./Updates";
 import { SingleSignOn } from "./SingleSignOn";
 
 export function AdminView() {
@@ -138,6 +139,8 @@ export function AdminView() {
             onSaved={load}
           />
         )}
+
+        <Updates setting={settings.find((x) => x.key === "update-check")} onSaved={load} />
 
         <h2>Email</h2>
         <p className="hint" style={{ marginBottom: 10 }}>

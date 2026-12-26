@@ -29,6 +29,11 @@ are attached to each [GitHub release](https://github.com/greenlogles/fileyard/re
 
 ## Updating
 
+FileYard asks GitHub once a day whether a newer version is out and tells
+administrators in the app. It sends nothing about your server, but GitHub sees
+its IP address. Turn it off under **Administration → Updates**, or with
+`FILEYARD_UPDATE_CHECK=false`. FileYard never updates itself.
+
 Set the new version, then `docker compose pull && docker compose up -d`.
 
 Database changes are applied at startup and only go forward. Before the first

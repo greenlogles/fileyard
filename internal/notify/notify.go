@@ -25,15 +25,16 @@ import (
 type Kind string
 
 const (
-	KindShareGrant     Kind = "share_grant"     // someone shared a folder with you
-	KindShareSpace     Kind = "share_space"     // someone added you to a space
-	KindDropUpload     Kind = "drop_upload"     // someone uploaded via your file-drop link
-	KindInviteAccepted Kind = "invite_accepted" // someone you invited signed up
-	KindSpaceOwner     Kind = "space_owner"     // someone made you a space's owner
-	KindBackupFailed   Kind = "backup_failed"   // a scheduled backup did not complete (admins)
-	KindBackupSilent   Kind = "backup_silent"   // a backup stored here stopped arriving (admins)
-	KindDiskLow        Kind = "disk_low"        // a disk is running out of space (admins)
-	KindRestoreDone    Kind = "restore_done"    // a restore you started has ended
+	KindShareGrant     Kind = "share_grant"      // someone shared a folder with you
+	KindShareSpace     Kind = "share_space"      // someone added you to a space
+	KindDropUpload     Kind = "drop_upload"      // someone uploaded via your file-drop link
+	KindInviteAccepted Kind = "invite_accepted"  // someone you invited signed up
+	KindSpaceOwner     Kind = "space_owner"      // someone made you a space's owner
+	KindBackupFailed   Kind = "backup_failed"    // a scheduled backup did not complete (admins)
+	KindBackupSilent   Kind = "backup_silent"    // a backup stored here stopped arriving (admins)
+	KindDiskLow        Kind = "disk_low"         // a disk is running out of space (admins)
+	KindUpdate         Kind = "update_available" // a newer FileYard is out (admins)
+	KindRestoreDone    Kind = "restore_done"     // a restore you started has ended
 )
 
 type Notification struct {
@@ -189,6 +190,9 @@ func render(e Event, baseURL string) (subject, body string) {
 	case KindBackupSilent:
 		subject = "A backup stored on your FileYard has gone quiet"
 		body = e.Detail + "\n\nTheir server may be off, or unable to reach this one, and may not be able to tell its owner."
+	case KindUpdate:
+		subject = "A new FileYard version is out"
+		body = e.Detail
 	case KindDiskLow:
 		subject = "Your FileYard server is running out of disk space"
 		body = e.Detail
