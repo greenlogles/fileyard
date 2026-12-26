@@ -91,6 +91,10 @@ func (u *UploadService) Create(ctx context.Context, spaceID, filePath, userID st
 		}
 	}
 
+	if err := u.files.disk.Check(backend.LocalScratch(), size); err != nil {
+		return nil, err
+	}
+
 	id := auth.NewID()
 	tempName := "upload-" + id
 	f, err := createStage(backend, tempName)
@@ -161,6 +165,11 @@ func (u *UploadService) WriteChunk(ctx context.Context, uploadID, userID string,
 		return nil, err
 	}
 
+	// Again on every chunk: other uploads have been filling the same disk.
+	if err := u.files.disk.Check(backend.LocalScratch(), 0); err != nil {
+		return nil, err
+	}
+
 	f, err := openStage(backend, "upload-"+up.ID, os.O_WRONLY)
 	if err != nil {
 		if os.IsNotExist(err) {
@@ -186,7 +195,7 @@ func (u *UploadService) WriteChunk(ctx context.Context, uploadID, userID string,
 	if remaining < 0 {
 		return nil, fmt.Errorf("%w: server offset exceeds the declared size", ErrTooLarge)
 	}
-	n, err := io.Copy(f, io.LimitReader(r, remaining+1))
+	n, err := io.Copy(f, u.files.disk.Reader(backend.LocalScratch(), io.LimitReader(r, remaining+1)))
 	if err != nil {
 		_ = f.Truncate(offset)
 		return nil, fmt.Errorf("write chunk: %w", err)

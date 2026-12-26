@@ -32,6 +32,7 @@ const (
 	KindSpaceOwner     Kind = "space_owner"     // someone made you a space's owner
 	KindBackupFailed   Kind = "backup_failed"   // a scheduled backup did not complete (admins)
 	KindBackupSilent   Kind = "backup_silent"   // a backup stored here stopped arriving (admins)
+	KindDiskLow        Kind = "disk_low"        // a disk is running out of space (admins)
 	KindRestoreDone    Kind = "restore_done"    // a restore you started has ended
 )
 
@@ -188,6 +189,9 @@ func render(e Event, baseURL string) (subject, body string) {
 	case KindBackupSilent:
 		subject = "A backup stored on your FileYard has gone quiet"
 		body = e.Detail + "\n\nTheir server may be off, or unable to reach this one, and may not be able to tell its owner."
+	case KindDiskLow:
+		subject = "Your FileYard server is running out of disk space"
+		body = e.Detail
 	default:
 		subject = "Notification from FileYard"
 		body = e.Detail

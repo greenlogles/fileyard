@@ -67,6 +67,23 @@ than leaving you to work it out from an empty list.
 
 For history from ZFS, see [ZFS snapshots as history](zfs-snapshots.md).
 
+## When the disk fills up
+
+A full disk would stop more than uploads: the database could not record a
+sign-in or a deletion, so nobody could make room. FileYard therefore stops
+writing early.
+
+- **Low** — under 10 GB free (or 10% on a disk smaller than 100 GB):
+  administrators get a notification, by email too when SMTP is configured, and
+  Administration shows a warning.
+- **Full** — under 512 MB free (or 5% on a disk smaller than 10 GB): uploads
+  and copies are refused with a message that says why. Signing in, downloading
+  and deleting keep working. Previews still show but are not kept.
+
+Every disk that holds a writable space is checked, not only `/data`. FileYard
+cannot stop other programs from using up the rest of the disk. If that happens,
+free some space on the host.
+
 ## Storing a space on S3
 
 A space can keep its files in an S3-compatible bucket instead of on this

@@ -66,6 +66,14 @@ out of bounds.
 into place. Same filesystem, so the rename is atomic. Never write a user-visible path
 in place — a crash mid-write must not truncate an existing file.
 
+**The disk is never filled on purpose.** A full disk stops SQLite, and then
+nobody can sign in or delete anything to make room. Every path that writes user
+bytes asks `disk.Guard` first, against the directory it stages in, and streams
+of unknown length ask again as they go. Moving to trash and deleting never ask.
+
+**A WebDAV file is published only if its whole body arrived.** The webdav
+library calls `Close` after a failed copy too, and `Close` is what renames.
+
 **Path handling is security-critical.** Every client-supplied path goes through
 `internal/vfs.CleanPath` before touching the filesystem. It rejects `..`, absolute
 paths, NUL and control characters, and normalizes Unicode to NFC (macOS sends NFD, so
@@ -129,6 +137,7 @@ internal/mail/       SMTP sender, disabled when unconfigured
 internal/backup/     scheduled restic backups: profiles, scheduler, purge, checks
 internal/receiver/   other people's backups stored here, over restic's REST protocol
 internal/maint/      backup snapshots, export/import for a backend migration
+internal/disk/       free-space reserve every write respects
 internal/snapshot/   ZFS snapshots of an attached dataset, read-only
 internal/dbtest/     opens SQLite or Postgres for the shared test suite
 internal/webui/      embed shim for the built UI

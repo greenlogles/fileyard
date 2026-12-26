@@ -27,6 +27,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/greenlogles/fileyard/internal/disk"
 	"github.com/greenlogles/fileyard/internal/index"
 	"github.com/greenlogles/fileyard/internal/space"
 	"github.com/greenlogles/fileyard/internal/storage"
@@ -48,6 +49,8 @@ type FileSystem struct {
 	// this one file inline is cheap and keeps that number honest without
 	// touching how WebDAV behaves when quotas are off.
 	idx *index.Scanner
+
+	disk disk.Guard
 
 	// body is the upload being received, for a PUT.
 	body *uploadBody
@@ -232,6 +235,20 @@ func (f *FileSystem) RemoveAll(ctx context.Context, name string) error {
 	return root.RemoveAll(davPath(rel))
 }
 
+// checkRoom reports whether size more bytes fit on the disk of the space that
+// name is in. Any other problem is left for the operation itself to report.
+func (f *FileSystem) checkRoom(ctx context.Context, name string, size int64) error {
+	sp, _, err := f.resolve(ctx, name, space.RoleEditor)
+	if err != nil || sp == nil {
+		return nil
+	}
+	tree, err := f.spaceTree(ctx, sp)
+	if err != nil {
+		return nil
+	}
+	return f.disk.Check(tree.Root(), size)
+}
+
 func (f *FileSystem) Rename(ctx context.Context, oldName, newName string) error {
 	oldSp, oldRel, err := f.resolve(ctx, oldName, space.RoleEditor)
 	if err != nil {
@@ -339,6 +356,7 @@ func (f *FileSystem) OpenFile(ctx context.Context, name string, flag int, perm o
 		return nil, err
 	}
 	file.body = f.body
+	file.out = f.disk.Writer(tree.Root(), file.tmp)
 	return file, nil
 }
 
@@ -410,6 +428,8 @@ type atomicFile struct {
 	// body and failed keep an incomplete file from being published.
 	body   *uploadBody
 	failed error
+	// out is tmp behind the disk guard, for a body of unknown size.
+	out io.Writer
 }
 
 func newAtomicFile(ctx context.Context, root *os.Root, dest, ownerID, spaceID, relPath string, quota QuotaChecker, idx *index.Scanner, flag int) (*atomicFile, error) {
@@ -470,7 +490,7 @@ func newAtomicFile(ctx context.Context, root *os.Root, dest, ownerID, spaceID, r
 }
 
 func (a *atomicFile) Write(p []byte) (int, error) {
-	n, err := a.tmp.Write(p)
+	n, err := a.out.Write(p)
 	if err != nil {
 		a.failed = err
 	}

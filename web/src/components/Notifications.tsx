@@ -23,6 +23,8 @@ function describe(n: Notification): string {
       return n.detail || "A backup did not complete";
     case "backup_silent":
       return n.detail || "A backup stored here has gone quiet";
+    case "disk_low":
+      return n.detail || "The server is running out of disk space";
     case "restore_done":
       return n.detail || "A restore has ended";
     case "invite_accepted":

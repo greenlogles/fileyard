@@ -384,7 +384,7 @@ export interface MCPConnection {
 
 export interface Notification {
   id: string;
-  kind: "share_grant" | "share_space" | "drop_upload" | "invite_accepted" | "space_owner" | "backup_failed" | "backup_silent" | "restore_done";
+  kind: "share_grant" | "share_space" | "drop_upload" | "invite_accepted" | "space_owner" | "backup_failed" | "backup_silent" | "disk_low" | "restore_done";
   actorName: string;
   spaceId?: string;
   spaceName?: string;
@@ -786,6 +786,7 @@ export const api = {
       spaceCount: number;
       totalBytes: number;
       localLiveBytes: number;
+      lowDisks: { id: string; full: boolean; text: string }[];
       diskFreeBytes: number;
       diskTotalBytes: number;
       spaces: {

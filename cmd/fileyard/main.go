@@ -4,10 +4,12 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"log/slog"
+	"maps"
 	"net/http"
 	"os"
 	"os/signal"
@@ -23,6 +25,7 @@ import (
 	"github.com/greenlogles/fileyard/internal/content"
 	"github.com/greenlogles/fileyard/internal/dav"
 	"github.com/greenlogles/fileyard/internal/db"
+	"github.com/greenlogles/fileyard/internal/disk"
 	"github.com/greenlogles/fileyard/internal/files"
 	"github.com/greenlogles/fileyard/internal/httpapi"
 	"github.com/greenlogles/fileyard/internal/index"
@@ -165,7 +168,7 @@ func run(args []string) error {
 		return func(ctx context.Context, detail string, email bool) {
 			users, err := authSvc.ListUsers(ctx)
 			if err != nil {
-				log.Error("could not notify admins about a backup", "error", err)
+				log.Error("could not notify admins", "kind", kind, "error", err)
 				return
 			}
 			for _, u := range users {
@@ -257,6 +260,7 @@ func run(args []string) error {
 	contentSvc := content.New(database, fileSvc, idx, content.Config{
 		Workers: cfg.MCPWorkers, MaxFileBytes: cfg.MCPMaxAnalyzeBytes, MaxTextBytes: cfg.MCPMaxTextBytes,
 		IndexContent: cfg.MCPIndexContent,
+		HasRoom:      func() bool { return disk.Guard{}.Check(cfg.Data, 0) == nil },
 	}, log)
 	var mcpHandler http.Handler
 	if cfg.MCP {
@@ -298,6 +302,7 @@ func run(args []string) error {
 	// Its own goroutine rather than a janitor step: a sweep of a large library
 	// runs for hours, and the janitor's other work must not wait behind it.
 	go runHashBackfill(ctx, cfg, idx, fileSvc, log)
+	go runDiskWatch(ctx, selfCheck, settingsStore, notifyAdmins(notify.KindDiskLow), log)
 	go backupSvc.Run(ctx)
 	// Lets restic remove its lock before the database closes; the next start
 	// would otherwise find the repository in use.
@@ -556,6 +561,47 @@ func runHashBackfill(ctx context.Context, cfg config.Config, idx *index.Scanner,
 		case <-ctx.Done():
 			return
 		case <-time.After(time.Hour):
+		}
+	}
+}
+
+// runDiskWatch tells admins when a disk runs low and again when uploads stop,
+// while there is still room to sign in and clean up.
+func runDiskWatch(ctx context.Context, checks *selfcheck.Runner, store *settings.Store,
+	alert func(context.Context, string, bool), log *slog.Logger) {
+
+	told := map[string]disk.Level{}
+	if raw, err := store.Get(ctx, settings.KeyDiskAlert); err != nil {
+		log.Warn("could not read which full disks were reported", "error", err)
+	} else if raw != "" {
+		_ = json.Unmarshal([]byte(raw), &told)
+	}
+	ticker := time.NewTicker(5 * time.Minute)
+	defer ticker.Stop()
+	for {
+		disks, err := checks.Disks(ctx)
+		if err != nil && ctx.Err() == nil {
+			log.Warn("could not check every disk for free space", "error", err)
+		}
+		// A partial answer would forget what was said about the missing disks.
+		if err == nil {
+			next, text := selfcheck.DiskAlerts(disks, told)
+			if text != "" {
+				log.Warn("running out of disk space", "detail", text)
+				alert(ctx, text, true)
+			}
+			if !maps.Equal(next, told) {
+				raw, _ := json.Marshal(next)
+				if err := store.Set(ctx, settings.KeyDiskAlert, string(raw), ""); err != nil {
+					log.Warn("could not record which full disks were reported", "error", err)
+				}
+			}
+			told = next
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
 		}
 	}
 }

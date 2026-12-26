@@ -3,6 +3,7 @@ package db
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -343,5 +344,24 @@ func TestRebind(t *testing.T) {
 	first := rebind(q)
 	if second := rebind(q); second != first {
 		t.Errorf("cached rebind diverged: %q then %q", first, second)
+	}
+}
+
+func TestIsFullRecognisesAFullDatabase(t *testing.T) {
+	ctx := context.Background()
+	d, err := Open(ctx, "sqlite", filepath.Join(t.TempDir(), "full.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer d.Close()
+	if _, err := d.ExecContext(ctx, "PRAGMA max_page_count = 1"); err != nil {
+		t.Fatal(err)
+	}
+	_, err = d.ExecContext(ctx, "CREATE TABLE filler AS SELECT randomblob(100000) AS b")
+	if !IsFull(err) {
+		t.Errorf("IsFull(%v) = false", err)
+	}
+	if IsFull(errors.New("full")) {
+		t.Error("an unrelated error is taken for a full disk")
 	}
 }
