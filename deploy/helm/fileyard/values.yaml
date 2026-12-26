@@ -11,7 +11,7 @@ image:
 imagePullSecrets: []
 
 # Non-secret settings, rendered into a ConfigMap and passed as environment
-# variables. Any variable from the main README works here. An empty value
+# variables. Any variable from docs/configuration.md works here. An empty value
 # counts as unset, so the matching field stays editable in Administration; a
 # non-empty value pins it there read-only.
 config:

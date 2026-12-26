@@ -30,6 +30,10 @@ make test       # go test ./...
 cd web && npm run dev   # UI with hot reload, proxying to :8080
 ```
 
+`make web` copies the Vite output into `internal/webui/dist`, which is what
+`embed.FS` reads. Building Go without that step embeds a stale UI.
+`make release` cross-compiles the server into `dist/`.
+
 A schema change must come with a migration in **both**
 `internal/db/migrations/sqlite/` and `internal/db/migrations/postgres/`, and the
 suite must pass against Postgres as well as SQLite:
@@ -44,6 +48,18 @@ FILEYARD_TEST_POSTGRES_DSN='postgres://fileyard:fileyard@127.0.0.1:55432/fileyar
 The desktop clients are a separate Go module in `clients/` (`make
 release-clients`); the Android app in `clients/android/` builds with Gradle and
 has its own README.
+
+### CI
+
+CI is `.github/workflows/build.yaml`. It runs the suite against SQLite,
+Postgres and a real S3 server, cross-compiles the server and desktop clients,
+builds a debug Android APK, and pushes the multi-arch image to
+`ghcr.io/greenlogles/fileyard` with the built-in `GITHUB_TOKEN` -- no secrets to
+configure. A `v*` tag also publishes a GitHub release with the binaries.
+
+`.gitea/workflows/build.yaml` is the same pipeline for a self-hosted Gitea
+mirror. It needs a `REGISTRY` repository variable and the `REGISTRY_USERNAME` /
+`REGISTRY_TOKEN` secrets (a token with the `write:package` scope).
 
 ## Pull requests
 

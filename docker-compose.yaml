@@ -112,7 +112,7 @@ services:
       #
       # zfs shows ZFS snapshots as file history for every space on a dataset
       # with snapshots. Mount the dataset with :rslave, or opening a snapshot
-      # fails inside the container. See "ZFS snapshots as history" in the README.
+      # fails inside the container. See docs/zfs-snapshots.md.
       FILEYARD_SNAPSHOTS: ${FILEYARD_SNAPSHOTS:-}
       #
       # Give every new account its own personal space. Set to false when each
@@ -124,7 +124,7 @@ services:
       FILEYARD_BASE_URL: ${FILEYARD_BASE_URL:-}
       # Resolve the visitor address from proxy headers for throttling and audit
       # logs. Enable only when the origin is unreachable except through that
-      # proxy (the Cloudflare Tunnel layout documented in README.md qualifies).
+      # proxy (the Cloudflare Tunnel layout in docs/install.md qualifies).
       FILEYARD_TRUST_PROXY: ${FILEYARD_TRUST_PROXY:-false}
       # Addresses or networks, comma-separated, never locked out for failed
       # sign-ins (the admin panel lists them read-only), and whether the built-in
