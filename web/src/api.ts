@@ -22,6 +22,16 @@ export interface AdminUser extends User {
   usageBytes: number;
 }
 
+/** A space that goes away with its owner's account. */
+export interface OwnedSpace {
+  id: string;
+  name: string;
+  isPersonal: boolean;
+  folder: string;
+  /** People besides the owner who can open it or a folder in it. */
+  others: number;
+}
+
 export interface Space {
   id: string;
   slug: string;
@@ -773,7 +783,11 @@ export const api = {
   /** 0 clears the cap. */
   adminSetQuota: (userId: string, quotaBytes: number) =>
     request<void>("PUT", `/api/admin/users/${userId}/quota`, { quotaBytes }),
-  adminDeleteUser: (userId: string) => request<void>("DELETE", `/api/admin/users/${userId}`),
+  adminUserSpaces: (userId: string) =>
+    request<{ spaces: OwnedSpace[] }>("GET", `/api/admin/users/${userId}/spaces`),
+  /** `drop` names the spaces other people use and will lose. */
+  adminDeleteUser: (userId: string, drop: string[]) =>
+    request<void>("DELETE", `/api/admin/users/${userId}?${drop.map((id) => `drop=${encodeURIComponent(id)}`).join("&")}`),
   adminInvites: () => request<{ invites: Invite[] | null }>("GET", "/api/admin/invites"),
   adminCreateInvite: (email: string, isAdmin: boolean) =>
     request<{ url: string; note: string }>("POST", "/api/admin/invites", { email, isAdmin }),

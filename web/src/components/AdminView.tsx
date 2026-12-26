@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from "react";
 import { api, formatBytes, formatDate, type AdminUser, type AllowedNetwork, type AuditEntry, type BlockedIP, type ContentIndexStats, type DiscoveryStatus, type Invite } from "../api";
 import { Backups } from "./Backups";
+import { DeleteUserDialog } from "./DeleteUserDialog";
 import { Icon } from "./Icon";
 import { Loading } from "./Loading";
 import { ReceivedBackups } from "./ReceivedBackups";
@@ -28,6 +29,8 @@ export function AdminView() {
   const [inviteEmail, setInviteEmail] = useState("");
   const [inviteAdmin, setInviteAdmin] = useState(false);
   const [freshInvite, setFreshInvite] = useState("");
+
+  const [deleting, setDeleting] = useState<AdminUser | null>(null);
 
   const [testEmailTo, setTestEmailTo] = useState("");
   const [testEmailBusy, setTestEmailBusy] = useState(false);
@@ -315,8 +318,7 @@ export function AdminView() {
                     Set password
                   </button>{" "}
                   <button className="btn sm danger"
-                    onClick={() => act(() => api.adminDeleteUser(u.id),
-                      "Account deleted. Their files remain on disk.")}>
+                    onClick={() => setDeleting(u)}>
                     Delete
                   </button>
                 </div></td>
@@ -324,6 +326,15 @@ export function AdminView() {
             ))}
           </tbody>
         </table>}
+
+        {deleting && (
+          <DeleteUserDialog user={deleting} users={users} onClose={() => setDeleting(null)}
+            onDeleted={() => {
+              setDeleting(null);
+              void act(async () => {}, `Deleted the account ${deleting.email}. Files stay in their folders on the server.`);
+            }}
+            onChanged={load} />
+        )}
 
         <h2>Storage</h2>
         <DiskBreakdown liveBytes={stats?.localLiveBytes} />

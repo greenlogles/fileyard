@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -16,6 +17,7 @@ import (
 	"github.com/greenlogles/fileyard/internal/notify"
 	"github.com/greenlogles/fileyard/internal/selfcheck"
 	"github.com/greenlogles/fileyard/internal/settings"
+	"github.com/greenlogles/fileyard/internal/space"
 	"github.com/greenlogles/fileyard/internal/storage"
 )
 
@@ -123,13 +125,61 @@ func (s *Server) handleAdminSetAdmin(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
 }
 
+// handleAdminUserSpaces lists what deleting an account would take away.
+func (s *Server) handleAdminUserSpaces(w http.ResponseWriter, r *http.Request) {
+	owned, err := s.spaces.ListOwned(r.Context(), r.PathValue("userId"))
+	if err != nil {
+		s.writeServiceErr(w, r, err)
+		return
+	}
+	type item struct {
+		ID       string `json:"id"`
+		Name     string `json:"name"`
+		Personal bool   `json:"isPersonal"`
+		Folder   string `json:"folder"`
+		Others   int    `json:"others"`
+	}
+	out := make([]item, 0, len(owned))
+	for _, sp := range owned {
+		out = append(out, item{sp.ID, sp.Name, sp.IsPersonal, s.spaces.Folder(r.Context(), sp.ID), sp.Others})
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"spaces": out})
+}
+
+// handleAdminDeleteUser refuses while other people use a space the account
+// owns, unless the request names that space in "drop": they would lose it
+// with no warning, and a client that only sends the DELETE cannot have asked.
 func (s *Server) handleAdminDeleteUser(w http.ResponseWriter, r *http.Request) {
 	target := r.PathValue("userId")
 	if u := userFrom(r.Context()); u.ID == target {
 		writeErr(w, http.StatusConflict, "you cannot delete your own account")
 		return
 	}
+	owned, err := s.spaces.ListOwned(r.Context(), target)
+	if err != nil {
+		s.writeServiceErr(w, r, err)
+		return
+	}
+	var used []string
+	for _, sp := range owned {
+		if sp.Others > 0 && !slices.Contains(r.URL.Query()["drop"], sp.ID) {
+			used = append(used, sp.Name)
+		}
+	}
+	if len(used) > 0 {
+		writeErr(w, http.StatusConflict, "other people use spaces this account owns: "+strings.Join(used, ", ")+
+			". Give each one a new owner, or confirm that they lose access")
+		return
+	}
 	email := s.emailOf(r.Context(), target)
+	// Not left to the cascade, which would leave an S3 space's marker in its
+	// bucket and refuse the location to every later space.
+	for _, sp := range owned {
+		if err := s.spaces.Delete(r.Context(), sp.ID); err != nil && !errors.Is(err, space.ErrNotFound) {
+			s.writeServiceErr(w, r, err)
+			return
+		}
+	}
 	if err := s.auth.DeleteUser(r.Context(), target); err != nil {
 		s.writeServiceErr(w, r, err)
 		return
