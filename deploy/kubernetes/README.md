@@ -130,7 +130,9 @@ use `pg_dump` against your database instead of `fileyard backup`.
 ## Upgrading
 
 Pin a released version in `kustomization.yaml` (`newTag: X.Y.Z`) rather than
-running `latest`, then change it and re-apply. Migrations run at startup. The
+running `latest`, then change it and re-apply. Migrations run at startup, after
+a copy of the SQLite database is made beside it ([going back a
+version](../../docs/install.md#going-back-a-version)). The
 server waits up to 30 seconds for in-flight downloads on `SIGTERM`, and
 `terminationGracePeriodSeconds` is 45 to cover that.
 

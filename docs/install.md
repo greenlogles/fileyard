@@ -16,15 +16,15 @@ volume, or to try Postgres or an S3-backed space without configuring anything
 by hand first, see [`examples/`](../examples/).
 
 Images are published to `ghcr.io/greenlogles/fileyard` for `linux/amd64`
-and `linux/arm64`. `:latest` follows the tip of `main`, which can be
-ahead of the newest release. For an install you rely on, pin a version:
+and `linux/arm64`. `:latest` is the newest release. To decide yourself when
+to update, pin a version:
 
 ```bash
 FILEYARD_TAG=0.10.0 docker compose up -d
 ```
 
-Available tags: `latest`, `main`, a released `X.Y.Z`, and `sha-<commit>` for any
-build. Prebuilt binaries for linux, macOS and Windows, with a `SHA256SUMS` file,
+Available tags: `latest`, a released `X.Y.Z`, `main` for unreleased code, and
+`sha-<commit>` for any build. Prebuilt binaries for linux, macOS and Windows, with a `SHA256SUMS` file,
 are attached to each [GitHub release](https://github.com/greenlogles/fileyard/releases).
 
 ## Updating

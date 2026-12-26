@@ -57,6 +57,11 @@ builds a debug Android APK, and pushes the multi-arch image to
 `ghcr.io/greenlogles/fileyard` with the built-in `GITHUB_TOKEN` -- no secrets to
 configure. A `v*` tag also publishes a GitHub release with the binaries.
 
+To release, first set `appVersion` in `deploy/helm/fileyard/Chart.yaml` to the
+new version (and bump the chart's own `version`), merge that, then tag the
+merge commit. CI refuses a tag the chart does not match. The `latest` image is
+the newest release; `main` is the tip of `main`.
+
 `.gitea/workflows/build.yaml` is the same pipeline for a self-hosted Gitea
 mirror. It needs a `REGISTRY` repository variable and the `REGISTRY_USERNAME` /
 `REGISTRY_TOKEN` secrets (a token with the `write:package` scope).

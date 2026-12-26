@@ -4,7 +4,8 @@
 
 image:
   repository: ghcr.io/greenlogles/fileyard
-  # Empty uses the chart's appVersion. "latest" follows main.
+  # Empty uses the chart's appVersion. "latest" is the newest release, "main" the
+  # unreleased code.
   tag: ""
   pullPolicy: IfNotPresent
 
