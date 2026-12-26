@@ -105,6 +105,9 @@ func run(args []string) error {
 		return fmt.Errorf("open database: %w", err)
 	}
 	defer database.Close()
+	if up := database.Updated(); up != nil {
+		log.Info("updated the database", "from", up.From, "to", up.To, "copy_before", up.Copy)
+	}
 
 	authSvc := auth.NewService(database).WithLogger(log)
 	if err := authSvc.ConfigureLoginAllowlist(cfg.LoginAllowCIDRs, cfg.LoginAllowPrivate); err != nil {

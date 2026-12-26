@@ -52,6 +52,10 @@ type DB struct {
 	//
 	// Nil on Postgres, whose pool already serves concurrent readers.
 	read *sql.DB
+
+	// path is the SQLite file, empty for anything else.
+	path    string
+	updated *Update
 }
 
 func (d *DB) Driver() Driver   { return d.driver }
@@ -204,7 +208,7 @@ func openSQLite(ctx context.Context, dsn string) (*DB, error) {
 		}
 	}
 
-	d := &DB{DB: sqlDB, driver: SQLite}
+	d := &DB{DB: sqlDB, driver: SQLite, path: databasePath}
 	// Migrate on the write handle before the read pool exists: a reader opened
 	// against a database with no tables would be useless, and read-only mode
 	// cannot create them.

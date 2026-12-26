@@ -51,6 +51,24 @@ func (d *DB) Migrate(ctx context.Context) error {
 		return err
 	}
 
+	has, known := 0, 0
+	for v := range applied {
+		has = max(has, v)
+	}
+	for _, m := range migrations {
+		known = max(known, m.version)
+	}
+	if has > known {
+		return d.newerSchemaError(has, known)
+	}
+	if has > 0 && has < known {
+		saved, err := d.copyBeforeUpdate(ctx, has)
+		if err != nil {
+			return err
+		}
+		d.updated = &Update{From: has, To: known, Copy: saved}
+	}
+
 	for _, m := range migrations {
 		if applied[m.version] {
 			continue
@@ -93,7 +111,10 @@ func (d *DB) appliedVersions(ctx context.Context) (map[int]bool, error) {
 	return applied, rows.Err()
 }
 
-func loadMigrations(driver string) ([]migration, error) {
+// loadMigrations is a variable so tests can pose as another version.
+var loadMigrations = embeddedMigrations
+
+func embeddedMigrations(driver string) ([]migration, error) {
 	dir := path.Join("migrations", driver)
 	entries, err := fs.ReadDir(migrationFS, dir)
 	if err != nil {

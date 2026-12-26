@@ -29,13 +29,33 @@ are attached to each [GitHub release](https://github.com/greenlogles/fileyard/re
 
 ## Updating
 
-1. Make a backup of the database first: `fileyard backup`, or a
-   [scheduled backup](backup.md) that includes the server.
-2. Set the new version, then `docker compose pull && docker compose up -d`.
+Set the new version, then `docker compose pull && docker compose up -d`.
 
-Database changes are applied at startup and only go forward. **To go back to an
-older version, restore the database backup made before the update.** An older
-version started on a newer database does not notice, and may misbehave.
+Database changes are applied at startup and only go forward. Before the first
+one, FileYard copies its SQLite database to `fileyard.db.schema-<number>`
+beside it and keeps the two newest copies. Without room for the copy it does
+not start and changes nothing, so the previous version still works.
+
+**On Postgres no copy is made.** Run `pg_dump` before updating.
+
+These copies are for undoing an update, not a replacement for
+[backups](backup.md): they sit on the same disk.
+
+### Going back a version
+
+FileYard does not start on a database that a newer version has changed. To go
+back:
+
+1. Stop FileYard.
+2. Move `fileyard.db`, `fileyard.db-wal` and `fileyard.db-shm` out of the data
+   folder.
+3. Rename the copy the error message names to `fileyard.db`.
+4. Start the older version.
+
+Anything changed in the database since the update is lost: accounts, sharing,
+spaces, settings. Files on disk are not touched. Versions up to 0.10.0 do not
+have this check and start on a newer database anyway, so do step 2 and 3 before
+going back to one of them.
 
 ## Running on Kubernetes
 
