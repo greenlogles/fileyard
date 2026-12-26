@@ -4,8 +4,11 @@ import (
 	"context"
 	"log/slog"
 	"net/http"
+	"net/url"
+	"strings"
 
 	"github.com/greenlogles/fileyard/internal/auth"
+	"github.com/greenlogles/fileyard/internal/disk"
 	"github.com/greenlogles/fileyard/internal/index"
 	"github.com/greenlogles/fileyard/internal/space"
 	"golang.org/x/net/webdav"
@@ -21,6 +24,7 @@ type Handler struct {
 	log    *slog.Logger
 	quota  QuotaChecker
 	idx    *index.Scanner
+	disk   disk.Guard
 
 	// locks is shared across requests: a lock taken by one request must be
 	// visible to the next, which is the entire point of LOCK.
@@ -63,9 +67,14 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 
 	fsys := NewFileSystem(h.spaces, userID, h.log, h.quota, h.idx)
+	fsys.disk = h.disk
 	if r.Method == http.MethodPut {
 		fsys.body = &uploadBody{ReadCloser: r.Body}
 		r.Body = fsys.body
+	}
+	if err := h.checkRoom(r, fsys); err != nil {
+		http.Error(w, err.Error(), http.StatusInsufficientStorage)
+		return
 	}
 	dav := &webdav.Handler{
 		Prefix:     Prefix,
@@ -87,6 +96,28 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Disposition", "attachment")
 	}
 	dav.ServeHTTP(w, r)
+}
+
+// checkRoom refuses an upload or a copy the disk has no room for. It runs
+// before the library does, because a COPY deletes its target first, and because
+// the library reports every failed write as 405.
+func (h *Handler) checkRoom(r *http.Request, fsys *FileSystem) error {
+	target, size := r.URL.Path, r.ContentLength
+	switch r.Method {
+	case http.MethodPut:
+	case "COPY":
+		dst, err := url.Parse(r.Header.Get("Destination"))
+		if err != nil {
+			return nil
+		}
+		target, size = dst.Path, 0
+		if fi, err := fsys.Stat(r.Context(), strings.TrimPrefix(r.URL.Path, Prefix)); err == nil && !fi.IsDir() {
+			size = fi.Size()
+		}
+	default:
+		return nil
+	}
+	return fsys.checkRoom(r.Context(), strings.TrimPrefix(target, Prefix), size)
 }
 
 // authenticate verifies an app token carried as the HTTP Basic password.

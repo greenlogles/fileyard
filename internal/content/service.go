@@ -27,6 +27,9 @@ type Config struct {
 	// extracted text. Off, Ensure still analyzes one file on demand, but
 	// nothing reads the whole tree and search covers names and paths only.
 	IndexContent bool
+	// HasRoom pauses the sweep while the disk is nearly full: the extracted
+	// text goes into the database. Nil means always.
+	HasRoom func() bool
 }
 
 type Service struct {
@@ -112,7 +115,13 @@ func (s *Service) Run(ctx context.Context) {
 		return
 	}
 	for {
-		batch, err := s.pending(ctx, 100)
+		var (
+			batch []pendingFile
+			err   error
+		)
+		if s.cfg.HasRoom == nil || s.cfg.HasRoom() {
+			batch, err = s.pending(ctx, 100)
+		}
 		if err != nil {
 			s.log.Warn("could not list files pending MCP analysis", "error", err)
 		} else if len(batch) > 0 {

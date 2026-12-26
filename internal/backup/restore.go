@@ -15,7 +15,7 @@ import (
 	"time"
 
 	"github.com/greenlogles/fileyard/internal/auth"
-	"github.com/greenlogles/fileyard/internal/selfcheck"
+	"github.com/greenlogles/fileyard/internal/disk"
 	"github.com/greenlogles/fileyard/internal/space"
 	"github.com/greenlogles/fileyard/internal/storage"
 	"github.com/greenlogles/fileyard/internal/vfs"
@@ -353,7 +353,7 @@ func (s *Service) fits(ctx context.Context, j restoreJob, root string) error {
 			return err
 		}
 	}
-	if free, total, err := selfcheck.DiskFree(root); err == nil && total > 0 && free-sum.Bytes < restoreMinFree {
+	if free, total, err := disk.Free(root); err == nil && total > 0 && free-sum.Bytes < restoreMinFree {
 		return ErrNoRoom
 	}
 	return nil

@@ -25,6 +25,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/greenlogles/fileyard/internal/disk"
 	"github.com/greenlogles/fileyard/internal/space"
 	"github.com/greenlogles/fileyard/internal/storage"
 	"github.com/greenlogles/fileyard/internal/vfs"
@@ -101,7 +102,7 @@ func New(dataDir string, spaces *space.Service) *Runner {
 // on Runner so API consumers use the same Bavail-based definition as the
 // health check: reserved blocks that this process cannot write are not free.
 func (r *Runner) Capacity() (free, total int64, err error) {
-	return DiskFree(r.dataDir)
+	return disk.Free(r.dataDir)
 }
 
 // MeasuredUsage returns the last measurement, taking one if there is none or
@@ -292,7 +293,7 @@ func (r *Runner) checkAtomicWrite() Check {
 }
 
 func (r *Runner) checkFreeSpace() Check {
-	free, total, err := DiskFree(r.dataDir)
+	free, total, err := disk.Free(r.dataDir)
 	if err != nil {
 		return Check{
 			Name: "Free space", Status: StatusWarn,
@@ -308,13 +309,13 @@ func (r *Runner) checkFreeSpace() Check {
 		Name:   "Free space",
 		Detail: fmt.Sprintf("%s free of %s (%.0f%%)", humanBytes(free), humanBytes(total), pct),
 	}
-	switch {
-	case free < 512<<20:
+	switch disk.LevelOf(free, total) {
+	case disk.LevelFull:
 		c.Status = StatusError
-		c.Fix = "SQLite needs room to write. Free space before uploading anything else."
-	case pct < 5:
+		c.Fix = "Uploads are refused until there is more room: the rest is kept so that people can sign in and delete files."
+	case disk.LevelLow:
 		c.Status = StatusWarn
-		c.Fix = "Under 5% free. Thumbnails, versions, and the trash all grow into this."
+		c.Fix = fmt.Sprintf("Uploads stop at %s free. Thumbnails, versions, and the trash all grow into this.", humanBytes(disk.Reserve(total)))
 	default:
 		c.Status = StatusOK
 	}

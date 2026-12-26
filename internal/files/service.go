@@ -12,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/greenlogles/fileyard/internal/disk"
 	"github.com/greenlogles/fileyard/internal/index"
 	"github.com/greenlogles/fileyard/internal/space"
 	"github.com/greenlogles/fileyard/internal/storage"
@@ -46,6 +47,9 @@ type Service struct {
 
 	// quota is optional; nil means no limit is enforced.
 	quota QuotaChecker
+
+	// disk refuses writes that would fill the disk they are staged on.
+	disk disk.Guard
 }
 
 // QuotaChecker reports whether a space owner has room for more bytes.
@@ -124,6 +128,9 @@ func (s *Service) captureVersion(ctx context.Context, w storage.AtomicWriter, ba
 // checkQuota resolves the space's owner and asks whether they have room for
 // delta more bytes. delta may be negative, which is always allowed.
 func (s *Service) checkQuota(ctx context.Context, spaceID string, delta int64) error {
+	if s.quota == nil {
+		return nil
+	}
 	sp, err := s.spaces.Get(ctx, spaceID)
 	if err != nil {
 		return err
@@ -403,6 +410,10 @@ func (s *Service) write(ctx context.Context, spaceID, filePath string, r io.Read
 		}
 	}
 
+	scratch := backend.LocalScratch()
+	if err := s.disk.Check(scratch, 0); err != nil {
+		return nil, err
+	}
 	var w storage.AtomicWriter
 	if existingParent {
 		// Fail closed for any future backend that does not explicitly support
@@ -431,7 +442,7 @@ func (s *Service) write(ctx context.Context, spaceID, filePath string, r io.Read
 	// against a disk write. Doing it here is what keeps hashing off the scanning
 	// path, where it would be unaffordable.
 	hasher := index.NewHasher()
-	src = io.TeeReader(src, hasher)
+	src = s.disk.Reader(scratch, io.TeeReader(src, hasher))
 
 	n, err := io.Copy(w, src)
 	if err != nil {
@@ -610,22 +621,27 @@ func (s *Service) copy(ctx context.Context, spaceID, from, to, expectedETag stri
 			return nil, mapStorageErr(err)
 		}
 	}
-	if s.quota != nil {
-		copyBytes := fi.Size
-		if fi.IsDir {
-			copyBytes = 0
-			if err := backend.Walk(ctx, cleanFrom, func(entry storage.FileInfo) error {
-				if entry.IsRegular() {
-					copyBytes += entry.Size
-				}
-				return nil
-			}); err != nil {
-				return nil, fmt.Errorf("size copy tree %q: %w", cleanFrom, err)
+	copyBytes := fi.Size
+	if fi.IsDir {
+		copyBytes = 0
+		if err := backend.Walk(ctx, cleanFrom, func(entry storage.FileInfo) error {
+			if entry.IsRegular() {
+				copyBytes += entry.Size
 			}
+			return nil
+		}); err != nil {
+			return nil, fmt.Errorf("size copy tree %q: %w", cleanFrom, err)
 		}
-		if err := s.checkQuota(ctx, spaceID, copyBytes); err != nil {
-			return nil, err
-		}
+	}
+	if err := s.checkQuota(ctx, spaceID, copyBytes); err != nil {
+		return nil, err
+	}
+	// An object store copies through the local disk one file at a time.
+	if _, local := backend.(storage.LocalTree); !local {
+		copyBytes = 0
+	}
+	if err := s.disk.Check(backend.LocalScratch(), copyBytes); err != nil {
+		return nil, err
 	}
 
 	if !fi.IsDir {

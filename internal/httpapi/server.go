@@ -24,6 +24,7 @@ import (
 	"github.com/greenlogles/fileyard/internal/config"
 	"github.com/greenlogles/fileyard/internal/content"
 	"github.com/greenlogles/fileyard/internal/dav"
+	"github.com/greenlogles/fileyard/internal/disk"
 	"github.com/greenlogles/fileyard/internal/files"
 	"github.com/greenlogles/fileyard/internal/index"
 	"github.com/greenlogles/fileyard/internal/mcpauth"
@@ -936,6 +937,9 @@ func (s *Server) writeServiceErr(w http.ResponseWriter, r *http.Request, err err
 		// WebDAV clients already understand it; the JSON API reuses it rather
 		// than inventing a second vocabulary for the same condition.
 		writeErr(w, http.StatusInsufficientStorage, err.Error())
+	case disk.IsFull(err):
+		s.log.Error("the disk is full", "method", r.Method, "path", r.URL.Path, "error", err)
+		writeErr(w, http.StatusInsufficientStorage, disk.ErrFull.Error())
 	default:
 		// Log the detail, tell the client nothing: internal errors often carry
 		// filesystem paths and SQL fragments.

@@ -13,6 +13,7 @@ import (
 
 	"github.com/greenlogles/fileyard/internal/auth"
 	"github.com/greenlogles/fileyard/internal/dbtest"
+	"github.com/greenlogles/fileyard/internal/disk"
 	"github.com/greenlogles/fileyard/internal/space"
 )
 
@@ -77,6 +78,43 @@ func TestInterruptedUploadKeepsTheOldFile(t *testing.T) {
 	f := newDAVFixture(t)
 	body := io.MultiReader(iotest.OneByteReader(io.LimitReader(neverEnding('x'), 5)), iotest.ErrReader(io.ErrUnexpectedEOF))
 	if code := f.do(http.MethodPut, "/dav/docs/a.txt", body); code < 400 {
+		t.Errorf("status = %d, want a failure", code)
+	}
+	f.want(t, "a.txt", "the good copy")
+}
+
+func TestFullDiskRefusesWritesAndKeepsFiles(t *testing.T) {
+	f := newDAVFixture(t)
+	if err := os.WriteFile(filepath.Join(f.dir, "b.txt"), []byte("other"), 0o640); err != nil {
+		t.Fatal(err)
+	}
+	f.h.disk = disk.Guard{Measure: func(string) (int64, int64, error) { return 1 << 20, 100 << 30, nil }}
+
+	if code := f.do(http.MethodPut, "/dav/docs/a.txt", io.LimitReader(neverEnding('x'), 5)); code != http.StatusInsufficientStorage {
+		t.Errorf("PUT = %d, want 507", code)
+	}
+	// COPY deletes its target before copying, so it has to be refused first.
+	if code := f.do("COPY", "/dav/docs/b.txt", nil, "Destination", "/dav/docs/a.txt"); code != http.StatusInsufficientStorage {
+		t.Errorf("COPY = %d, want 507", code)
+	}
+	f.want(t, "a.txt", "the good copy")
+
+	if code := f.do(http.MethodDelete, "/dav/docs/b.txt", nil); code != http.StatusNoContent {
+		t.Errorf("DELETE = %d, want 204: deleting is how room is made", code)
+	}
+}
+
+// The reserve can be used up while a body of unknown length arrives.
+func TestDiskFillingMidUploadKeepsTheOldFile(t *testing.T) {
+	f := newDAVFixture(t)
+	calls := 0
+	f.h.disk = disk.Guard{Measure: func(string) (int64, int64, error) {
+		if calls++; calls > 2 {
+			return 0, 100 << 30, nil
+		}
+		return 50 << 30, 100 << 30, nil
+	}}
+	if code := f.do(http.MethodPut, "/dav/docs/a.txt", io.MultiReader(io.LimitReader(neverEnding('x'), 60<<20))); code < 400 {
 		t.Errorf("status = %d, want a failure", code)
 	}
 	f.want(t, "a.txt", "the good copy")

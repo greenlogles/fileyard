@@ -14,6 +14,7 @@ import (
 	"github.com/greenlogles/fileyard/internal/config"
 	"github.com/greenlogles/fileyard/internal/index"
 	"github.com/greenlogles/fileyard/internal/notify"
+	"github.com/greenlogles/fileyard/internal/selfcheck"
 	"github.com/greenlogles/fileyard/internal/settings"
 	"github.com/greenlogles/fileyard/internal/storage"
 )
@@ -374,8 +375,18 @@ func (s *Server) handleAdminStats(w http.ResponseWriter, r *http.Request) {
 	}
 
 	var freeBytes, diskBytes int64
+	lowDisks := []selfcheck.DiskState{}
 	if s.selfcheck != nil {
 		freeBytes, diskBytes, _ = s.selfcheck.Capacity()
+		disks, err := s.selfcheck.Disks(r.Context())
+		if err != nil {
+			s.log.Warn("could not check every disk for free space", "error", err)
+		}
+		for _, d := range disks {
+			if d.Text != "" {
+				lowDisks = append(lowDisks, d)
+			}
+		}
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"appName":        config.AppName,
@@ -385,6 +396,7 @@ func (s *Server) handleAdminStats(w http.ResponseWriter, r *http.Request) {
 		"localLiveBytes": localLive,
 		"diskFreeBytes":  freeBytes,
 		"diskTotalBytes": diskBytes,
+		"lowDisks":       lowDisks,
 		"spaces":         stats,
 		"watcher":        watcher,
 		"watchMode":      s.cfg.Watch,

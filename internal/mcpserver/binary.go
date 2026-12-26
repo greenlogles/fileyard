@@ -11,6 +11,7 @@ import (
 	"strings"
 	"unicode/utf8"
 
+	"github.com/greenlogles/fileyard/internal/disk"
 	"github.com/greenlogles/fileyard/internal/files"
 	"github.com/greenlogles/fileyard/internal/mcpauth"
 	"github.com/greenlogles/fileyard/internal/quota"
@@ -235,6 +236,8 @@ func binaryError(w http.ResponseWriter, err error) {
 		http.Error(w, "file is too large", http.StatusRequestEntityTooLarge)
 	case errors.Is(err, quota.ErrExceeded):
 		http.Error(w, "storage quota exceeded", http.StatusInsufficientStorage)
+	case disk.IsFull(err):
+		http.Error(w, disk.ErrFull.Error(), http.StatusInsufficientStorage)
 	default:
 		http.Error(w, "transfer failed", http.StatusInternalServerError)
 	}

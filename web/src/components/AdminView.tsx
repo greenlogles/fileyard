@@ -106,6 +106,9 @@ export function AdminView() {
         <h1>Administration</h1>
         {error && <div className="banner error">{error}</div>}
         {notice && <div className="banner info">{notice}</div>}
+        {stats?.lowDisks.map((d) => (
+          <div key={d.id} className={`banner ${d.full ? "error" : "warn"}`}>{d.text}</div>
+        ))}
         {discovery && discovery.pending.length > 0 && (
           <div className="banner info">
             {discovery.pending.length === 1 ? "1 new folder needs" : `${discovery.pending.length} new folders need`} an

@@ -26,6 +26,9 @@ const (
 	KeyRescanInterval = "rescan-interval"
 	// KeyOIDC holds the single sign-on provider as JSON; see oidc.Manager.
 	KeyOIDC = "oidc"
+	// KeyDiskAlert holds which full disks admins were already told about, so a
+	// restart does not tell them again. Not something to edit.
+	KeyDiskAlert = "disk-alert"
 )
 
 // Bounds on what an admin may set, mirroring the flag validation. A rescan more

@@ -41,6 +41,8 @@ import (
 	_ "golang.org/x/image/webp"
 
 	xdraw "golang.org/x/image/draw"
+
+	"github.com/greenlogles/fileyard/internal/disk"
 )
 
 var (
@@ -76,6 +78,8 @@ type Generator struct {
 	// inflight collapses concurrent requests for the same thumbnail, so ten
 	// browser tiles requesting one image decode it once.
 	inflight sync.Map
+
+	disk disk.Guard
 }
 
 func NewGenerator(workers, maxPixels int, log *slog.Logger) *Generator {
@@ -112,7 +116,9 @@ func CachePath(scratchDir, filePath, etag string, size Size) string {
 // uses it, to bound its structure walking.
 func (g *Generator) Get(ctx context.Context, cachePath string, size Size,
 	fileSize int64, openSource Source) (io.ReadCloser, error) {
-	return g.get(ctx, cachePath, size, fileSize, openSource,
+	// The folder above thumbs/ab/: those two may not exist yet.
+	scratch := filepath.Dir(filepath.Dir(filepath.Dir(cachePath)))
+	return g.get(ctx, cachePath, scratch, size, fileSize, openSource,
 		func() (io.ReadCloser, error) { return os.Open(cachePath) },
 		func(img image.Image) error { return writeThumbnail(cachePath, img) })
 }
@@ -124,12 +130,12 @@ func (g *Generator) Get(ctx context.Context, cachePath string, size Size,
 func (g *Generator) GetRooted(ctx context.Context, root *os.Root, cachePath string, size Size,
 	fileSize int64, openSource Source) (io.ReadCloser, error) {
 	key := root.Name() + "\x00" + cachePath
-	return g.get(ctx, key, size, fileSize, openSource,
+	return g.get(ctx, key, root.Name(), size, fileSize, openSource,
 		func() (io.ReadCloser, error) { return openRootedThumbnail(root, cachePath) },
 		func(img image.Image) error { return writeRootedThumbnail(root, cachePath, img) })
 }
 
-func (g *Generator) get(ctx context.Context, cacheKey string, size Size,
+func (g *Generator) get(ctx context.Context, cacheKey, diskDir string, size Size,
 	fileSize int64, openSource Source, openCache func() (io.ReadCloser, error),
 	writeCache func(image.Image) error) (io.ReadCloser, error) {
 
@@ -139,6 +145,17 @@ func (g *Generator) get(ctx context.Context, cacheKey string, size Size,
 
 	if f, err := openCache(); err == nil {
 		return f, nil
+	}
+
+	// A nearly full disk still gets thumbnails, but keeps none of them.
+	if g.disk.Check(diskDir, 0) != nil {
+		var buf bytes.Buffer
+		if err := g.generate(ctx, size, fileSize, openSource, func(img image.Image) error {
+			return jpeg.Encode(&buf, img, &jpeg.Options{Quality: jpegQuality})
+		}); err != nil {
+			return nil, err
+		}
+		return io.NopCloser(&buf), nil
 	}
 
 	// Collapse duplicate concurrent work for the same thumbnail.
