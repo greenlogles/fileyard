@@ -43,6 +43,13 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      # The chart once named an image that was never published here.
+      - name: The Helm chart installs this release
+        if: github.ref_type == 'tag'
+        run: |
+          grep -qx "appVersion: \"${GITHUB_REF_NAME#v}\"" deploy/helm/fileyard/Chart.yaml ||
+            { echo "::error::set appVersion in deploy/helm/fileyard/Chart.yaml to ${GITHUB_REF_NAME#v} first"; exit 1; }
+
       - uses: actions/setup-go@v5
         with:
           go-version: ${{ env.GO_VERSION }}
@@ -559,7 +566,7 @@ jobs:
   # the Play console. Its own job, so that a refusal by Play does not hold up the
   # release.
   play:
-    needs: [android]
+    needs: [android, test]
     if: github.event_name == 'push' && github.ref_type == 'tag'
     runs-on: ubuntu-latest
     steps:
@@ -723,18 +730,11 @@ jobs:
           image="${REGISTRY}/${repo}"
           sha=$(git rev-parse --short HEAD)
 
-          # `latest` follows the tip of main, because main is the release
-          # stream for this project and `docker compose up` has to work before
-          # the first version tag exists. Pin FILEYARD_TAG to a version tag in
-          # docker-compose.yaml to hold an install still.
-          tags="${image}:sha-${sha},${image}:latest"
-          if [ "${GITHUB_REF_TYPE}" = "tag" ]; then
-            version="${GITHUB_REF_NAME#v}"
-            tags="${tags},${image}:${version}"
-          else
-            version="0.0.0-dev+${sha}"
-            tags="${tags},${image}:main"
-          fi
+          tags=$(deploy/image-tags.sh "$image" "$sha" "$GITHUB_REF_TYPE" "$GITHUB_REF_NAME")
+          case "$GITHUB_REF_TYPE" in
+            tag) version="${GITHUB_REF_NAME#v}" ;;
+            *) version="0.0.0-dev+${sha}" ;;
+          esac
 
           echo "image=${image}" >>"$GITHUB_OUTPUT"
           echo "tags=${tags}" >>"$GITHUB_OUTPUT"

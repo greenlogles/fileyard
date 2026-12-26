@@ -21,7 +21,8 @@ resources:
 
 images:
   - name: ghcr.io/greenlogles/fileyard
-    # Pin a released X.Y.Z for a real install; latest follows main.
+    # latest is the newest release. Pin an X.Y.Z to decide yourself when to
+    # update; main is unreleased code.
     newTag: latest
 
 # Generated rather than hand-written so that the name carries a content hash:
