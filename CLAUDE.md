@@ -323,6 +323,11 @@ Every schema change needs a migration in **both** `migrations/sqlite/` and
 BIGINT milliseconds and booleans are 0/1 integers on both, so the same Go
 scanning code works either way.
 
+**An update is undoable or it does not start** (`internal/db/update.go`). Before
+the first pending migration the SQLite file is copied beside itself; if that
+fails nothing is migrated. A database with a newer schema than this binary
+knows is refused, naming the copy. Postgres gets the refusal but no copy.
+
 Run the suite against Postgres before claiming a schema change works:
 
 ```bash
