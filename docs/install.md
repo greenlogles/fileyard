@@ -20,7 +20,7 @@ and `linux/arm64`. `:latest` is the newest release. To decide yourself when
 to update, pin a version:
 
 ```bash
-FILEYARD_TAG=0.10.0 docker compose up -d
+FILEYARD_TAG=0.11.0 docker compose up -d
 ```
 
 Available tags: `latest`, a released `X.Y.Z`, `main` for unreleased code, and
