@@ -10,6 +10,7 @@ import (
 
 	"github.com/greenlogles/fileyard/internal/auth"
 	"github.com/greenlogles/fileyard/internal/db"
+	"github.com/greenlogles/fileyard/internal/mail"
 	"github.com/greenlogles/fileyard/internal/secret"
 )
 
@@ -63,7 +64,7 @@ const (
 
 // Mailer is the subset of the mail sender this package needs.
 type Mailer interface {
-	Send(ctx context.Context, to, subject, body string) error
+	Send(ctx context.Context, to, subject string, c mail.Content) error
 	Enabled() bool
 }
 
@@ -196,12 +197,22 @@ func (s *Service) BeginEnrollment(ctx context.Context, userID, email string, met
 		}
 		if err := s.mailer.Send(ctx, email,
 			"Your "+s.issuer+" verification code",
-			"Your verification code is "+code+"\n\nIt expires in 10 minutes.\n"); err != nil {
+			codeEmail(code, "Enter this code to turn on emailed sign-in codes.", "")); err != nil {
 			return nil, fmt.Errorf("send verification email: %w", err)
 		}
 		out.SentTo = email
 	}
 	return out, nil
+}
+
+// codeEmail lays out every emailed code the same way.
+func codeEmail(code, intro, note string) mail.Content {
+	return mail.Content{
+		Paragraphs: []string{intro},
+		Code:       code,
+		Rows:       []mail.Row{{Label: "Code expires", Value: "In 10 minutes"}},
+		Note:       note,
+	}
 }
 
 func (s *Service) storeEnrollmentCode(ctx context.Context, userID, code string) error {

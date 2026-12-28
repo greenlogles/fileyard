@@ -54,7 +54,8 @@ Administration is read-only there while it is set here.
 
 SMTP is set with these variables, not from the web UI — but once it's set,
 **Administration → Email** sends a one-off test message so you find out
-whether it actually delivers before an invite silently goes nowhere.
+whether it actually delivers before an invite silently goes nowhere. Every email carries an HTML and a
+plain-text version, and loads nothing from the network.
 
 ## Single sign-on
 

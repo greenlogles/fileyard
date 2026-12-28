@@ -1,0 +1,77 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<meta name="supported-color-schemes" content="light dark">
+<title>{{.Subject}}</title>
+<style>
+@media (prefers-color-scheme: dark) {
+  .canvas { background: #132122 !important; }
+  .card { background: #1c3031 !important; border-color: #2e4647 !important; }
+  .head { background: #213739 !important; border-color: #2e4647 !important; }
+  .text { color: #e8f0ed !important; }
+  .muted { color: #a9bdb9 !important; }
+  .faint { color: #94aaa5 !important; }
+  .accent { color: #5ed0c0 !important; }
+  .rule { border-color: #2e4647 !important; }
+  .btn { background: #5ed0c0 !important; }
+  .btn a { color: #0f1c1d !important; }
+  .alert { background: #3a2524 !important; color: #f58a80 !important; }
+}
+@media (max-width: 480px) {
+  .pad { padding-left: 20px !important; padding-right: 20px !important; }
+}
+</style>
+</head>
+<body class="canvas" style="margin:0;padding:0;background:#f6f8f6">
+<table role="presentation" class="canvas" width="100%" cellpadding="0" cellspacing="0" border="0" bgcolor="#f6f8f6" style="background:#f6f8f6;font-family:'IBM Plex Sans',system-ui,-apple-system,'Segoe UI',Roboto,Helvetica,Arial,sans-serif">
+<tr><td align="center" style="padding:32px 12px">
+<table role="presentation" width="540" cellpadding="0" cellspacing="0" border="0" style="width:100%;max-width:540px">
+<tr><td>
+<table role="presentation" class="card" width="100%" cellpadding="0" cellspacing="0" border="0" bgcolor="#ffffff" style="background:#ffffff;border:1px solid #dde6e2;border-radius:14px;border-collapse:separate;overflow:hidden">
+<tr><td class="head pad" bgcolor="#eef3f1" style="background:#eef3f1;border-bottom:1px solid #dde6e2;border-radius:13px 13px 0 0;padding:16px 28px">
+<table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0"><tr>
+<td width="43" style="width:43px"><img src="cid:{{.LogoCID}}" width="32" height="32" alt="" style="display:block;border:0"></td>
+<td class="text" style="font-size:16px;font-weight:600;color:#182a2b">{{.AppName}}</td>
+{{- if .Host}}
+<td align="right" class="muted" style="font-size:13px;color:#4a5f5f;word-break:break-word"><a class="muted" href="{{.BaseURL}}" style="color:#4a5f5f;text-decoration:none">{{.Host}}</a></td>
+{{- end}}
+</tr></table>
+</td></tr>
+<tr><td class="pad" style="padding:28px">
+{{- if .Alert}}
+<div style="margin:0 0 12px"><span class="alert" style="display:inline-block;background:#fdf0ee;color:#b42a2a;font-size:13px;font-weight:600;line-height:18px;padding:4px 10px;border-radius:8px">Needs attention</span></div>
+{{- end}}
+<h1 class="text" style="margin:0;font-size:21px;line-height:1.25;font-weight:600;letter-spacing:-0.01em;color:#182a2b;word-break:break-word">{{.Subject}}</h1>
+{{- range .Paragraphs}}
+<p class="muted" style="margin:10px 0 0;font-size:15px;line-height:1.55;color:#4a5f5f;white-space:pre-line;word-break:break-word">{{.}}</p>
+{{- end}}
+{{- if .Code}}
+<p class="accent" style="margin:20px 0 0;font-family:'IBM Plex Mono',ui-monospace,Menlo,Consolas,monospace;font-size:36px;font-weight:600;letter-spacing:0.1em;line-height:1.2;color:#167d77">{{.Code}}</p>
+{{- end}}
+{{- if .Rows}}
+<table width="100%" cellpadding="0" cellspacing="0" border="0" style="margin-top:22px;font-size:14px;line-height:1.45">
+{{- range .Rows}}
+<tr><td class="muted rule" width="120" valign="top" style="width:120px;padding:10px 16px 10px 0;border-top:1px solid #dde6e2;color:#4a5f5f">{{.Label}}</td><td class="text rule" valign="top" style="padding:10px 0;border-top:1px solid #dde6e2;color:#182a2b;word-break:break-word">{{.Value}}</td></tr>
+{{- end}}
+</table>
+{{- end}}
+{{- if .Action.URL}}
+<table role="presentation" cellpadding="0" cellspacing="0" border="0" style="margin-top:20px"><tr><td class="btn" bgcolor="#167d77" style="background:#167d77;border-radius:8px"><a href="{{.Action.URL}}" style="display:inline-block;padding:12px 22px;font-size:15px;font-weight:600;line-height:20px;color:#ffffff;text-decoration:none">{{.Action.Label}}</a></td></tr></table>
+{{- if .Action.ShowURL}}
+<p class="muted" style="margin:18px 0 0;font-size:13px;line-height:1.55;color:#4a5f5f">Or paste this address into your browser:<br><a class="accent" href="{{.Action.URL}}" style="color:#167d77;word-break:break-all">{{.Action.URL}}</a></p>
+{{- end}}
+{{- end}}
+</td></tr>
+</table>
+</td></tr>
+{{- if .Note}}
+<tr><td class="faint pad" style="padding:16px 28px 0;font-size:12.5px;line-height:1.55;color:#5c706e">{{.Note}}</td></tr>
+{{- end}}
+</table>
+</td></tr>
+</table>
+</body>
+</html>

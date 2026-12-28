@@ -51,8 +51,8 @@ func (s *Service) Required(ctx context.Context, userID string) (Method, bool, er
 func (s *Service) StartChallenge(ctx context.Context, userID, email string, method Method) (*Challenge, error) {
 	return s.startChallenge(ctx, userID, email, method,
 		"Your "+s.issuer+" sign-in code",
-		"Your sign-in code is %s\n\nIt expires in 10 minutes.\n"+
-			"If you did not try to sign in, change your password.\n")
+		"Enter this code to finish signing in.",
+		"If you did not try to sign in, someone may know your password. Change it.")
 }
 
 // StartConfirmation issues a challenge for a signed-in user to prove the
@@ -69,12 +69,11 @@ func (s *Service) StartConfirmation(ctx context.Context, userID, email string) (
 	}
 	return s.startChallenge(ctx, userID, email, method,
 		"Your "+s.issuer+" confirmation code",
-		"Your confirmation code is %s\n\nIt expires in 10 minutes.\n"+
-			"Someone signed in to your account asked to change its security settings. "+
-			"If that was not you, change your password.\n")
+		"Someone signed in to your account asked to change its security settings. Enter this code to confirm it.",
+		"If that was not you, change your password.")
 }
 
-func (s *Service) startChallenge(ctx context.Context, userID, email string, method Method, subject, bodyFormat string) (*Challenge, error) {
+func (s *Service) startChallenge(ctx context.Context, userID, email string, method Method, subject, intro, note string) (*Challenge, error) {
 	locked, err := s.accountChallengeLocked(ctx, userID)
 	if err != nil {
 		return nil, err
@@ -104,7 +103,7 @@ func (s *Service) startChallenge(ctx context.Context, userID, email string, meth
 			return nil, err
 		}
 		emailHash = auth.HashToken(code)
-		if err := s.mailer.Send(ctx, email, subject, fmt.Sprintf(bodyFormat, code)); err != nil {
+		if err := s.mailer.Send(ctx, email, subject, codeEmail(code, intro, note)); err != nil {
 			return nil, fmt.Errorf("send sign-in code: %w", err)
 		}
 		ch.SentTo = maskEmail(email)

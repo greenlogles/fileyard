@@ -10,6 +10,7 @@ import (
 
 	"github.com/greenlogles/fileyard/internal/db"
 	"github.com/greenlogles/fileyard/internal/dbtest"
+	"github.com/greenlogles/fileyard/internal/mail"
 )
 
 type fakeMailer struct {
@@ -20,7 +21,7 @@ type fakeMailer struct {
 }
 
 func (f *fakeMailer) Enabled() bool { return f.enabled }
-func (f *fakeMailer) Send(_ context.Context, to, subject, _ string) error {
+func (f *fakeMailer) Send(_ context.Context, to, subject string, _ mail.Content) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.sent = append(f.sent, to+"|"+subject)
@@ -224,13 +225,15 @@ func TestEmailFailureIsNonFatal(t *testing.T) {
 }
 
 func TestRenderCoversEveryKind(t *testing.T) {
-	kinds := []Kind{KindShareGrant, KindShareSpace, KindDropUpload, KindInviteAccepted}
+	kinds := []Kind{KindShareGrant, KindShareSpace, KindDropUpload, KindInviteAccepted, KindSpaceOwner,
+		KindBackupFailed, KindBackupSilent, KindDiskLow, KindUpdate, KindRestoreDone}
 	for _, k := range kinds {
-		subject, body := render(Event{
+		subject, c := render(Event{
 			Kind: k, ActorName: "Alice", SpaceName: "Photos",
 			Path: "Holiday", Detail: "editor",
 		}, "https://files.example.com")
-		if subject == "" || body == "" {
+		body := c.Text()
+		if subject == "" || len(c.Paragraphs) == 0 {
 			t.Errorf("kind %q rendered an empty subject or body", k)
 		}
 		if !contains(body, "https://files.example.com") {
@@ -239,8 +242,8 @@ func TestRenderCoversEveryKind(t *testing.T) {
 	}
 
 	// With no base URL configured, no broken relative link is emitted.
-	_, body := render(Event{Kind: KindShareGrant, ActorName: "A", Path: "x"}, "")
-	if contains(body, "Open FileYard:") {
+	_, c := render(Event{Kind: KindShareGrant, ActorName: "A", Path: "x"}, "")
+	if contains(c.Text(), "Open FileYard") {
 		t.Error("a link was rendered with no base URL configured")
 	}
 }

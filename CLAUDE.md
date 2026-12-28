@@ -133,7 +133,7 @@ internal/thumb/      thumbnail generation and cache
 internal/httpapi/    handlers and middleware
 internal/dav/        WebDAV: user-scoped FileSystem + Basic/token auth
 internal/notify/     in-app notifications, optional email copies
-internal/mail/       SMTP sender, disabled when unconfigured
+internal/mail/       SMTP sender, disabled when unconfigured, and the one email layout
 internal/backup/     scheduled restic backups: profiles, scheduler, purge, checks
 internal/receiver/   other people's backups stored here, over restic's REST protocol
 internal/maint/      backup snapshots, export/import for a backend migration
