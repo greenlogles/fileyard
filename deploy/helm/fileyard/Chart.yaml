@@ -7,7 +7,7 @@ version: 0.1.4
 # The image tag installed when image.tag is empty. CI tags images without the
 # leading "v" (git tag v0.10.0 -> image :0.10.0).
 # A release is refused by CI while this names another version.
-appVersion: "0.12.0"
+appVersion: "0.11.1"
 home: https://fileyard.app
 sources:
   - https://github.com/greenlogles/fileyard
