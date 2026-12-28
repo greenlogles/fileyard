@@ -151,6 +151,7 @@ func run(args []string) error {
 		mailer = mail.New(mail.Config{
 			Host: cfg.SMTPHost, Port: cfg.SMTPPort,
 			User: cfg.SMTPUser, Pass: cfg.SMTPPass, From: cfg.SMTPFrom,
+			AppName: config.AppName, BaseURL: cfg.BaseURL,
 		})
 		log.Info("smtp configured", "host", cfg.SMTPHost, "port", cfg.SMTPPort, "from", cfg.SMTPFrom)
 	} else {

@@ -6,12 +6,19 @@
 package mail
 
 import (
+	"bytes"
 	"context"
 	"crypto/tls"
+	"encoding/base64"
 	"errors"
 	"fmt"
+	"io"
+	"mime"
+	"mime/multipart"
+	"mime/quotedprintable"
 	"net"
 	"net/smtp"
+	"net/textproto"
 	"strings"
 	"time"
 )
@@ -23,6 +30,10 @@ type Config struct {
 	User string
 	Pass string
 	From string
+	// AppName and BaseURL head every message, so the reader can tell which
+	// server sent it.
+	AppName string
+	BaseURL string
 }
 
 // Sender is the SMTP implementation.
@@ -37,7 +48,7 @@ func (s *Sender) Enabled() bool {
 	return s != nil && s.cfg.Host != "" && s.cfg.From != ""
 }
 
-func (s *Sender) Send(ctx context.Context, to, subject, body string) error {
+func (s *Sender) Send(ctx context.Context, to, subject string, c Content) error {
 	if !s.Enabled() {
 		return errors.New("smtp is not configured")
 	}
@@ -48,7 +59,10 @@ func (s *Sender) Send(ctx context.Context, to, subject, body string) error {
 		return fmt.Errorf("subject: %w", err)
 	}
 
-	msg := buildMessage(s.cfg.From, to, subject, body)
+	msg, err := buildMessage(s.cfg, to, subject, c)
+	if err != nil {
+		return fmt.Errorf("build message: %w", err)
+	}
 	addr := net.JoinHostPort(s.cfg.Host, fmt.Sprint(s.cfg.Port))
 
 	// Dial with the context's deadline rather than smtp.SendMail, which offers
@@ -126,25 +140,91 @@ func validateHeader(v string) error {
 	return nil
 }
 
-func buildMessage(from, to, subject, body string) []byte {
-	var b strings.Builder
-	b.WriteString("From: " + from + "\r\n")
+// buildMessage returns the whole message. It must not dot-stuff the body: the
+// writer from smtp.Client.Data already does, and twice would show the reader an
+// extra dot.
+func buildMessage(cfg Config, to, subject string, c Content) ([]byte, error) {
+	html, err := c.html(cfg.AppName, cfg.BaseURL, subject)
+	if err != nil {
+		return nil, err
+	}
+
+	var related bytes.Buffer
+	rel := multipart.NewWriter(&related)
+	if err := writeText(rel, "text/html", html); err != nil {
+		return nil, err
+	}
+	if err := writeLogo(rel); err != nil {
+		return nil, err
+	}
+	if err := rel.Close(); err != nil {
+		return nil, err
+	}
+
+	var b bytes.Buffer
+	alt := multipart.NewWriter(&b)
+	b.WriteString("From: " + cfg.From + "\r\n")
 	b.WriteString("To: " + to + "\r\n")
-	b.WriteString("Subject: " + subject + "\r\n")
+	b.WriteString("Subject: " + mime.QEncoding.Encode("utf-8", subject) + "\r\n")
 	b.WriteString("Date: " + time.Now().Format(time.RFC1123Z) + "\r\n")
 	b.WriteString("MIME-Version: 1.0\r\n")
-	b.WriteString("Content-Type: text/plain; charset=utf-8\r\n")
+	b.WriteString("Content-Type: multipart/alternative; boundary=" + alt.Boundary() + "\r\n")
 	b.WriteString("Auto-Submitted: auto-generated\r\n")
 	b.WriteString("\r\n")
-	// Dot-stuffing: a line consisting of a single "." would end the DATA
-	// section early and truncate the message.
-	for _, line := range strings.Split(strings.ReplaceAll(body, "\r\n", "\n"), "\n") {
-		if strings.HasPrefix(line, ".") {
-			line = "." + line
-		}
-		b.WriteString(line + "\r\n")
+	// Plain text first: a client shows the last part it understands.
+	if err := writeText(alt, "text/plain", c.Text()); err != nil {
+		return nil, err
 	}
-	return []byte(b.String())
+	w, err := alt.CreatePart(textproto.MIMEHeader{
+		"Content-Type": {`multipart/related; type="text/html"; boundary=` + rel.Boundary()},
+	})
+	if err != nil {
+		return nil, err
+	}
+	if _, err := w.Write(related.Bytes()); err != nil {
+		return nil, err
+	}
+	if err := alt.Close(); err != nil {
+		return nil, err
+	}
+	return b.Bytes(), nil
+}
+
+func writeText(m *multipart.Writer, contentType, body string) error {
+	w, err := m.CreatePart(textproto.MIMEHeader{
+		"Content-Type":              {contentType + "; charset=utf-8"},
+		"Content-Transfer-Encoding": {"quoted-printable"},
+	})
+	if err != nil {
+		return err
+	}
+	q := quotedprintable.NewWriter(w)
+	if _, err := io.WriteString(q, body); err != nil {
+		return err
+	}
+	return q.Close()
+}
+
+func writeLogo(m *multipart.Writer) error {
+	w, err := m.CreatePart(textproto.MIMEHeader{
+		"Content-Type":              {"image/png"},
+		"Content-Transfer-Encoding": {"base64"},
+		"Content-Id":                {"<" + logoCID + ">"},
+		"Content-Disposition":       {`inline; filename="logo.png"`},
+	})
+	if err != nil {
+		return err
+	}
+	// SMTP limits a line to 998 characters; 76 is the MIME limit.
+	enc := base64.StdEncoding.EncodeToString(logoPNG)
+	for len(enc) > 0 {
+		n := min(76, len(enc))
+		if _, err := io.WriteString(w, enc[:n]+"\r\n"); err != nil {
+			return err
+		}
+		enc = enc[n:]
+	}
+	return nil
 }
 
 // Disabled is a Sender that reports itself unavailable, used when no SMTP host
@@ -152,6 +232,6 @@ func buildMessage(from, to, subject, body string) []byte {
 type Disabled struct{}
 
 func (Disabled) Enabled() bool { return false }
-func (Disabled) Send(context.Context, string, string, string) error {
+func (Disabled) Send(context.Context, string, string, Content) error {
 	return errors.New("smtp is not configured")
 }

@@ -12,6 +12,7 @@ import (
 	"github.com/greenlogles/fileyard/internal/auth"
 	"github.com/greenlogles/fileyard/internal/config"
 	"github.com/greenlogles/fileyard/internal/dbtest"
+	"github.com/greenlogles/fileyard/internal/mail"
 	"github.com/greenlogles/fileyard/internal/notify"
 )
 
@@ -21,7 +22,7 @@ type fakeMailer struct {
 }
 
 func (f *fakeMailer) Enabled() bool { return f.enabled }
-func (f *fakeMailer) Send(_ context.Context, to, subject, _ string) error {
+func (f *fakeMailer) Send(_ context.Context, to, subject string, _ mail.Content) error {
 	f.sent = append(f.sent, to+"|"+subject)
 	return nil
 }

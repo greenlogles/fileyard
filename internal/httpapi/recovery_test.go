@@ -17,6 +17,7 @@ import (
 	"github.com/greenlogles/fileyard/internal/auth"
 	"github.com/greenlogles/fileyard/internal/config"
 	"github.com/greenlogles/fileyard/internal/dbtest"
+	"github.com/greenlogles/fileyard/internal/mail"
 	"github.com/greenlogles/fileyard/internal/notify"
 	"github.com/greenlogles/fileyard/internal/space"
 )
@@ -30,10 +31,10 @@ type captureMailer struct {
 }
 
 func (c *captureMailer) Enabled() bool { return c.enabled }
-func (c *captureMailer) Send(_ context.Context, to, subject, body string) error {
+func (c *captureMailer) Send(_ context.Context, to, subject string, m mail.Content) error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	c.sent = append(c.sent, capturedMail{to, subject, body})
+	c.sent = append(c.sent, capturedMail{to, subject, m.Text()})
 	return nil
 }
 

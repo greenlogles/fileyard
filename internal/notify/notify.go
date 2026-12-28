@@ -20,6 +20,7 @@ import (
 
 	"github.com/greenlogles/fileyard/internal/auth"
 	"github.com/greenlogles/fileyard/internal/db"
+	"github.com/greenlogles/fileyard/internal/mail"
 )
 
 type Kind string
@@ -62,7 +63,7 @@ const appName = "FileYard"
 type Mailer interface {
 	// Send delivers to one address. An error is logged by the caller and
 	// otherwise ignored: email is an enhancement, never a precondition.
-	Send(ctx context.Context, to, subject, body string) error
+	Send(ctx context.Context, to, subject string, c mail.Content) error
 	// Enabled reports whether a real transport is configured.
 	Enabled() bool
 }
@@ -141,8 +142,8 @@ func (s *Service) email(e Event) {
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 
-	subject, body := render(e, s.baseURL)
-	if err := s.mailer.Send(ctx, e.Email, subject, body); err != nil {
+	subject, c := render(e, s.baseURL)
+	if err := s.mailer.Send(ctx, e.Email, subject, c); err != nil {
 		// The in-app notification already landed, so the user is not left
 		// unaware. Homelab outbound mail fails often enough that this must not
 		// be alarming.
@@ -151,7 +152,7 @@ func (s *Service) email(e Event) {
 	}
 }
 
-func render(e Event, baseURL string) (subject, body string) {
+func render(e Event, baseURL string) (subject string, c mail.Content) {
 	who := e.ActorName
 	if who == "" {
 		who = "Someone"
@@ -160,52 +161,81 @@ func render(e Event, baseURL string) (subject, body string) {
 	if where == "" {
 		where = e.SpaceName
 	}
+	const adminNote = "You get this because you are an administrator of this server."
 
 	switch e.Kind {
 	case KindShareGrant:
 		subject = fmt.Sprintf("%s shared \"%s\" with you", who, where)
-		body = fmt.Sprintf("%s shared the folder \"%s\" in %s with you (%s access).",
-			who, where, e.SpaceName, e.Detail)
+		c.Paragraphs = []string{who + " shared a folder with you."}
+		c.Rows = rows("Folder", where, "Space", e.SpaceName, "Your access", e.Detail)
 	case KindShareSpace:
 		subject = fmt.Sprintf("%s added you to \"%s\"", who, e.SpaceName)
-		body = fmt.Sprintf("%s gave you %s access to the space \"%s\".",
-			who, e.Detail, e.SpaceName)
+		c.Paragraphs = []string{who + " gave you access to a space."}
+		c.Rows = rows("Space", e.SpaceName, "Your access", e.Detail)
 	case KindSpaceOwner:
 		subject = fmt.Sprintf("%s made you the owner of \"%s\"", who, e.SpaceName)
-		body = fmt.Sprintf("%s made you the owner of the space \"%s\". Its files now count "+
-			"towards your storage, and you are the one who can delete it.", who, e.SpaceName)
+		c.Paragraphs = []string{"The files in this space now count towards your storage, " +
+			"and you are the one who can delete it."}
+		c.Rows = rows("Space", e.SpaceName)
 	case KindDropUpload:
 		subject = fmt.Sprintf("New upload to \"%s\"", where)
-		body = fmt.Sprintf("Someone uploaded %s through your file-drop link for \"%s\".",
-			e.Detail, where)
+		c.Paragraphs = []string{"Someone uploaded a file through your file-drop link."}
+		c.Rows = rows("File", e.Detail, "Folder", where)
 	case KindInviteAccepted:
 		subject = fmt.Sprintf("%s accepted your invitation", who)
-		body = fmt.Sprintf("%s has created an account.", who)
+		c.Paragraphs = []string{who + " has created an account."}
 	case KindRestoreDone:
 		subject = "Your restore has ended"
-		body = e.Detail
+		c.Paragraphs = []string{e.Detail}
 	case KindBackupFailed:
-		subject = "A FileYard backup did not complete"
-		body = e.Detail + "\n\nIt is retried on its schedule. You are told again in a week if it still fails."
+		subject = "A " + appName + " backup did not complete"
+		c.Paragraphs = []string{e.Detail,
+			"It is retried on its schedule. You are told again in a week if it still fails."}
+		c.Alert, c.Note = true, adminNote
 	case KindBackupSilent:
-		subject = "A backup stored on your FileYard has gone quiet"
-		body = e.Detail + "\n\nTheir server may be off, or unable to reach this one, and may not be able to tell its owner."
+		subject = "A backup stored on your " + appName + " has gone quiet"
+		c.Paragraphs = []string{e.Detail,
+			"Their server may be off, or unable to reach this one, and may not be able to tell its owner."}
+		c.Alert, c.Note = true, adminNote
 	case KindUpdate:
-		subject = "A new FileYard version is out"
-		body = e.Detail
+		subject = "A new " + appName + " version is out"
+		c.Paragraphs = []string{e.Detail}
+		c.Note = adminNote
 	case KindDiskLow:
-		subject = "Your FileYard server is running out of disk space"
-		body = e.Detail
+		subject = "Your " + appName + " server is running out of disk space"
+		c.Paragraphs = []string{e.Detail}
+		c.Alert, c.Note = true, adminNote
 	default:
-		subject = "Notification from FileYard"
-		body = e.Detail
+		subject = "Notification from " + appName
+		c.Paragraphs = []string{e.Detail}
 	}
 
-	if baseURL != "" {
-		body += "\n\nOpen FileYard: " + baseURL
+	c.Action = mail.Action{Label: "Open " + appName, URL: baseURL}
+	return subject, c
+}
+
+// rows pairs labels with values and drops the empty ones: not every caller
+// knows, say, the space's name.
+func rows(pairs ...string) []mail.Row {
+	var out []mail.Row
+	for i := 0; i+1 < len(pairs); i += 2 {
+		if pairs[i+1] != "" {
+			out = append(out, mail.Row{Label: pairs[i], Value: pairs[i+1]})
+		}
 	}
-	body += "\n"
-	return subject, body
+	return out
+}
+
+const expiryFormat = "2 January 2006 at 15:04 MST"
+
+// inviteContent is shared by the two emails that end in a new account.
+func inviteContent(intro, url string, expires time.Time) mail.Content {
+	return mail.Content{
+		Paragraphs: []string{intro},
+		Rows:       rows("Link expires", expires.Format(expiryFormat), "Can be used", "Once"),
+		Action:     mail.Action{Label: "Create your account", URL: url, ShowURL: true},
+		Note:       "If you were not expecting this, you can ignore it. The link does nothing until it is opened.",
+	}
 }
 
 // List returns a user's notifications, newest first.
@@ -308,12 +338,9 @@ func (s *Service) SendInvite(ctx context.Context, to, inviterName, url string, e
 		who = "An administrator"
 	}
 	subject := who + " invited you to " + appName
-	body := who + " has invited you to " + appName + ", a private file server.\n\n" +
-		"Create your account here:\n" + url + "\n\n" +
-		"This link expires " + expires.Format("on 2 January 2006 at 15:04 MST") + " and can be used once.\n" +
-		"If you were not expecting this, you can ignore it -- the link does nothing until it is opened.\n"
+	c := inviteContent(who+" has invited you to "+appName+", a private file server.", url, expires)
 
-	if err := s.mailer.Send(ctx, to, subject, body); err != nil {
+	if err := s.mailer.Send(ctx, to, subject, c); err != nil {
 		return fmt.Errorf("send invite email: %w", err)
 	}
 	return nil
@@ -329,9 +356,11 @@ func (s *Service) SendTest(ctx context.Context, to string) error {
 		return ErrMailNotConfigured
 	}
 	subject := "Test email from " + appName
-	body := "This is a test message from your " + appName + " server.\n\n" +
-		"If you received this, outgoing email is configured correctly.\n"
-	if err := s.mailer.Send(ctx, to, subject, body); err != nil {
+	c := mail.Content{Paragraphs: []string{
+		"This is a test message from your " + appName + " server.",
+		"If you received this, outgoing email is configured correctly.",
+	}}
+	if err := s.mailer.Send(ctx, to, subject, c); err != nil {
 		return fmt.Errorf("send test email: %w", err)
 	}
 	return nil
@@ -354,11 +383,9 @@ func (s *Service) SendShareInvite(ctx context.Context, to, inviterName, what, ur
 		who = "Someone"
 	}
 	subject := who + " shared " + what + " with you on " + appName
-	body := who + " shared " + what + " with you on " + appName + ", a private file server.\n\n" +
-		"Create your account to get access:\n" + url + "\n\n" +
-		"This link expires " + expires.Format("on 2 January 2006 at 15:04 MST") + " and can be used once.\n" +
-		"If you were not expecting this, you can ignore it -- the link does nothing until it is opened.\n"
-	if err := s.mailer.Send(ctx, to, subject, body); err != nil {
+	c := inviteContent(who+" shared "+what+" with you on "+appName+
+		", a private file server. Create an account to get access.", url, expires)
+	if err := s.mailer.Send(ctx, to, subject, c); err != nil {
 		return fmt.Errorf("send share invite email: %w", err)
 	}
 	return nil
@@ -371,11 +398,13 @@ func (s *Service) SendPasswordReset(ctx context.Context, to, url string, expires
 		return ErrMailNotConfigured
 	}
 	subject := "Reset your " + appName + " password"
-	body := "Someone asked to reset the password for this account on " + appName + ".\n\n" +
-		"Choose a new password here:\n" + url + "\n\n" +
-		"This link expires " + expires.Format("on 2 January 2006 at 15:04 MST") + " and works once.\n" +
-		"If this was not you, ignore this message -- your password has not changed.\n"
-	if err := s.mailer.Send(ctx, to, subject, body); err != nil {
+	c := mail.Content{
+		Paragraphs: []string{"Someone asked to reset the password for this account."},
+		Rows:       rows("Link expires", expires.Format(expiryFormat), "Can be used", "Once"),
+		Action:     mail.Action{Label: "Choose a new password", URL: url, ShowURL: true},
+		Note:       "If this was not you, ignore this message. Your password has not changed.",
+	}
+	if err := s.mailer.Send(ctx, to, subject, c); err != nil {
 		return fmt.Errorf("send password reset email: %w", err)
 	}
 	return nil
@@ -388,11 +417,13 @@ func (s *Service) SendEmailVerification(ctx context.Context, to, url string, exp
 		return ErrMailNotConfigured
 	}
 	subject := "Confirm your email for " + appName
-	body := "An account on " + appName + " was created with this address.\n\n" +
-		"Confirm it here to finish signing up:\n" + url + "\n\n" +
-		"This link expires " + expires.Format("on 2 January 2006 at 15:04 MST") + ".\n" +
-		"If this was not you, ignore this message -- the account will be removed when the link expires.\n"
-	if err := s.mailer.Send(ctx, to, subject, body); err != nil {
+	c := mail.Content{
+		Paragraphs: []string{"An account was created with this address. Confirm it to finish signing up."},
+		Rows:       rows("Link expires", expires.Format(expiryFormat)),
+		Action:     mail.Action{Label: "Confirm your email", URL: url, ShowURL: true},
+		Note:       "If this was not you, ignore this message. The account will be removed when the link expires.",
+	}
+	if err := s.mailer.Send(ctx, to, subject, c); err != nil {
 		return fmt.Errorf("send verification email: %w", err)
 	}
 	return nil

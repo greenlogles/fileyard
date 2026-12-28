@@ -14,6 +14,7 @@ import (
 	"github.com/greenlogles/fileyard/internal/auth"
 	"github.com/greenlogles/fileyard/internal/config"
 	"github.com/greenlogles/fileyard/internal/dbtest"
+	"github.com/greenlogles/fileyard/internal/mail"
 	"github.com/greenlogles/fileyard/internal/notify"
 	"github.com/greenlogles/fileyard/internal/secret"
 	"github.com/greenlogles/fileyard/internal/space"
@@ -23,8 +24,8 @@ import (
 type bodyMailer struct{ ch chan string }
 
 func (b *bodyMailer) Enabled() bool { return true }
-func (b *bodyMailer) Send(_ context.Context, _, _, body string) error {
-	b.ch <- body
+func (b *bodyMailer) Send(_ context.Context, _, _ string, c mail.Content) error {
+	b.ch <- c.Text()
 	return nil
 }
 
