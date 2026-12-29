@@ -157,6 +157,18 @@ func resolveTarget(link *share.Link, rel string) (string, error) {
 	return joined, nil
 }
 
+// publicPath rewrites a space path as one below the link's root. A visitor is
+// given the shared item, not the names of the folders above it.
+func publicPath(link *share.Link, p string) string {
+	if link.Path == "" {
+		return p
+	}
+	if p == link.Path {
+		return ""
+	}
+	return strings.TrimPrefix(p, link.Path+"/")
+}
+
 type publicRequest struct {
 	Password string `json:"password"`
 	Path     string `json:"path"`
@@ -198,6 +210,7 @@ func (s *Server) handlePublicInfo(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusGone, "the shared item is no longer available")
 		return
 	}
+	entry.Path = publicPath(link, entry.Path)
 
 	writeJSON(w, http.StatusOK, map[string]any{
 		"mode":      link.Mode,
@@ -233,6 +246,9 @@ func (s *Server) handlePublicList(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		s.writeServiceErr(w, r, err)
 		return
+	}
+	for i := range entries {
+		entries[i].Path = publicPath(link, entries[i].Path)
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"path": req.Path, "entries": entries})
 }

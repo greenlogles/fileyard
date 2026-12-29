@@ -145,10 +145,8 @@ export function PublicShare({ token }: { token: string }) {
           </p>
           <div style={{ display: "flex", gap: 8 }}>
             <a className="btn primary" href={api.publicDownloadURL(token, "")}>Download</a>
-            {/* The server resolves paths below the link's root, which here is
-              the file itself; entry.path would name it a second time. */}
             {entry.preview && (
-              <button className="btn" onClick={() => setViewing({ ...entry, path: "" })}>Preview</button>
+              <button className="btn" onClick={() => setViewing(entry)}>Preview</button>
             )}
           </div>
         </div>
