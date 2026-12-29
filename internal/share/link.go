@@ -185,7 +185,7 @@ func (s *Service) Resolve(ctx context.Context, token, password string) (*Link, e
 // ResolveFrom is Resolve with the caller's address, so password guesses against
 // a protected link can be throttled per link and per client.
 func (s *Service) ResolveFrom(ctx context.Context, token, password, clientIP string) (*Link, error) {
-	l, passwordHash, err := s.resolveToken(ctx, token)
+	l, passwordHash, err := s.resolveToken(ctx, token, false)
 	if err != nil {
 		return nil, err
 	}
@@ -224,7 +224,7 @@ func (s *Service) ResolveFrom(ctx context.Context, token, password, clientIP str
 // grant to one link, so a cookie issued for one protected URL cannot unlock a
 // different one.
 func (s *Service) ResolveGranted(ctx context.Context, token, expectedLinkID string) (*Link, error) {
-	l, _, err := s.resolveToken(ctx, token)
+	l, _, err := s.resolveToken(ctx, token, false)
 	if err != nil {
 		return nil, err
 	}
@@ -235,9 +235,24 @@ func (s *Service) ResolveGranted(ctx context.Context, token, expectedLinkID stri
 	return l, nil
 }
 
+// ResolvePassed validates a token for a visitor the HTTP layer has already
+// counted: every policy except the password and the download limit, both of
+// which that first download satisfied.
+func (s *Service) ResolvePassed(ctx context.Context, token, expectedLinkID string) (*Link, error) {
+	l, _, err := s.resolveToken(ctx, token, true)
+	if err != nil {
+		return nil, err
+	}
+	if l.ID != expectedLinkID {
+		return nil, ErrNotFound
+	}
+	l.Token = ""
+	return l, nil
+}
+
 // resolveToken loads a link and enforces every token-level policy. Password
 // authentication is deliberately left to ResolveFrom or ResolveGranted.
-func (s *Service) resolveToken(ctx context.Context, token string) (*Link, string, error) {
+func (s *Service) resolveToken(ctx context.Context, token string, counted bool) (*Link, string, error) {
 	var (
 		l            Link
 		mode         string
@@ -283,7 +298,7 @@ func (s *Service) resolveToken(ctx context.Context, token string) (*Link, string
 	if l.ExpiresAt != nil && l.ExpiresAt.Before(time.Now()) {
 		return nil, "", ErrExpired
 	}
-	if l.MaxDownloads != nil && l.DownloadCount >= *l.MaxDownloads {
+	if !counted && l.MaxDownloads != nil && l.DownloadCount >= *l.MaxDownloads {
 		return nil, "", ErrExhausted
 	}
 	// The creator must still be able to publish this today. Reported as

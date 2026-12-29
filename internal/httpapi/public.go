@@ -254,7 +254,7 @@ func (s *Server) handlePublicList(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handlePublicDownload(w http.ResponseWriter, r *http.Request) {
-	link, ok := s.resolveLink(w, r, r.Header.Get("X-Share-Password"))
+	link, ok := s.resolveDownload(w, r)
 	if !ok {
 		return
 	}
@@ -281,7 +281,11 @@ func (s *Server) handlePublicDownload(w http.ResponseWriter, r *http.Request) {
 
 	// Count the download before serving. Counting afterwards would let an
 	// aborted transfer be retried indefinitely against a limited link.
-	if err := s.links.RecordDownload(r.Context(), link.ID); err != nil {
+	key := passKey{s.visitorID(w, r), r.PathValue("token"), r.URL.Query().Get("path")}
+	pass, err := s.passes.take(key, link.ID, entry.ETag, entry.Size, func() error {
+		return s.links.RecordDownload(r.Context(), link.ID)
+	})
+	if err != nil {
 		writeErr(w, http.StatusGone, "this link has reached its download limit")
 		return
 	}
@@ -293,7 +297,11 @@ func (s *Server) handlePublicDownload(w http.ResponseWriter, r *http.Request) {
 	}
 	defer rc.Close()
 
-	s.serveContent(w, r, entry, rc, r.URL.Query().Get("inline") == "1")
+	out := w
+	if pass != nil {
+		out = &passWriter{ResponseWriter: w, passes: &s.passes, pass: pass}
+	}
+	s.serveContent(out, r, entry, rc, r.URL.Query().Get("inline") == "1")
 }
 
 func (s *Server) handlePublicZip(w http.ResponseWriter, r *http.Request) {

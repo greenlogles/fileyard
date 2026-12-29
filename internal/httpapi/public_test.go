@@ -256,3 +256,114 @@ func TestPublicResponsesHidePathsAboveTheShare(t *testing.T) {
 		})
 	}
 }
+
+func TestDownloadLimitCountsOncePerVisitorPerFile(t *testing.T) {
+	ctx := context.Background()
+	database := dbtest.Open(t)
+	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
+	authService := auth.NewService(database)
+	user, err := authService.CreateUser(ctx, "owner@example.test", "password123", "Owner", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	spaces := space.NewService(database, filepath.Join(t.TempDir(), "spaces"))
+	sp, err := spaces.Create(ctx, "Private", user.ID, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	scanner := index.NewScanner(database, spaces, logger)
+	fileService := files.NewService(spaces, scanner, 0)
+	if _, err := fileService.Mkdir(ctx, sp.ID, "d"); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"d/a.txt", "d/b.txt"} {
+		if _, err := fileService.Write(ctx, sp.ID, name, strings.NewReader("0123456789"), ""); err != nil {
+			t.Fatal(err)
+		}
+	}
+	links := share.NewService(database, spaces)
+	server := New(Deps{
+		Config: config.Config{}, Log: logger, Auth: authService, Spaces: spaces,
+		Files: fileService, Index: scanner, Links: links, UI: http.NotFoundHandler(),
+	})
+	handler := server.Handler()
+
+	one := 1
+	link, err := links.Create(ctx, sp.ID, "d", user.ID, share.Options{MaxDownloads: &one, Password: "open sesame"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	get := func(file, rang, password string, cookie *http.Cookie) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(http.MethodGet, "/api/public/"+link.Token+"/download?path="+file, nil)
+		if rang != "" {
+			req.Header.Set("Range", rang)
+		}
+		if password != "" {
+			req.Header.Set("X-Share-Password", password)
+		}
+		if cookie != nil {
+			req.AddCookie(cookie)
+		}
+		rec := httptest.NewRecorder()
+		handler.ServeHTTP(rec, req)
+		return rec
+	}
+
+	first := get("a.txt", "bytes=0-3", "open sesame", nil)
+	if first.Code != http.StatusPartialContent {
+		t.Fatalf("first request = %d", first.Code)
+	}
+	visitorOf := func(rec *httptest.ResponseRecorder) *http.Cookie {
+		for _, c := range rec.Result().Cookies() {
+			if c.Name == visitorCookie {
+				return c
+			}
+		}
+		t.Fatal("no visitor cookie")
+		return nil
+	}
+	visitor := visitorOf(first)
+
+	// The limit of one is now reached, and only this visitor's file gets past it.
+	if rec := get("a.txt", "bytes=4-", "", visitor); rec.Code != http.StatusPartialContent || rec.Body.String() != "456789" {
+		t.Fatalf("later range = %d %q", rec.Code, rec.Body.String())
+	}
+	if rec := get("b.txt", "", "open sesame", visitor); rec.Code != http.StatusGone {
+		t.Fatalf("another file = %d, want 410", rec.Code)
+	}
+	if rec := get("a.txt", "", "open sesame", nil); rec.Code != http.StatusGone {
+		t.Fatalf("another visitor = %d, want 410", rec.Code)
+	}
+
+	// 10 of the 50 bytes are spent; four whole copies use up the rest.
+	for i := range 4 {
+		if rec := get("a.txt", "", "", visitor); rec.Body.String() != "0123456789" {
+			t.Fatalf("repeat %d = %d %q", i, rec.Code, rec.Body.String())
+		}
+	}
+	if rec := get("a.txt", "", "open sesame", visitor); rec.Code != http.StatusGone {
+		t.Fatalf("spent pass = %d, want 410", rec.Code)
+	}
+
+	all, err := links.ListForSpace(ctx, sp.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(all) != 1 || all[0].DownloadCount != 1 {
+		t.Fatalf("links = %+v, want one counted download", all)
+	}
+
+	// Revocation is not something a pass outlives.
+	fresh, err := links.Create(ctx, sp.ID, "d", user.ID, share.Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	link = fresh
+	visitor = visitorOf(get("a.txt", "", "", nil))
+	if err := links.Delete(ctx, fresh.ID); err != nil {
+		t.Fatal(err)
+	}
+	if rec := get("a.txt", "", "", visitor); rec.Code == http.StatusOK {
+		t.Fatal("a pass outlived its link")
+	}
+}

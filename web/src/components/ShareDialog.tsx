@@ -142,6 +142,7 @@ export function ShareDialog({
             <label>Download limit</label>
             <input className="input" type="number" min={1} placeholder="Unlimited"
               value={maxDownloads} onChange={(e) => setMaxDownloads(e.target.value)} />
+            <p className="sub">Previewing counts too. Repeats by one visitor within an hour count once.</p>
           </div>
         </div>
         <button className="btn" onClick={createLink}>Create link</button>

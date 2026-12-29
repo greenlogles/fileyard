@@ -87,6 +87,7 @@ type Server struct {
 	// mint an administrator.
 	setupMu       sync.Mutex
 	shareGrantKey [32]byte
+	passes        downloadPasses
 	// proxyWarned keeps the untrusted-proxy warning to one line per process.
 	proxyWarned atomic.Bool
 }
