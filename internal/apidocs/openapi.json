@@ -2501,7 +2501,8 @@
                     "format": "date-time"
                   },
                   "maxDownloads": {
-                    "type": "integer"
+                    "type": "integer",
+                    "description": "One download is counted per visitor per file per hour, however many range requests it takes. Zip downloads count every time."
                   }
                 }
               }

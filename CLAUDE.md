@@ -383,6 +383,11 @@ Dialect traps already hit once each, so they are worth knowing:
   routes to that map; do not add a second check beside it.
 - Public share tokens: 128-bit from `crypto/rand`, compared with
   `subtle.ConstantTimeCompare`. Never a sequential ID or a hash of the path.
+- A link's download limit counts one download per visitor per file per hour,
+  so a video's range requests are one download. The visitor cookie only names a
+  browser; the pass it finds is server memory, ends after five times the file's
+  size has been sent, and lets that one file through a reached limit. Revocation
+  and expiry are checked on every request.
 - Decode image dimensions with `image.DecodeConfig` and reject oversized images
   *before* decoding pixels. A 30000x30000 PNG is a ~3.6 GB allocation and a trivial
   memory-exhaustion DoS from anyone who can upload.
