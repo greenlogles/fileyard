@@ -197,3 +197,62 @@ func TestPublicDropNeverOverwritesARepeatedName(t *testing.T) {
 		t.Fatalf("renamed upload = %q, want second", got)
 	}
 }
+
+func TestPublicResponsesHidePathsAboveTheShare(t *testing.T) {
+	ctx := context.Background()
+	database := dbtest.Open(t)
+	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
+	authService := auth.NewService(database)
+	user, err := authService.CreateUser(ctx, "owner@example.test", "password123", "Owner", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	spaces := space.NewService(database, filepath.Join(t.TempDir(), "spaces"))
+	sp, err := spaces.Create(ctx, "Private", user.ID, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	scanner := index.NewScanner(database, spaces, logger)
+	fileService := files.NewService(spaces, scanner, 0)
+	for _, dir := range []string{"hidden", "hidden/shared", "hidden/shared/sub"} {
+		if _, err := fileService.Mkdir(ctx, sp.ID, dir); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := fileService.Write(ctx, sp.ID, "hidden/shared/sub/a.txt", strings.NewReader("a"), ""); err != nil {
+		t.Fatal(err)
+	}
+	links := share.NewService(database, spaces)
+	server := New(Deps{
+		Config: config.Config{}, Log: logger, Auth: authService, Spaces: spaces,
+		Files: fileService, Index: scanner, Links: links, UI: http.NotFoundHandler(),
+	})
+	handler := server.Handler()
+
+	tests := []struct {
+		name, shared, suffix, body, want string
+	}{
+		{"file info", "hidden/shared/sub/a.txt", "", "", `"path":""`},
+		{"folder info", "hidden/shared", "", "", `"path":""`},
+		{"folder root listing", "hidden/shared", "/list", "", `"path":"sub"`},
+		{"subfolder listing", "hidden/shared", "/list", `{"path":"sub"}`, `"path":"sub/a.txt"`},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			link, err := links.Create(ctx, sp.ID, tt.shared, user.ID, share.Options{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			req := httptest.NewRequest(http.MethodPost, "/api/public/"+link.Token+tt.suffix, strings.NewReader(tt.body))
+			req.Header.Set("Content-Type", "application/json")
+			rec := httptest.NewRecorder()
+			handler.ServeHTTP(rec, req)
+			if rec.Code != http.StatusOK {
+				t.Fatalf("status = %d, body = %s", rec.Code, rec.Body.String())
+			}
+			if body := rec.Body.String(); strings.Contains(body, "hidden") || !strings.Contains(body, tt.want) {
+				t.Fatalf("body = %s, want %s and no parent folders", body, tt.want)
+			}
+		})
+	}
+}
